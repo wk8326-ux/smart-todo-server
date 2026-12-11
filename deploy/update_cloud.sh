@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 027
+APP=/opt/zywoo-workdesk-server
+RELEASE="$APP/tmp/cloud-release"
+PACKAGE="$APP/tmp/workdesk-cloud-release.tar.gz"
+mkdir -p "$RELEASE"
+tar -xzf "$PACKAGE" -C "$RELEASE"
+"$APP/.venv/bin/python" -m compileall -q "$RELEASE/server"
+systemctl start zywoo-workdesk-backup.service
+PREVIOUS="$APP/backups/code-before-cloud-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+tar -czf "$PREVIOUS" -C "$APP" server dist
+rollback() {
+    systemctl stop zywoo-workdesk
+    tar -xzf "$PREVIOUS" -C "$APP"
+    systemctl start zywoo-workdesk
+}
+systemctl stop zywoo-workdesk
+trap rollback ERR
+cp -a "$RELEASE/server/." "$APP/server/"
+cp -a "$RELEASE/dist/." "$APP/dist/"
+cp -a "$RELEASE/docs/." "$APP/docs/"
+cp "$RELEASE/README.md" "$RELEASE/DEPLOY_README.md" "$APP/"
+chown -R root:workdesk "$APP/server" "$APP/dist" "$APP/docs"
+find "$APP/server" "$APP/dist" "$APP/docs" -type d -exec chmod 750 {} +
+find "$APP/server" "$APP/dist" "$APP/docs" -type f -exec chmod 640 {} +
+systemctl start zywoo-workdesk
+for attempt in $(seq 1 20); do
+    if curl -fsS http://127.0.0.1:8765/healthz > "$APP/tmp/cloud-health.json"; then
+        cat "$APP/tmp/cloud-health.json"
+        trap - ERR
+        echo " Previous code: $PREVIOUS"
+        exit 0
+    fi
+    sleep 1
+done
+false
