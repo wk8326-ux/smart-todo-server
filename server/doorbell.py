@@ -17,6 +17,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 import urllib.error
@@ -172,9 +173,11 @@ def _handle_spawn_chat_request(triggers_dir: Path) -> None:
     if not isinstance(req_data, dict):
         return
     req_id = str(req_data.get("req_id") or "").strip()
-    if not req_id:
+    if not req_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", req_id):
         return
-    res_path = triggers_dir / f"__spawn_chat_res_{req_id}.json"
+    res_path = (triggers_dir / f"__spawn_chat_res_{req_id}.json").resolve()
+    if not res_path.is_relative_to(triggers_dir.resolve()):
+        return
 
     addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
     csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()

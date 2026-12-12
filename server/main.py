@@ -871,9 +871,9 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         task_id: str = "",
         worker_url: str = "",
         worker_token: str = "__KEEP__",
-        proxy_url: str = "http://127.0.0.1:10808",
+        proxy_url: str = "",
         enable_12306: bool = True,
-        insecure_ssl: bool = True,
+        insecure_ssl: bool = False,
         train_worker_url: str | None = None,
         train_worker_token: str = "__KEEP__",
     ) -> types.CallToolResult:

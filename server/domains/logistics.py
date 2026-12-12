@@ -30,6 +30,8 @@ from xml.sax.saxutils import escape as xml_escape
 import zipfile
 
 from domains.table_audit import _find_col, _parse_date_loose, read_sheet_table
+from store.file_lock import resolve_within_dir, validate_safe_id
+from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_url
 
 DEFAULT_REVIEW_COLORS: dict[str, str] = {
     "agent_pending": "#38bdf8",  # 蓝：AGY 刚整理待过目
@@ -870,6 +872,24 @@ def _normalize_slots(raw_slots: Any) -> list[dict[str, str]]:
     return out
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_PURE_NEG_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
+_BAD_SHEET_CHARS_RE = re.compile(r"[\[\]:*?/\\]")
+
+
+def _safe_excel_cell(val: Any) -> str:
+    """Neutralize Excel/CSV formula injection (=, +, -, @, tab, CR) on untrusted string export."""
+    s = "" if val is None else str(val)
+    if s and s[0] in _FORMULA_PREFIXES and not _PURE_NEG_NUM_RE.fullmatch(s):
+        return "'" + s
+    return s
+
+
+def _safe_sheet_title(name: str, fallback: str = "Sheet1") -> str:
+    cleaned = _BAD_SHEET_CHARS_RE.sub("_", str(name or "")).strip(" '")
+    return (cleaned or fallback)[:31]
+
+
 def _write_xlsx_table(path: Path, sheet_name: str, rows: list[list[str]]) -> None:
     """Write a clean .xlsx file using openpyxl if available, else pure-stdlib minimal xlsx."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -879,12 +899,12 @@ def _write_xlsx_table(path: Path, sheet_name: str, rows: list[list[str]]) -> Non
 
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.title = sheet_name[:31] or "Sheet1"
+        ws.title = _safe_sheet_title(sheet_name, "Sheet1")
         header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
         header_font = Font(bold=True)
         for r_idx, row in enumerate(rows, 1):
             for c_idx, val in enumerate(row, 1):
-                cell = ws.cell(row=r_idx, column=c_idx, value=str(val))
+                cell = ws.cell(row=r_idx, column=c_idx, value=_safe_excel_cell(val))
                 if r_idx == 1:
                     cell.fill = header_fill
                     cell.font = header_font
@@ -909,7 +929,7 @@ def _write_xlsx_table(path: Path, sheet_name: str, rows: list[list[str]]) -> Non
             if val == "":
                 continue
             ref = f"{_col(c_idx)}{r_idx}"
-            cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(val))}</t></is></c>')
+            cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(_safe_excel_cell(val))}</t></is></c>')
         row_xmls.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
 
     sheet_xml = (
@@ -917,7 +937,7 @@ def _write_xlsx_table(path: Path, sheet_name: str, rows: list[list[str]]) -> Non
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         f'<sheetData>{"".join(row_xmls)}</sheetData></worksheet>'
     )
-    safe_name = xml_escape(sheet_name[:31] or "Sheet1")
+    safe_name = xml_escape(_safe_sheet_title(sheet_name, "Sheet1"), {'"': "&quot;", "'": "&apos;"})
     wb_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
@@ -974,10 +994,10 @@ def _write_xlsx_sheets(path: Path, sheets: list[tuple[str, list[list[str]]]]) ->
         header_font = Font(bold=True)
         for s_idx, (sheet_name, rows) in enumerate(sheets):
             ws = wb.active if s_idx == 0 else wb.create_sheet()
-            ws.title = (sheet_name or f"Sheet{s_idx + 1}")[:31]
+            ws.title = _safe_sheet_title(sheet_name, f"Sheet{s_idx + 1}")
             for r_idx, row in enumerate(rows, 1):
                 for c_idx, val in enumerate(row, 1):
-                    cell = ws.cell(row=r_idx, column=c_idx, value=str(val))
+                    cell = ws.cell(row=r_idx, column=c_idx, value=_safe_excel_cell(val))
                     if r_idx == 1:
                         cell.fill = header_fill
                         cell.font = header_font
@@ -1093,11 +1113,13 @@ def _make_ssl_context(insecure_ssl: bool = False) -> ssl.SSLContext:
 
 
 def _build_urllib_opener(proxy_url: str = "", *, insecure_ssl: bool = False) -> urllib.request.OpenerDirector:
-    handlers: list[Any] = []
+    handlers: list[Any] = [NoRedirectHandler()]
     px = str(proxy_url or "").strip()
     if not px:
         px = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or ""
     if px:
+        is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+        validate_outbound_url(px, allow_http=True, allow_private=not is_srv, label="代理地址")
         handlers.append(urllib.request.ProxyHandler({"http": px, "https": px}))
     handlers.append(urllib.request.HTTPSHandler(context=_make_ssl_context(insecure_ssl)))
     return urllib.request.build_opener(*handlers)
@@ -1107,11 +1129,13 @@ def _call_flight_worker_health(
     worker_url: str,
     worker_token: str = "",
     proxy_url: str = "",
-    insecure_ssl: bool = True,
+    insecure_ssl: bool = False,
 ) -> dict[str, Any]:
     base = str(worker_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("请先填写 Cloudflare Worker 地址")
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="航班 Worker 地址")
     opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
     headers = {"User-Agent": "zywoo-workdesk/1.1.8"}
     tok = str(worker_token or "").strip()
@@ -1120,7 +1144,7 @@ def _call_flight_worker_health(
         headers["X-Auth-Token"] = tok
     req = urllib.request.Request(f"{base}/health", headers=headers, method="GET")
     with opener.open(req, timeout=12) as resp:
-        health = json.loads(resp.read().decode("utf-8", errors="replace"))
+        health = json.loads(read_bounded(resp, max_bytes=1 * 1024 * 1024).decode("utf-8", errors="replace"))
     # If auth is enabled, also verify token via a lightweight lookup
     if health.get("auth_enabled"):
         req2 = urllib.request.Request(
@@ -1130,7 +1154,7 @@ def _call_flight_worker_health(
         )
         try:
             with opener.open(req2, timeout=15) as resp2:
-                sample = json.loads(resp2.read().decode("utf-8", errors="replace"))
+                sample = json.loads(read_bounded(resp2, max_bytes=1 * 1024 * 1024).decode("utf-8", errors="replace"))
                 health["auth_verified"] = True
                 health["sample_ok"] = bool(sample.get("ok"))
         except urllib.error.HTTPError as he:
@@ -1149,11 +1173,13 @@ def _call_flight_worker_batch(
     items: list[dict[str, str]],
     proxy_url: str = "",
     nocache: bool = False,
-    insecure_ssl: bool = True,
+    insecure_ssl: bool = False,
 ) -> list[dict[str, Any]]:
     base = str(worker_url or "").strip().rstrip("/")
     if not base or not items:
         return []
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="航班 Worker 地址")
     opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
     headers = {
         "User-Agent": "zywoo-workdesk/1.1.8",
@@ -1170,7 +1196,7 @@ def _call_flight_worker_batch(
         payload = json.dumps({"items": chunk, "nocache": bool(nocache)}).encode("utf-8")
         req = urllib.request.Request(f"{base}/batch", data=payload, headers=headers, method="POST")
         with opener.open(req, timeout=45) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = json.loads(read_bounded(resp, max_bytes=4 * 1024 * 1024).decode("utf-8", errors="replace"))
         if isinstance(data, dict) and isinstance(data.get("results"), list):
             all_results.extend(data["results"])
     return all_results
@@ -1180,11 +1206,13 @@ def _call_train_worker_health(
     worker_url: str,
     worker_token: str = "",
     proxy_url: str = "",
-    insecure_ssl: bool = True,
+    insecure_ssl: bool = False,
 ) -> dict[str, Any]:
     base = str(worker_url or "").strip().rstrip("/")
     if not base:
         raise ValueError("请先填写 12306 Worker 地址")
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="12306 Worker 地址")
     opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     tok = str(worker_token or "").strip()
@@ -1193,7 +1221,7 @@ def _call_train_worker_health(
         headers["X-Auth-Token"] = tok
     req = urllib.request.Request(f"{base}/health", headers=headers, method="GET")
     with opener.open(req, timeout=12) as resp:
-        health = json.loads(resp.read().decode("utf-8", errors="replace"))
+        health = json.loads(read_bounded(resp, max_bytes=1 * 1024 * 1024).decode("utf-8", errors="replace"))
     if not isinstance(health, dict):
         raise ValueError("12306 Worker 返回格式异常")
     if health.get("auth_enabled"):
@@ -1204,7 +1232,7 @@ def _call_train_worker_health(
         )
         try:
             with opener.open(req2, timeout=15) as r2:
-                _ = r2.read()
+                _ = read_bounded(r2, max_bytes=1 * 1024 * 1024)
             health["auth_verified"] = True
         except urllib.error.HTTPError as he:
             if he.code in (401, 403):
@@ -1220,13 +1248,15 @@ def _call_train_worker_lookup(
     trip_date: str,
     *,
     proxy_url: str = "",
-    insecure_ssl: bool = True,
+    insecure_ssl: bool = False,
 ) -> dict[str, Any] | None:
     base = str(worker_url or "").strip().rstrip("/")
     code = str(train_code or "").strip().upper()
     dt = str(trip_date or "").strip()
     if not base or not code or not dt:
         return None
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="12306 Worker 地址")
     opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     tok = str(worker_token or "").strip()
@@ -1237,7 +1267,7 @@ def _call_train_worker_lookup(
     req = urllib.request.Request(f"{base}/train?{qs}", headers=headers, method="GET")
     try:
         with opener.open(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = json.loads(read_bounded(resp, max_bytes=2 * 1024 * 1024).decode("utf-8", errors="replace"))
         if not isinstance(data, dict) or not data.get("ok"):
             return None
         dep_st = str(data.get("dep_station") or "").strip()
@@ -1357,7 +1387,54 @@ class LogisticsStore:
         self.base_dir = Path(data_dir) / "logistics"
 
     def db_path(self, task_id: str) -> Path:
-        return self.base_dir / f"{task_id}.db"
+        safe_id = validate_safe_id(task_id, "task_id")
+        return resolve_within_dir(self.base_dir, f"{safe_id}.db", "保障数据库路径")
+
+    def get_hotels_summary(self, task_id: str) -> list[dict[str, str]]:
+        """Lightweight read-only hotel list lookup without full board assembly or DDL writes."""
+        p = self.db_path(task_id)
+        if not p.exists() or not p.is_file():
+            return []
+        items: list[dict[str, str]] = []
+        seen: set[str] = set()
+        conn = sqlite3.connect(str(p), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            try:
+                row = conn.execute("SELECT value FROM meta WHERE key = 'hotels_config'").fetchone()
+            except sqlite3.OperationalError:
+                row = None
+            if row and row["value"]:
+                try:
+                    hotels = json.loads(row["value"])
+                except Exception:
+                    hotels = []
+                if isinstance(hotels, list):
+                    for h in hotels:
+                        if not isinstance(h, dict):
+                            continue
+                        hid = str(h.get("id") or "").strip()
+                        hname = str(h.get("name") or "").strip()
+                        if hid and hid not in seen:
+                            seen.add(hid)
+                            items.append({"id": hid, "name": hname or hid})
+            if not items:
+                try:
+                    r_rows = conn.execute("SELECT DISTINCT hotel_id, hotel_name FROM rooms").fetchall()
+                except sqlite3.OperationalError:
+                    try:
+                        r_rows = conn.execute("SELECT DISTINCT '' AS hotel_id, hotel_name FROM rooms").fetchall()
+                    except sqlite3.OperationalError:
+                        r_rows = []
+                for r in r_rows:
+                    hname = str(r["hotel_name"] or "").strip()
+                    hid = str(r["hotel_id"] or (f"legacy_{hname}" if hname else "")).strip()
+                    if hid and hid not in seen:
+                        seen.add(hid)
+                        items.append({"id": hid, "name": hname or hid})
+        finally:
+            conn.close()
+        return items
 
     @contextmanager
     def _connect(self, task_id: str) -> Iterator[sqlite3.Connection]:
@@ -1550,7 +1627,7 @@ class LogisticsStore:
         proxy = rows.get("proxy_url")
         if proxy is None:
             proxy = "" if os.environ.get("WORKDESK_SERVER_MODE") == "1" else "http://127.0.0.1:10808"
-        insecure_ssl = str(rows.get("insecure_ssl", "1")) != "0"
+        insecure_ssl = str(rows.get("insecure_ssl", "0")) == "1"
         cached_flights = self.list_cached_schedules()
         multi_pending = sum(1 for x in cached_flights if x.get("needs_review"))
         cfg: dict[str, Any] = {
@@ -1576,14 +1653,22 @@ class LogisticsStore:
         self,
         worker_url: str,
         worker_token: str = "__KEEP__",
-        proxy_url: str = "http://127.0.0.1:10808",
+        proxy_url: str = "",
         enable_12306: bool = True,
-        insecure_ssl: bool = True,
+        insecure_ssl: bool = False,
         train_worker_url: str | None = None,
         train_worker_token: str = "__KEEP__",
     ) -> dict[str, Any]:
+        is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
         clean_url = str(worker_url or "").strip().rstrip("/")
+        if clean_url:
+            validate_outbound_url(clean_url, allow_http=not is_srv, label="航班 Worker 地址")
+        clean_train_url = None if train_worker_url is None else str(train_worker_url or "").strip().rstrip("/")
+        if clean_train_url:
+            validate_outbound_url(clean_train_url, allow_http=not is_srv, label="12306 Worker 地址")
         clean_proxy = str(proxy_url or "").strip()
+        if clean_proxy:
+            validate_outbound_url(clean_proxy, allow_http=True, allow_private=not is_srv, label="代理地址")
         with self._connect_cache() as conn:
             conn.execute(
                 "INSERT INTO worker_settings(key, value) VALUES('worker_url', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1594,10 +1679,10 @@ class LogisticsStore:
                     "INSERT INTO worker_settings(key, value) VALUES('worker_token', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (str(worker_token or "").strip(),),
                 )
-            if train_worker_url is not None:
+            if clean_train_url is not None:
                 conn.execute(
                     "INSERT INTO worker_settings(key, value) VALUES('train_worker_url', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(train_worker_url or "").strip().rstrip("/"),),
+                    (clean_train_url,),
                 )
             if train_worker_token != "__KEEP__":
                 conn.execute(
@@ -1628,17 +1713,25 @@ class LogisticsStore:
     ) -> dict[str, Any]:
         saved = self.get_worker_config(include_secret=True)
         px = str(proxy_url if proxy_url is not None else saved["proxy_url"]).strip()
-        insec = bool(saved.get("insecure_ssl", True)) if insecure_ssl is None else bool(insecure_ssl)
+        insec = bool(saved.get("insecure_ssl", False)) if insecure_ssl is None else bool(insecure_ssl)
         if kind == "train":
-            u = str(worker_url if worker_url is not None else saved.get("train_worker_url", "")).strip()
-            if worker_token is None or worker_token == "__KEEP__" or worker_token == "":
-                tok = saved.get("train_worker_token", "")
+            saved_u = str(saved.get("train_worker_url") or "").strip().rstrip("/")
+            u = str(worker_url if worker_url is not None else saved_u).strip().rstrip("/")
+            reuse_saved = worker_token is None or worker_token == "__KEEP__" or worker_token == ""
+            if reuse_saved:
+                if saved_u and u and u != saved_u:
+                    raise ValueError("更换 12306 Worker 地址测试时必须重新填写密钥，禁止将已保存密钥发送至新地址")
+                tok = saved.get("train_worker_token", "") if u == saved_u else ""
             else:
                 tok = str(worker_token).strip()
             return _call_train_worker_health(u, tok, px, insecure_ssl=insec)
-        u = str(worker_url if worker_url is not None else saved["worker_url"]).strip()
-        if worker_token is None or worker_token == "__KEEP__" or worker_token == "":
-            tok = saved.get("worker_token", "")
+        saved_u = str(saved.get("worker_url") or "").strip().rstrip("/")
+        u = str(worker_url if worker_url is not None else saved_u).strip().rstrip("/")
+        reuse_saved = worker_token is None or worker_token == "__KEEP__" or worker_token == ""
+        if reuse_saved:
+            if saved_u and u and u != saved_u:
+                raise ValueError("更换航班 Worker 地址测试时必须重新填写密钥，禁止将已保存密钥发送至新地址")
+            tok = saved.get("worker_token", "") if u == saved_u else ""
         else:
             tok = str(worker_token).strip()
         return _call_flight_worker_health(u, tok, px, insecure_ssl=insec)

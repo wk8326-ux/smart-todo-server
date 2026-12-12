@@ -6,11 +6,32 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
 from typing import Any, Iterator
 import uuid
+
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def validate_safe_id(value: Any, label: str = "ID") -> str:
+    """Ensure an identifier is a safe single path segment without traversal characters."""
+    cleaned = str(value or "").strip()
+    if not cleaned or not SAFE_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"无效的 {label}：{cleaned[:40]!r}")
+    return cleaned
+
+
+def resolve_within_dir(base_dir: Path, relative_or_path: str | Path, label: str = "路径") -> Path:
+    """Resolve a path and enforce strict containment inside base_dir."""
+    root = Path(base_dir).resolve()
+    cand = Path(relative_or_path)
+    target = (cand if cand.is_absolute() else (root / cand)).resolve()
+    if target != root and not target.is_relative_to(root):
+        raise PermissionError(f"{label}越出允许目录范围")
+    return target
 
 if sys.platform == "win32":
     import msvcrt

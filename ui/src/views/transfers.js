@@ -1197,7 +1197,7 @@ function renderScatterTable(projectId, model) {
                       ${isBlockLevel
                         ? (it.blockCount === 1
                           ? `<option value="clear_block">待安排（清除）</option>`
-                          : `<option value="follow" selected>跟随批次(${MODE_META[it.mode]?.short || it.mode})</option>`)
+                          : `<option value="follow" selected>跟随批次(${esc(MODE_META[it.mode]?.short || it.mode)})</option>`)
                         : `<option value="follow" ${!it.mode ? 'selected' : ''}>待安排</option>`}
                       <option value="self" ${it.mode === 'self' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>自行安排</option>
                       <option value="car" ${it.mode === 'car' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>单独派车</option>

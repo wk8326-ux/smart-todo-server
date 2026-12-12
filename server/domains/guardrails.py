@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from store.file_lock import _atomic_write_json, locked_operation
+from store.file_lock import _atomic_write_json, locked_operation, resolve_within_dir, validate_safe_id
 
 PROVENANCE_PRIORITY: dict[str, int] = {
     "raw_import": 10,
@@ -133,10 +133,12 @@ class FieldLockStore:
         self._thread_lock = thread_lock
 
     def _path(self, task_id: str) -> Path:
-        return self.locks_dir / f"{task_id}.json"
+        safe_id = validate_safe_id(task_id, "task_id")
+        return resolve_within_dir(self.locks_dir, f"{safe_id}.json", "字段锁文件路径")
 
     def _lock_file(self, task_id: str) -> Path:
-        return self.locks_dir / f".{task_id}.lock"
+        safe_id = validate_safe_id(task_id, "task_id")
+        return resolve_within_dir(self.locks_dir, f".{safe_id}.lock", "字段锁文件")
 
     def _load(self, task_id: str) -> dict[str, dict[str, Any]]:
         p = self._path(task_id)

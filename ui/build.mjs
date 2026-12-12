@@ -50,17 +50,19 @@ const bodyMarkup = `  <div id="appRoot"></div>
   <input type="file" id="hiddenFilePicker" multiple style="display:none" />`;
 
 // 1. Single-file dist/app.html (kept for MCP App embedded mode)
+const safeInlineCss = cssCode.replace(/<\/style/gi, '<\\/style');
+const safeInlineJs = jsCode.replace(/<\/script/gi, '<\\/script');
 const singleHtml = `<!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>zywoo工作节点</title>
-  <style>${cssCode}</style>
+  <style>${safeInlineCss}</style>
 </head>
 <body>
 ${bodyMarkup}
-  <script>${jsCode}</script>
+  <script>${safeInlineJs}</script>
 </body>
 </html>
 `;

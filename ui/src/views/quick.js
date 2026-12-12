@@ -217,7 +217,7 @@ export function renderFlatQuickRow(t) {
       ${isRunning ? '<div class="run-progress-bar"></div>' : ''}
       <div class="q-card-head" data-action="open-drawer" data-id="${esc(t.id)}">
         <div class="q-card-title-wrap">
-          <span class="q-status-tag ${t.status}">${isRunning ? '处理中' : '待派发'}</span>
+          <span class="q-status-tag ${esc(t.status)}">${isRunning ? '处理中' : '待派发'}</span>
           <h3 class="q-card-title">${esc(t.title)}</h3>
           ${fileNodes.length > 0 ? `<span class="meta-caption">${fileNodes.length} 个文件</span>` : ''}
         </div>

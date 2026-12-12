@@ -32,8 +32,16 @@ const DEFAULT_COLORS = {
   conflict: '#ef4444',
 };
 
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
 function getColors(board) {
-  return { ...DEFAULT_COLORS, ...(board?.colors || {}) };
+  const raw = board?.colors || {};
+  const safe = { ...DEFAULT_COLORS };
+  for (const key of Object.keys(DEFAULT_COLORS)) {
+    const val = String(raw[key] || '').trim();
+    if (SAFE_HEX_COLOR_RE.test(val)) safe[key] = val;
+  }
+  return safe;
 }
 
 function getDuplicateNameSet(guests) {
@@ -722,7 +730,7 @@ function renderRoomsV2(project, board, guestMap) {
             const nStat = hotelNightStats[h.id] || hotelNightStats[h.name] || { total_room_nights: 0 };
             const hCf = hotelCapCfById[h.id] || null;
             return `
-              <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? ` · ${hCf.desc}` : ''}）">
+              <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
                 <span class="rm2-hotel-name">${esc(h.name)}${hCf ? `<span class="rm2-hotel-overcap-badge tabular">缺${hCf.shortage}床</span>` : ''}</span>
                 <span class="rm2-hotel-stat"><span>入住</span><strong class="tabular">${hDayGuests}/${hCap}</strong></span>
                 <span class="rm2-hotel-stat"><span>房间</span><strong class="tabular">${hDayUsedRms}/${hRms.length}</strong></span>
@@ -971,7 +979,7 @@ function renderRoomsV2(project, board, guestMap) {
             ? ` · 异常：实分比应住多 ${assignedOnDay - expectedOnDay} 人（请核对行程时间或跨店归属）`
             : '';
           return `
-            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDoneDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned ? 'has-pending' : ''} ${hasC ? 'has-conflict' : ''}" ${isDisabledDay ? 'disabled' : ''} data-action="rm2-select-day" data-id="${esc(project.id)}" data-day="${esc(d)}" title="${esc(d)}（周${getWeekdayCn(d)}）· 已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${overTip}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${inactiveTip}">
+            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDoneDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned ? 'has-pending' : ''} ${hasC ? 'has-conflict' : ''}" ${isDisabledDay ? 'disabled' : ''} data-action="rm2-select-day" data-id="${esc(project.id)}" data-day="${esc(d)}" title="${esc(d)}（周${getWeekdayCn(d)}）· 已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${esc(overTip)}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${esc(inactiveTip)}">
               ${hasC ? '<span class="rm2-cal-cf-dot"></span>' : ''}
               <span class="rm2-cal-md tabular">${formatShortYmd(d)}<small>周${getWeekdayCn(d)}</small></span>
               <span class="rm2-cal-sub tabular">${isClosed ? `${ICON_LOCK_CLOSED} ` : ''}${assignedOnDay}/${expectedOnDay}</span>
@@ -1672,7 +1680,7 @@ function renderRoomsV2(project, board, guestMap) {
                 ${canEditRooms && allRtRooms.length > 0 ? (() => {
                   const allLocked = allRtRooms.every((r) => Boolean(r.locked));
                   const ridsStr = allRtRooms.map((r) => r.room_id).join(',');
-                  return `<button type="button" class="rm2-ico-btn ${allLocked ? 'is-locked' : ''}" data-action="rm2-batch-lock-type" data-id="${esc(project.id)}" data-rids="${esc(ridsStr)}" data-val="${allLocked ? '0' : '1'}" data-rtname="${esc(rt.name)}" data-tip="${allLocked ? `一键解锁全部${rt.name}` : `一键锁定全部${rt.name}（粗排跳过）`}">${allLocked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}</button>`;
+                  return `<button type="button" class="rm2-ico-btn ${allLocked ? 'is-locked' : ''}" data-action="rm2-batch-lock-type" data-id="${esc(project.id)}" data-rids="${esc(ridsStr)}" data-val="${allLocked ? '0' : '1'}" data-rtname="${esc(rt.name)}" data-tip="${esc(allLocked ? `一键解锁全部${rt.name}` : `一键锁定全部${rt.name}（粗排跳过）`)}">${allLocked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}</button>`;
                 })() : ''}
                 ${canEditRooms ? `<button type="button" class="btn-ghost-xs" data-action="rm2-add-one-room" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-hname="${esc(activeHotel.name)}" data-rtid="${esc(rt.id)}" data-rtname="${esc(rt.name)}" data-cap="${rt.cap}" data-price="${rt.unit_price || 0}">+ 新增房间</button>` : ''}
               </div>
@@ -2149,7 +2157,7 @@ export function renderLogisticsSubView(project, activeTab) {
       train_worker_token: '',
       proxy_url: workerCfg.proxy_url ?? 'http://127.0.0.1:10808',
       enable_12306: workerCfg.enable_12306 !== false,
-      insecure_ssl: workerCfg.insecure_ssl !== false,
+      insecure_ssl: Boolean(workerCfg.insecure_ssl),
     };
     const settingsOpen = Boolean(state.logisticsSettingsOpen);
     const settingsTab = state.logisticsSettingsTab || 'colmap';
@@ -2538,7 +2546,7 @@ export function renderLogisticsSubView(project, activeTab) {
               return `
               <tr class="${r.att === 'cancelled' ? 'is-cancelled-row' : ''} ${r.hasConflict ? 'is-conflict-row' : ''}">
                 <td class="lg-nowrap">
-                  ${r.hasConflict ? `<span class="lg-dot" style="background:${colors.conflict};margin-right:4px;" data-tip="${esc(r.cfTip)}"></span>` : ''}
+                  ${r.hasConflict ? `<span class="lg-dot" style="background:${esc(colors.conflict)};margin-right:4px;" data-tip="${esc(r.cfTip)}"></span>` : ''}
                   <strong>${esc(r.g.name)}</strong>
                 </td>
                 <td class="lg-nowrap">${esc(r.g.dept || '—')}</td>

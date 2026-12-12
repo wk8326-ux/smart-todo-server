@@ -25,6 +25,7 @@ import mimetypes
 import secrets
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import webbrowser
@@ -36,10 +37,11 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
-from cloud_files import MAX_FILE_BYTES, clean_name, validate_file, save_table, project_dir, resolve_download, project_archive
+from cloud_files import MAX_FILE_BYTES, clean_name, validate_file, save_table, project_dir, resolve_download, project_archive, project_archive_file
 from store.agent_jobs import AgentJobStore
 from store.audit_log import AuditLogStore
-from store.chat_store import ChatStore
+from store.chat_store import ChatStore, VALID_MODULES as CHAT_VALID_MODULES
+from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_url
 from domains.dashboard_stats import build_project_dashboard
 from domains.module_specs import MODULE_SPECS, PEER_MODULES, build_module_sheet_rows, get_module_spec
 from store.session_store import SessionRevocationStore
@@ -54,6 +56,15 @@ SERVER_MODE_BLOCKED_TOOLS = frozenset({
     "app_open_local_web",
     "app_pick_project_files",
     "app_open_gemini_terminal",
+    "app_run_gemini_task",
+    "app_spawn_ai_discussion",
+    "app_ring_doorbell",
+    "app_ring_quick_runner",
+    "app_cancel_running",
+    "app_scan_workspace_tables",
+    "app_dispatch_logistics_note",
+    "app_clean_dirty_trips_with_agy",
+    "logistics_import_trips",
 })
 AUDIT_SKIP_READ_TOOLS = frozenset({
     "app_get_state",
@@ -783,6 +794,7 @@ class LocalWebBridge:
                 endpoint = f"{raw_url}/chat/completions"
             else:
                 endpoint = f"{raw_url}/v1/chat/completions"
+            validate_outbound_url(endpoint, allow_http=not self.server_mode, label="对话模型接口")
             temp = 0.2 if effort == "fast" else (0.7 if effort == "deep" else 0.4)
             body = json.dumps(
                 {
@@ -801,8 +813,9 @@ class LocalWebBridge:
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=45, context=ssl_ctx) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            opener = urllib.request.build_opener(NoRedirectHandler(), urllib.request.HTTPSHandler(context=ssl_ctx))
+            with opener.open(req, timeout=45) as resp:
+                data = json.loads(read_bounded(resp, max_bytes=2 * 1024 * 1024).decode("utf-8", errors="replace"))
             choices = data.get("choices") or []
             if choices and isinstance(choices[0], dict):
                 msg = choices[0].get("message") or {}
@@ -912,6 +925,10 @@ class LocalWebBridge:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
                 new_sec = secrets.token_hex(32)
                 secret_path.write_text(new_sec, encoding="utf-8")
+                try:
+                    os.chmod(secret_path, 0o600)
+                except OSError:
+                    pass
                 return new_sec.encode("utf-8")
             except Exception:
                 pass
@@ -1093,21 +1110,45 @@ class LocalWebBridge:
                     except Exception:
                         return None
 
+                def _send_stream(
+                    self,
+                    stream: Any,
+                    length: int,
+                    content_type: str,
+                    status: int = 200,
+                    extra_headers: dict[str, str] | None = None,
+                ) -> None:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    if bridge.server_mode:
+                        self.send_header("X-Frame-Options", "DENY")
+                        self.send_header("Referrer-Policy", "same-origin")
+                    if extra_headers:
+                        for k, v in extra_headers.items():
+                            self.send_header(k, v)
+                    self.end_headers()
+                    shutil.copyfileobj(stream, self.wfile, length=65536)
+
                 def _send_file_download(self, file_path: Path, filename: str = "") -> None:
                     if not file_path.exists() or not file_path.is_file():
                         self._send_json({"error": "文件不存在"}, status=HTTPStatus.NOT_FOUND)
                         return
-                    data = file_path.read_bytes()
+                    size = file_path.stat().st_size
                     ctype = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                     encoded_name = quote(filename or file_path.name)
-                    self._send_bytes(
-                        data,
-                        ctype,
-                        status=200,
-                        extra_headers={
-                            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
-                        },
-                    )
+                    with file_path.open("rb") as fp:
+                        self._send_stream(
+                            fp,
+                            size,
+                            ctype,
+                            status=200,
+                            extra_headers={
+                                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+                            },
+                        )
 
                 def do_GET(self) -> None:
                     parsed = urlparse(self.path)
@@ -1272,6 +1313,9 @@ class LocalWebBridge:
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
                                 return
+                            if not any(_perm_level(acc_d, k) != "none" for k in ("master", "overview", "trips", "rooms", "transfers", "meals")):
+                                self._send_json({"error": "权限不足：当前账号未开放任何项目态势板块"}, status=HTTPStatus.FORBIDDEN)
+                                return
                         board_d = None
                         proj_title = ""
                         board_err = ""
@@ -1334,7 +1378,13 @@ class LocalWebBridge:
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
                                 return
-                            if mod_m != "master" and _perm_level(acc_m, mod_m) == "none":
+                            if mod_m == "master":
+                                if acc_m.get("allowed_hotels") or (
+                                    _perm_level(acc_m, "master") == "none" and _perm_level(acc_m, "overview") == "none"
+                                ):
+                                    self._send_json({"error": "权限不足：无权查看汇总表全员敏感信息"}, status=HTTPStatus.FORBIDDEN)
+                                    return
+                            elif _perm_level(acc_m, mod_m) == "none":
                                 self._send_json({"error": f"权限不足：无权查看 {mod_m} 模块表单"}, status=HTTPStatus.FORBIDDEN)
                                 return
                         board_data = None
@@ -1347,7 +1397,20 @@ class LocalWebBridge:
                             board_data = _filter_logistics_board_for_account(board_data, acc_m)
                         spec = get_module_spec(mod_m)
                         rows = build_module_sheet_rows(board_data, mod_m)
-                        can_edit = True if sess_ms["is_admin"] else (_perm_level(acc_m, mod_m) == "edit")
+                        if not sess_ms["is_admin"] and acc_m.get("allowed_hotels") and mod_m == "rooms" and isinstance(board_data, dict):
+                            allowed_hnames = {
+                                str(h.get("name") or "").strip()
+                                for h in (board_data.get("hotels_config") or board_data.get("hotels") or [])
+                                if isinstance(h, dict) and str(h.get("name") or "").strip()
+                            }
+                            rows = [
+                                r for r in rows
+                                if str(r.get("酒店名称") or "").strip() in allowed_hnames
+                                or str(r.get("酒店名称") or "").strip() in ("", "待分配")
+                            ]
+                        can_edit = True if sess_ms["is_admin"] else (
+                            False if mod_m == "master" else (_perm_level(acc_m, mod_m) == "edit")
+                        )
                         self._send_json({
                             "ok": True,
                             "project_id": pid_m,
@@ -1389,8 +1452,11 @@ class LocalWebBridge:
                             return
                         try:
                             if parsed.path.endswith("/project"):
-                                package = project_archive(bridge.storage, str((qs.get("task_id") or [""])[0]))
-                                self._send_bytes(package, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=project-files.zip"})
+                                spool, total_len = project_archive_file(bridge.storage, str((qs.get("task_id") or [""])[0]))
+                                try:
+                                    self._send_stream(spool, total_len, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=project-files.zip"})
+                                finally:
+                                    spool.close()
                                 return
                             path, name = resolve_download(bridge.storage, str((qs.get("path") or [""])[0]))
                             self._send_file_download(path, name)
@@ -1463,11 +1529,17 @@ class LocalWebBridge:
                             exp_res = bridge.storage.export_logistics_excel(task_id, kind=kind, allowed_hotel_ids=exp_allowed)
                             out_path = str(exp_res.get("path") or (exp_res.get("exported_paths") or [""])[0] or "")
                             if len(exp_res.get("exported_paths") or []) > 1:
-                                package = io.BytesIO()
-                                with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
-                                    for item in exp_res["exported_paths"]:
-                                        archive.write(item, Path(item).name)
-                                self._send_bytes(package.getvalue(), "application/zip", extra_headers={"Content-Disposition": "attachment; filename=logistics-export.zip"})
+                                spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+b")
+                                try:
+                                    with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
+                                        for item in exp_res["exported_paths"]:
+                                            archive.write(item, Path(item).name)
+                                    spool.flush()
+                                    total_len = spool.tell()
+                                    spool.seek(0)
+                                    self._send_stream(spool, total_len, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=logistics-export.zip"})
+                                finally:
+                                    spool.close()
                                 return
                             if not out_path:
                                 self._send_json({"error": "导出文件路径为空"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -1502,7 +1574,7 @@ class LocalWebBridge:
 
                     if parsed.path in ("/", "/index.html", "/app.html"):
                         web_html_path = bridge.html_path.parent / "web.html"
-                        use_split = parsed.path != "/app.html" and web_html_path.is_file()
+                        use_split = (bridge.server_mode or parsed.path != "/app.html") and web_html_path.is_file()
                         src_path = web_html_path if use_split else bridge.html_path
                         if not src_path.exists():
                             self._send_bytes(
@@ -1880,18 +1952,18 @@ class LocalWebBridge:
                         mod = str(req_dc.get("module") or "").strip()
                         dec = str(req_dc.get("decision") or "approved").strip()
                         note = str(req_dc.get("note") or "").strip()
-                        existing = [r for r in bridge._chat_store.list_change_requests(limit=200) if r.get("req_id") == rid]
-                        if not existing:
+                        existing_cr = bridge._chat_store.get_change_request(rid)
+                        if not existing_cr:
                             self._send_json({"error": "协同提案不存在"}, status=HTTPStatus.NOT_FOUND)
                             return
-                        pid_c = str(existing[0].get("project_id") or "")
+                        pid_c = str(existing_cr.get("project_id") or "")
                         if not sess_cd["is_admin"]:
                             acc_c = sess_cd["account"] or {}
                             err_p = _check_project_access(acc_c, pid_c)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
                                 return
-                            if mod in {"master", "trips", "transfers", "rooms", "meals"} and _perm_level(acc_c, mod) != "edit":
+                            if mod not in CHAT_VALID_MODULES or _perm_level(acc_c, mod) != "edit":
                                 self._send_json({"error": f"权限不足：仅 {mod} 模块编辑负责人可审批该节点"}, status=HTTPStatus.FORBIDDEN)
                                 return
                         owner_id, owner_name = bridge._session_owner(sess_cd)

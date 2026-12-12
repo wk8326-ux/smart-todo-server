@@ -2295,7 +2295,7 @@ document.addEventListener('click', async (ev) => {
           train_worker_token: '',
           proxy_url: cfg.proxy_url ?? 'http://127.0.0.1:10808',
           enable_12306: cfg.enable_12306 !== false,
-          insecure_ssl: cfg.insecure_ssl !== false,
+          insecure_ssl: Boolean(cfg.insecure_ssl),
         };
       }
       render();
@@ -2383,7 +2383,7 @@ document.addEventListener('click', async (ev) => {
           train_worker_token: trainTokArg,
           proxy_url: String(d.proxy_url || '').trim(),
           enable_12306: false,
-          insecure_ssl: d.insecure_ssl !== false,
+          insecure_ssl: Boolean(d.insecure_ssl),
         });
         const sc = res?.structuredContent;
         if (sc?.logistics_board && tid) state.logisticsBoards[tid] = sc.logistics_board;
@@ -2410,7 +2410,7 @@ document.addEventListener('click', async (ev) => {
           worker_url: urlVal,
           worker_token: tokArg,
           proxy_url: String(d.proxy_url || '').trim(),
-          insecure_ssl: d.insecure_ssl !== false,
+          insecure_ssl: Boolean(d.insecure_ssl),
           kind,
         });
         const h = res?.structuredContent?.health || {};
@@ -4814,9 +4814,9 @@ document.addEventListener('click', async (ev) => {
 
     case 'open-external-url': {
       const url = target.getAttribute('data-url') || '';
-      if (!url) return;
+      if (!url || !/^https?:\/\//i.test(url)) return;
       if (state.isStandaloneWeb) {
-        if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+        window.open(url, '_blank', 'noopener,noreferrer');
         break;
       }
       try {

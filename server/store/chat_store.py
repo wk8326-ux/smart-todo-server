@@ -1,6 +1,7 @@
 """SQLite WAL store for multi-user isolated chat threads, messages, and cross-module change requests."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 VALID_SCOPES = {"ephemeral", "project"}
 VALID_EFFORTS = {"fast", "balanced", "deep"}
@@ -23,12 +24,20 @@ class ChatStore:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -415,6 +424,15 @@ class ChatStore:
         out = self._cr_row(row)
         assert out is not None
         return out
+
+    def get_change_request(self, req_id: str) -> dict[str, Any] | None:
+        rid = str(req_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT * FROM change_requests WHERE req_id = ?", (rid,)).fetchone()
+                return self._cr_row(row)
 
     def list_change_requests(self, *, project_id: str = "", status: str = "", limit: int = 60) -> list[dict[str, Any]]:
         lim = max(1, min(200, int(limit or 60)))

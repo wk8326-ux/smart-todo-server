@@ -659,7 +659,7 @@ export function renderProjectDrawerReportTab(task) {
                           class="audit-file-btn"
                           data-action="open-local-path"
                           data-path="${esc(f.path)}"
-                          data-tip="单击打开${f.orig_name && f.orig_name !== f.name ? `（原文件：${f.orig_name}）` : ''}"
+                          data-tip="单击打开${f.orig_name && f.orig_name !== f.name ? esc(`（原文件：${f.orig_name}）`) : ''}"
                         >
                           ${icon('fileText')}
                           <span class="audit-file-name">${esc(f.name || baseName(f.path))}</span>
@@ -1148,7 +1148,7 @@ export function renderDrawerPinnedMetrics(task) {
         </div>
         <div class="metric-kv">
           <span class="metric-k">路由 / 模型</span>
-          <span class="metric-v">${isDedicated ? (task.session_label || '专属会话') : (task.file_route === 'inplace' ? '原地' : '副本隔离')}</span>
+          <span class="metric-v">${esc(isDedicated ? (task.session_label || '专属会话') : (task.file_route === 'inplace' ? '原地' : '副本隔离'))}</span>
         </div>
         <div class="metric-kv">
           <span class="metric-k">变动</span>
@@ -1596,7 +1596,7 @@ export function renderSettingsModal() {
           <div class="prop-row">
             <span class="prop-key">API Key</span>
             <div class="prop-val">
-              <input type="password" class="prop-ghost-input mono" data-set-field="api_key" autocomplete="new-password" placeholder="${po.has_api_key ? `已保存 (${po.masked_api_key})` : '粘贴 sk-... 密钥'}" value="${esc(sf.api_key)}" />
+              <input type="password" class="prop-ghost-input mono" data-set-field="api_key" autocomplete="new-password" placeholder="${po.has_api_key ? esc(`已保存 (${po.masked_api_key})`) : '粘贴 sk-... 密钥'}" value="${esc(sf.api_key)}" />
             </div>
           </div>
           <div class="prop-row">
