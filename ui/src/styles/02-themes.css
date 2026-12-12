@@ -1,0 +1,545 @@
+/* === v2.5 Multi-Theme Palette System (4 Dark Presets + 1 Light Preset) === */
+
+/* 方案一：Matte Obsidian & Tactical Amber（黑曜石哑光 + 战术琥珀黄） */
+:root[data-theme="obsidian"],
+:root[data-theme="dark"] {
+  --bg-canvas: #0e0f11;
+  --bg-sidebar: #131417;
+  --bg-card: #18191d;
+  --bg-card-hover: #1e2025;
+  --bg-elevated: #22242a;
+  --bg-input: #121316;
+
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --hairline: rgba(255, 255, 255, 0.045);
+
+  --text-1: #f3f3f4;
+  --text-2: #9ea2ab;
+  --text-3: #656973;
+
+  --btn-main-bg: #f3f3f4;
+  --btn-main-fg: #0e0f11;
+  --btn-main-hover: #ffffff;
+
+  --accent: #f59e0b;
+  --accent-bg: rgba(245, 158, 11, 0.10);
+  --accent-border: rgba(245, 158, 11, 0.28);
+
+  --done: #10b981;
+  --done-bg: rgba(16, 185, 129, 0.10);
+  --done-border: rgba(16, 185, 129, 0.28);
+  --danger: #ef4444;
+  --danger-text: #fca5a5;
+  --danger-bg: rgba(239, 68, 68, 0.12);
+  --info: #38bdf8;
+}
+
+/* 方案二：Deep Slate & Electric Cobalt（冷石深灰 + 极客电钴蓝） */
+:root[data-theme="cobalt"] {
+  --bg-canvas: #0b0d11;
+  --bg-sidebar: #101318;
+  --bg-card: #151921;
+  --bg-card-hover: #1b202a;
+  --bg-elevated: #202633;
+  --bg-input: #0f1217;
+
+  --border: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --hairline: rgba(255, 255, 255, 0.045);
+
+  --text-1: #f1f5f9;
+  --text-2: #94a3b8;
+  --text-3: #64748b;
+
+  --btn-main-bg: #f1f5f9;
+  --btn-main-fg: #0b0d11;
+  --btn-main-hover: #ffffff;
+
+  --accent: #3b82f6;
+  --accent-bg: rgba(59, 130, 246, 0.12);
+  --accent-border: rgba(59, 130, 246, 0.32);
+
+  --done: #10b981;
+  --done-bg: rgba(16, 185, 129, 0.10);
+  --done-border: rgba(16, 185, 129, 0.28);
+  --danger: #f43f5e;
+  --danger-text: #fda4af;
+  --danger-bg: rgba(244, 63, 94, 0.12);
+  --info: #06b6d4;
+}
+
+/* 方案三：Nordic Basalt & Sage Green（北欧玄武岩 + 鼠尾草灰绿） */
+:root[data-theme="sage"] {
+  --bg-canvas: #0e1111;
+  --bg-sidebar: #131716;
+  --bg-card: #181d1c;
+  --bg-card-hover: #1e2423;
+  --bg-elevated: #232b2a;
+  --bg-input: #121615;
+
+  --border: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --hairline: rgba(255, 255, 255, 0.045);
+
+  --text-1: #eef2f1;
+  --text-2: #8f9e9a;
+  --text-3: #5f6e6a;
+
+  --btn-main-bg: #eef2f1;
+  --btn-main-fg: #0e1111;
+  --btn-main-hover: #ffffff;
+
+  --accent: #10b981;
+  --accent-bg: rgba(16, 185, 129, 0.12);
+  --accent-border: rgba(16, 185, 129, 0.30);
+
+  --done: #34d399;
+  --done-bg: rgba(52, 211, 153, 0.10);
+  --done-border: rgba(52, 211, 153, 0.28);
+  --danger: #fb7185;
+  --danger-text: #fda4af;
+  --danger-bg: rgba(251, 113, 133, 0.12);
+  --info: #2dd4bf;
+}
+
+/* 方案四：Titanium Paper & Warm Caramel（钛度纸墨 + 焦糖铜橙） */
+:root[data-theme="caramel"] {
+  --bg-canvas: #11100f;
+  --bg-sidebar: #161514;
+  --bg-card: #1c1b19;
+  --bg-card-hover: #23221f;
+  --bg-elevated: #2a2825;
+  --bg-input: #151413;
+
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --hairline: rgba(255, 255, 255, 0.045);
+
+  --text-1: #f5f2ed;
+  --text-2: #a39e96;
+  --text-3: #6e6962;
+
+  --btn-main-bg: #f5f2ed;
+  --btn-main-fg: #11100f;
+  --btn-main-hover: #ffffff;
+
+  --accent: #f97316;
+  --accent-bg: rgba(249, 115, 22, 0.12);
+  --accent-border: rgba(249, 115, 22, 0.30);
+
+  --done: #22c55e;
+  --done-bg: rgba(34, 197, 94, 0.10);
+  --done-border: rgba(34, 197, 94, 0.28);
+  --danger: #ef4444;
+  --danger-text: #fca5a5;
+  --danger-bg: rgba(239, 68, 68, 0.12);
+  --info: #38bdf8;
+}
+
+/* Bind Hero Hover & Audit Drawer background dynamically to theme tokens */
+.hero-review-card:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+.hero-title-rail {
+  background: var(--accent);
+}
+.audit-drawer {
+  background: var(--bg-elevated);
+}
+
+/* Bottom-Left Multi-Theme Swatch Button & Popover */
+.theme-menu-anchor {
+  position: relative;
+}
+
+.theme-swatch-btn {
+  width: var(--sz-32);
+  height: var(--sz-32);
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--ease-fast);
+}
+.theme-swatch-btn:hover,
+.theme-swatch-btn.is-open {
+  background: var(--bg-card-hover);
+}
+
+.swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.swatch-dot-core {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.theme-popover {
+  position: fixed;
+  left: 12px;
+  bottom: 48px;
+  width: 224px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  padding: var(--sp-1);
+  box-shadow: var(--shadow-menu);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.theme-pop-head {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 2px;
+}
+
+.theme-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  transition: background var(--ease-fast);
+}
+.theme-opt:hover {
+  background: var(--bg-card-hover);
+}
+.theme-opt.active {
+  background: var(--bg-card);
+}
+.theme-opt-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.theme-opt-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-1);
+  line-height: 1.3;
+}
+.theme-opt-sub {
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.25;
+}
+.theme-opt-chk {
+  color: var(--accent);
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+/* === v2.6 Sidebar Resources Section & Bottom Runner Telemetry Strip === */
+.sb-resources {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sidebar.is-collapsed .sb-resources {
+  align-items: center;
+}
+.nav-res-item {
+  color: var(--text-3);
+  font-weight: 400;
+}
+.nav-res-item:hover {
+  color: var(--text-1);
+}
+
+.sb-telemetry-wrap {
+  padding: 0 var(--sp-2) var(--sp-2);
+  flex-shrink: 0;
+}
+.sidebar.is-collapsed .sb-telemetry-wrap {
+  padding: 0 var(--sp-2) var(--sp-2);
+  display: flex;
+  justify-content: center;
+}
+
+.sb-telemetry {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: 11px;
+  color: var(--text-2);
+  transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast);
+}
+.sb-telemetry:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border);
+  color: var(--text-1);
+}
+
+.sidebar.is-collapsed .sb-telemetry {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+.sidebar.is-collapsed .telemetry-label,
+.sidebar.is-collapsed .telemetry-meta {
+  display: none;
+}
+
+.telemetry-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex-shrink: 0;
+}
+.telemetry-dot.is-online {
+  background: var(--done);
+  /* breathe removed per unslop spec */
+}
+
+.telemetry-label {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.telemetry-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+/* === v2.7 Four Production Light Themes + Shared Light Elevation Rules === */
+
+/* 浅色方案一：Warm Paper & Tactical Amber（暖纸墨质感 + 战术黄褐） */
+:root[data-theme="paper-amber"] {
+  --bg-canvas: #f6f6f4;
+  --bg-sidebar: #efefec;
+  --bg-card: #ffffff;
+  --bg-card-hover: #eaeae6;
+  --bg-elevated: #ffffff;
+  --bg-input: #f1f1ee;
+
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --hairline: rgba(15, 23, 42, 0.06);
+  --rail-line: rgba(15, 23, 42, 0.12);
+
+  --text-1: #18191b;
+  --text-2: #525866;
+  --text-3: #717784;
+
+  --btn-main-bg: #18191b;
+  --btn-main-fg: #f6f6f4;
+  --btn-main-hover: #27282b;
+
+  --accent: #b45309;
+  --accent-bg: rgba(180, 83, 9, 0.08);
+  --accent-border: rgba(180, 83, 9, 0.28);
+
+  --done: #059669;
+  --done-bg: rgba(5, 150, 105, 0.08);
+  --done-border: rgba(5, 150, 105, 0.26);
+  --danger: #dc2626;
+  --danger-text: #b91c1c;
+  --danger-bg: rgba(220, 38, 38, 0.08);
+  --danger-border: rgba(220, 38, 38, 0.24);
+  --info: #0284c7;
+  --info-bg: rgba(2, 132, 199, 0.08);
+  --info-border: rgba(2, 132, 199, 0.24);
+  --shadow-menu: 0 10px 28px rgba(15, 23, 42, 0.12);
+}
+
+/* 浅色方案二：Cool Slate & Precision Blue（冷晶石灰 + 极客电蓝） */
+:root[data-theme="slate-blue"] {
+  --bg-canvas: #f8fafc;
+  --bg-sidebar: #f1f5f9;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f1f5f9;
+  --bg-elevated: #ffffff;
+  --bg-input: #f1f5f9;
+
+  --border: rgba(15, 23, 42, 0.07);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --hairline: rgba(15, 23, 42, 0.06);
+  --rail-line: rgba(15, 23, 42, 0.12);
+
+  --text-1: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+
+  --btn-main-bg: #0f172a;
+  --btn-main-fg: #f8fafc;
+  --btn-main-hover: #1e293b;
+
+  --accent: #2563eb;
+  --accent-bg: rgba(37, 99, 235, 0.08);
+  --accent-border: rgba(37, 99, 235, 0.26);
+
+  --done: #059669;
+  --done-bg: rgba(5, 150, 105, 0.08);
+  --done-border: rgba(5, 150, 105, 0.26);
+  --danger: #e11d48;
+  --danger-text: #be123c;
+  --danger-bg: rgba(225, 29, 72, 0.08);
+  --danger-border: rgba(225, 29, 72, 0.24);
+  --info: #0891b2;
+  --info-bg: rgba(8, 145, 178, 0.08);
+  --info-border: rgba(8, 145, 178, 0.24);
+  --shadow-menu: 0 10px 28px rgba(15, 23, 42, 0.12);
+}
+
+/* 浅色方案三：Nordic Birch & Forest Emerald（北欧白桦 + 浅苔翡翠） */
+:root[data-theme="birch-emerald"] {
+  --bg-canvas: #f7f8f7;
+  --bg-sidebar: #f0f2f0;
+  --bg-card: #ffffff;
+  --bg-card-hover: #eaedea;
+  --bg-elevated: #ffffff;
+  --bg-input: #f0f2f0;
+
+  --border: rgba(19, 31, 26, 0.08);
+  --border-strong: rgba(19, 31, 26, 0.15);
+  --hairline: rgba(19, 31, 26, 0.06);
+  --rail-line: rgba(19, 31, 26, 0.12);
+
+  --text-1: #141c19;
+  --text-2: #4d5c56;
+  --text-3: #6a7a74;
+
+  --btn-main-bg: #141c19;
+  --btn-main-fg: #f7f8f7;
+  --btn-main-hover: #222d29;
+
+  --accent: #059669;
+  --accent-bg: rgba(5, 150, 105, 0.08);
+  --accent-border: rgba(5, 150, 105, 0.28);
+
+  --done: #059669;
+  --done-bg: rgba(5, 150, 105, 0.08);
+  --done-border: rgba(5, 150, 105, 0.26);
+  --danger: #e11d48;
+  --danger-text: #be123c;
+  --danger-bg: rgba(225, 29, 72, 0.08);
+  --danger-border: rgba(225, 29, 72, 0.24);
+  --info: #0d9488;
+  --info-bg: rgba(13, 148, 136, 0.08);
+  --info-border: rgba(13, 148, 136, 0.24);
+  --shadow-menu: 0 10px 28px rgba(19, 31, 26, 0.12);
+}
+
+/* 浅色方案四：Parchment & Burnt Ochre（羊皮稿纸 + 焦糖赭石） */
+:root[data-theme="parchment-ochre"] {
+  --bg-canvas: #f8f6f0;
+  --bg-sidebar: #f1ede4;
+  --bg-card: #ffffff;
+  --bg-card-hover: #eae4d7;
+  --bg-elevated: #ffffff;
+  --bg-input: #f2eee6;
+
+  --border: rgba(30, 24, 18, 0.08);
+  --border-strong: rgba(30, 24, 18, 0.16);
+  --hairline: rgba(30, 24, 18, 0.06);
+  --rail-line: rgba(30, 24, 18, 0.12);
+
+  --text-1: #1f1b16;
+  --text-2: #5c544a;
+  --text-3: #7d7366;
+
+  --btn-main-bg: #1f1b16;
+  --btn-main-fg: #f8f6f0;
+  --btn-main-hover: #322c24;
+
+  --accent: #c2410c;
+  --accent-bg: rgba(194, 65, 12, 0.08);
+  --accent-border: rgba(194, 65, 12, 0.28);
+
+  --done: #15803d;
+  --done-bg: rgba(21, 128, 61, 0.08);
+  --done-border: rgba(21, 128, 61, 0.26);
+  --danger: #b91c1c;
+  --danger-text: #991b1b;
+  --danger-bg: rgba(185, 28, 28, 0.08);
+  --danger-border: rgba(185, 28, 28, 0.24);
+  --info: #0369a1;
+  --info-bg: rgba(3, 105, 161, 0.08);
+  --info-border: rgba(3, 105, 161, 0.24);
+  --shadow-menu: 0 10px 28px rgba(30, 24, 18, 0.12);
+}
+
+/* Shared Light-Mode Soft Card Elevation & Crisp Contrast */
+:root[data-scheme="light"] .hero-review-card,
+:root[data-scheme="light"] .q-card,
+:root[data-scheme="light"] .sb-card,
+:root[data-scheme="light"] .cmd-bar,
+:root[data-scheme="light"] .proj-summary-card {
+  border-color: var(--border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03), 0 1px 2px rgba(0, 0, 0, 0.02);
+}
+:root[data-scheme="light"] .hero-ver-badge {
+  background: rgba(15, 23, 42, 0.06);
+}
+:root[data-scheme="light"] .proj-ring-ico .ring-track {
+  stroke: rgba(15, 23, 42, 0.14);
+}
+:root[data-scheme="light"] .log-acc-body {
+  background: var(--bg-input);
+}
+:root[data-scheme="light"] .hero-tweak-row .tweak-input:hover,
+:root[data-scheme="light"] .prop-ghost-input:hover,
+:root[data-scheme="light"] .prop-ghost-select:hover,
+:root[data-scheme="light"] .prop-date-input:hover {
+  background: rgba(15, 23, 42, 0.03);
+}
+:root[data-scheme="light"] .prop-role-pill {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+/* Theme Popover 2-Section Layout (4 Dark + 4 Light) */
+.theme-popover {
+  width: 232px;
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+}
+.theme-pop-group {
+  padding: 6px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.04em;
+}
+.theme-pop-group.has-sep {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+

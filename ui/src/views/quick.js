@@ -25,7 +25,7 @@ export function renderReviewHeroCard(t) {
         </div>
         <div class="q-card-head-right" data-stop-card-click="1">
           ${dueInfo ? `<span class="due-pill ${dueInfo.cls} tabular">${esc(dueInfo.label)}</span>` : ''}
-          <button type="button" class="icon-btn-sm" data-action="open-drawer" data-id="${esc(t.id)}" data-tip="审计抽屉">
+          <button type="button" class="icon-btn-sm" data-action="open-drawer" data-id="${esc(t.id)}" data-tip="任务详情">
             ${icon('history')}
           </button>
           <div class="menu-anchor">

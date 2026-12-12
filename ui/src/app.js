@@ -4,6 +4,7 @@ import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, fo
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
+import { renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
 import { renderSidebar } from './views/sidebar.js';
@@ -118,7 +119,9 @@ function render() {
   }).filter(Boolean);
 
   let mainHtml = '';
-  if (state.activeView === 'todo') {
+  if (state.activeView === 'chat') {
+    mainHtml = renderChatView();
+  } else if (state.activeView === 'todo') {
     mainHtml = renderTodoView();
   } else if (state.activeView === 'project') {
     mainHtml = renderProjectView();
@@ -133,6 +136,8 @@ function render() {
         ${mainHtml}
       </main>
       ${renderDrawer()}
+      ${renderSheetDrawer()}
+      ${renderCollabDrawer()}
       ${renderModal()}
       ${renderGlobalDropOverlay()}
     </div>
@@ -669,9 +674,288 @@ document.addEventListener('click', async (ev) => {
 
     case 'switch-view': {
       resetProjectTransientViewState();
-      state.activeView = target.getAttribute('data-view') || 'quick';
+      state.activeView = target.getAttribute('data-view') || 'chat';
       state.mobileNavOpen = false;
       state.quickMenuTaskId = '';
+      render();
+      break;
+    }
+
+    case 'chat-new-ephemeral': {
+      state.activeView = 'chat';
+      state.chat.activeThreadId = '';
+      state.chat.activeScope = 'ephemeral';
+      state.chat.activeProjectId = '';
+      state.chat.plusMenuOpen = false;
+      state.chat.error = '';
+      state.mobileNavOpen = false;
+      render();
+      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      break;
+    }
+
+    case 'chat-new-project-thread': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      state.activeView = 'chat';
+      state.chat.activeThreadId = '';
+      state.chat.activeScope = pid ? 'project' : 'ephemeral';
+      state.chat.activeProjectId = pid;
+      if (pid) state.sidebarProjectExpanded[pid] = true;
+      state.chat.plusMenuOpen = false;
+      state.chat.error = '';
+      state.mobileNavOpen = false;
+      render();
+      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      break;
+    }
+
+    case 'chat-select-thread': {
+      const thid = target.getAttribute('data-thread-id') || '';
+      if (!thid) break;
+      const found = (state.chat.threads || []).find((t) => t.thread_id === thid);
+      state.activeView = 'chat';
+      state.chat.activeThreadId = thid;
+      if (found) {
+        state.chat.activeScope = found.scope || 'ephemeral';
+        state.chat.activeProjectId = found.project_id || '';
+        if (found.model) state.chat.selectedModel = found.model;
+        if (found.effort) state.chat.selectedEffort = found.effort;
+        if (found.project_id) state.sidebarProjectExpanded[found.project_id] = true;
+      }
+      state.chat.plusMenuOpen = false;
+      state.chat.error = '';
+      state.mobileNavOpen = false;
+      render();
+      loadChatMessages(thid);
+      break;
+    }
+
+    case 'chat-delete-thread': {
+      const thid = target.getAttribute('data-thread-id') || '';
+      if (thid) deleteChatThread(thid);
+      break;
+    }
+
+    case 'chat-use-starter': {
+      const pr = target.getAttribute('data-prompt') || '';
+      if (pr) {
+        state.chat.draftText = pr;
+        render();
+        setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      }
+      break;
+    }
+
+    case 'chat-toggle-plus-menu': {
+      state.chat.plusMenuOpen = !state.chat.plusMenuOpen;
+      render();
+      break;
+    }
+
+    case 'chat-trigger-upload': {
+      state.chat.plusMenuOpen = false;
+      render();
+      setTimeout(() => document.getElementById('chatAttachInput')?.click(), 10);
+      break;
+    }
+
+    case 'chat-insert-skill': {
+      const sname = target.getAttribute('data-name') || '';
+      state.chat.plusMenuOpen = false;
+      if (sname) {
+        const cur = state.chat.draftText || '';
+        state.chat.draftText = `${cur}${cur ? '\n' : ''}【使用技能：${sname}】`;
+      }
+      render();
+      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      break;
+    }
+
+    case 'chat-remove-attachment': {
+      const idx = Number(target.getAttribute('data-idx'));
+      if (!Number.isNaN(idx) && idx >= 0) {
+        state.chat.attachments.splice(idx, 1);
+        render();
+      }
+      break;
+    }
+
+    case 'chat-send': {
+      sendChatMessage();
+      break;
+    }
+
+    case 'collab-refresh': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (pid) loadCollabRequests(pid);
+      break;
+    }
+
+    case 'collab-toggle-composer': {
+      state.collab.composerOpen = !state.collab.composerOpen;
+      render();
+      break;
+    }
+
+    case 'collab-submit': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (pid) submitCollabRequest(pid);
+      break;
+    }
+
+    case 'collab-decide': {
+      const reqId = target.getAttribute('data-req-id') || '';
+      const mod = target.getAttribute('data-mod') || '';
+      const dec = target.getAttribute('data-decision') || 'approved';
+      if (reqId && mod) decideCollabRequest(reqId, mod, dec);
+      break;
+    }
+
+    case 'refresh-automation-jobs': {
+      loadAutomationJobs();
+      break;
+    }
+
+    case 'open-sheet-drawer': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mod = target.getAttribute('data-module') || 'master';
+      if (!pid) break;
+      state.collabDrawer.open = false;
+      state.sheetDrawer = {
+        open: true,
+        projectId: pid,
+        module: mod,
+        loading: true,
+        data: null,
+        search: '',
+      };
+      render();
+      loadModuleSheet(pid, mod);
+      break;
+    }
+
+    case 'close-sheet-drawer': {
+      if (ev.target !== target && target.classList.contains('slide-drawer-backdrop')) break;
+      state.sheetDrawer.open = false;
+      render();
+      break;
+    }
+
+    case 'reload-sheet-drawer': {
+      if (state.sheetDrawer.projectId) {
+        loadModuleSheet(state.sheetDrawer.projectId, state.sheetDrawer.module);
+      }
+      break;
+    }
+
+    case 'sheet-trigger-import': {
+      document.getElementById('sheetDrawerImportInput')?.click();
+      break;
+    }
+
+    case 'open-collab-drawer': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || state.chat?.activeProjectId || '';
+      if (!pid) break;
+      state.sheetDrawer.open = false;
+      state.collabDrawer = { open: true, projectId: pid };
+      render();
+      loadCollabRequests(pid);
+      break;
+    }
+
+    case 'close-collab-drawer': {
+      if (ev.target !== target && target.classList.contains('slide-drawer-backdrop')) break;
+      state.collabDrawer.open = false;
+      render();
+      break;
+    }
+
+    case 'dash-set-mode': {
+      state.dashboard.mode = target.getAttribute('data-mode') || 'prep';
+      render();
+      break;
+    }
+
+    case 'dash-refresh': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (pid) loadProjectDashboard(pid);
+      break;
+    }
+
+    case 'dash-toggle-fullscreen': {
+      state.dashboard.fullscreen = !state.dashboard.fullscreen;
+      render();
+      break;
+    }
+
+    case 'master-set-filter': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const f = target.getAttribute('data-filter') || 'all';
+      if (pid) {
+        state.masterFilter[pid] = f;
+        render();
+      }
+      break;
+    }
+
+    case 'master-propose-collab': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const entity = target.getAttribute('data-entity') || '';
+      if (!pid) break;
+      state.sheetDrawer.open = false;
+      state.collabDrawer = { open: true, projectId: pid };
+      state.collab.composerOpen = true;
+      state.collab.form = {
+        ...(state.collab.form || {}),
+        target_entity: entity,
+        impact_level: 'L1',
+        affected_modules: ['master', 'trips', 'transfers', 'rooms'],
+      };
+      render();
+      loadCollabRequests(pid);
+      break;
+    }
+
+    case 'trips-set-view-mode': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mode = target.getAttribute('data-mode') || 'cards';
+      if (pid) {
+        state.tripsViewMode[pid] = mode;
+        render();
+      }
+      break;
+    }
+
+    case 'meals-set-slot': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const slot = target.getAttribute('data-slot') || '';
+      if (pid) {
+        state.mealsSlotFilter[pid] = slot;
+        render();
+      }
+      break;
+    }
+
+    case 'tf-dispatch-inspect': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const day = target.getAttribute('data-day') || '';
+      const blkId = target.getAttribute('data-block') || '';
+      if (pid) {
+        state.transferViewModeByTask[pid] = 'day';
+        if (day) state.transferSelectedDayByTask[pid] = day;
+        if (blkId) state.transferSelectedBlockByTask[pid] = blkId;
+        render();
+      }
+      break;
+    }
+
+    case 'admin-open-project-config': {
+      const pid = target.getAttribute('data-id') || '';
+      if (!pid) break;
+      state.modal = null;
+      state.drawerOpen = true;
+      state.drawerTaskId = pid;
+      state.drawerTab = 'config';
       render();
       break;
     }
@@ -694,6 +978,17 @@ document.addEventListener('click', async (ev) => {
           state.drawerTab = 'report';
         }
         render();
+        const curSub = state.projectSubTab?.[pid] || 'master';
+        if (curSub === 'dashboard') {
+          loadProjectDashboard(pid);
+        } else if (curSub !== 'collab') {
+          callAppTool('app_get_logistics_board', { task_id: pid, view: curSub }).then((res) => {
+            if (res?.structuredContent?.logistics_board) {
+              state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+              render();
+            }
+          }).catch(() => {});
+        }
       }
       break;
     }
@@ -765,7 +1060,7 @@ document.addEventListener('click', async (ev) => {
     case 'lan-login-submit': {
       const lf = state.lanLoginForm || { username: '', password: '', error: '', submitting: false };
       if (!lf.username.trim() || !lf.password) {
-        state.lanLoginForm = { ...lf, error: '请输入账号和口令' };
+        state.lanLoginForm = { ...lf, error: '请输入账号和密码' };
         render();
         return;
       }
@@ -824,10 +1119,34 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'refresh-server-ops':
     case 'settings-tab': {
-      state.settingsModalTab = target.getAttribute('data-tab') || 'general';
-      if (state.settingsModalTab === 'accounts') {
+      if (action === 'settings-tab') {
+        state.settingsModalTab = target.getAttribute('data-tab') || 'general';
+      }
+      if (state.settingsModalTab === 'accounts' && action === 'settings-tab') {
         callAppTool('app_get_state', {}).then(() => render()).catch(() => {});
+      }
+      if (state.settingsModalTab === 'ops' || action === 'refresh-server-ops') {
+        state.serverOps = { ...(state.serverOps || {}), loading: true, error: '' };
+        render();
+        Promise.all([
+          fetch('/api/metrics', { credentials: 'same-origin' }).then((r) => r.json()),
+          fetch('/api/audit?limit=40', { credentials: 'same-origin' }).then((r) => r.json()),
+        ]).then(([met, aud]) => {
+          state.serverOps = {
+            loading: false,
+            error: met?.error || aud?.error || '',
+            metrics: met?.ok ? met : null,
+            events: Array.isArray(aud?.events) ? aud.events : [],
+            total: Number(aud?.total || 0),
+          };
+          render();
+        }).catch((err) => {
+          state.serverOps = { ...(state.serverOps || {}), loading: false, error: err?.message || '读取服务端指标失败' };
+          render();
+        });
+        break;
       }
       render();
       break;
@@ -922,7 +1241,7 @@ document.addEventListener('click', async (ev) => {
         return;
       }
       if (!d.id && !String(d.password || '')) {
-        showToast('新建账号必须设置登录口令', 'alert');
+        showToast('新建账号必须设置登录密码', 'alert');
         return;
       }
       const list = (state.lanAccess?.accounts || []).map((a) => ({ ...a }));
@@ -982,6 +1301,9 @@ document.addEventListener('click', async (ev) => {
     case 'open-modal': {
       const m = target.getAttribute('data-modal');
       state.modal = m;
+      if (m === 'automation') {
+        loadAutomationJobs();
+      }
       if (m === 'settings') {
         state.lanAccountDraft = null;
         callAppTool('app_get_state', {}).then(() => render()).catch(() => {});
@@ -1803,11 +2125,18 @@ document.addEventListener('click', async (ev) => {
       const tid = target.getAttribute('data-id');
       const subtab = target.getAttribute('data-subtab') || 'overview';
       if (!tid) return;
+      state.activeView = 'project';
+      state.activeProjectId = tid;
+      state.sidebarProjectExpanded[tid] = true;
+      state.mobileNavOpen = false;
       state.projectSubTab = state.projectSubTab || {};
       state.projectSubTab[tid] = subtab;
       state.logisticsColorOpen = false;
       render();
-      if (subtab !== 'overview') {
+      loadCollabRequests(tid);
+      if (subtab === 'dashboard') {
+        loadProjectDashboard(tid);
+      } else if (subtab !== 'collab' && subtab !== 'overview') {
         try {
           const res = await callAppTool('app_get_logistics_board', { task_id: tid, view: subtab });
           if (res?.structuredContent?.logistics_board) {
@@ -1917,7 +2246,7 @@ document.addEventListener('click', async (ev) => {
         const parts = [
           `规则识别 ${r.cleaned || 0}`,
           r.pending_ticket ? `待出票 ${r.pending_ticket}` : '',
-          `待 AGY ${r.dirty || 0}`,
+          `待 AI 清洗 ${r.dirty || 0}`,
           r.unchanged ? `无变化跳过 ${r.unchanged}` : '',
         ].filter(Boolean);
         showToast(`原表预清洗完成：${parts.join(' · ')}`, 'check');
@@ -2060,7 +2389,7 @@ document.addEventListener('click', async (ev) => {
         if (sc?.logistics_board && tid) state.logisticsBoards[tid] = sc.logistics_board;
         state.logisticsSettingsOpen = false;
         state.logisticsWorkerDraft = null;
-        showToast('航班 / 12306 接口配置已保存到本机', 'check');
+        showToast(state.serverMode ? '航班 / 12306 接口配置已保存至服务器' : '航班 / 12306 接口配置已保存到本机', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '保存接口配置失败', 'alert');
@@ -2199,17 +2528,17 @@ document.addEventListener('click', async (ev) => {
         const res = await callAppTool('app_clean_dirty_trips_with_agy', { task_id: tid });
         const sc = res?.structuredContent;
         if (sc?.dirty_count === 0) {
-          showToast('当前没有需要 AGY 清洗的未识别项', 'check');
+          showToast('当前没有需要 AI 清洗的未识别项', 'check');
           return;
         }
         if (sc?.rung_online) {
-          showToast(`已将 ${sc.dirty_count} 条未识别行程发给 AGY 清洗入库`, 'bell');
+          showToast(`已将 ${sc.dirty_count} 条未识别行程发给 AI 清洗入库`, 'bell');
         } else if (sc?.dispatch_prompt) {
           await copyText(sc.dispatch_prompt, `专属会话离线，已复制 ${sc.dirty_count} 条清洗指令`);
         }
         render();
       } catch (err) {
-        showToast(err?.message || '派发 AGY 清洗失败', 'alert');
+        showToast(err?.message || '派发 AI 清洗失败', 'alert');
       }
       break;
     }
@@ -4584,7 +4913,7 @@ document.addEventListener('click', async (ev) => {
       state.modal = null;
       if (targetId === '__chat__') {
         render();
-        showToast('正在创建新讨论会话（Hydrogen High）…', 'messageCircle');
+        showToast('正在创建新的 AI 讨论会话…', 'messageCircle');
         try {
           const res = await callAppTool('app_spawn_ai_discussion', {
             task_id: todo.id,
@@ -4592,7 +4921,7 @@ document.addEventListener('click', async (ev) => {
           });
           const sr = res?.structuredContent?.spawn_result || {};
           if (sr.ok) {
-            showToast(`已新开对话「${sr.title || '载物随笔讨论'}」（${sr.model || 'gemini-4-hydrogen-high'}）`, 'check');
+            showToast(`已新开 AI 讨论会话「${sr.title || '载物随笔讨论'}」`, 'check');
           } else {
             await copyText(sr.fallback_prompt || fullText, `${sr.error || '已复制讨论开场白'}（新建对话后粘贴即可）`);
           }
@@ -6630,3 +6959,362 @@ document.addEventListener('change', async (ev) => {
   } catch (err) { showToast(err.message || '上传失败', 'alert'); }
   finally { input.value = ''; input.disabled = false; }
 });
+
+
+/* ==================== v1.4.0 Dual-Space Chat & Collab APIs ==================== */
+async function loadChatThreads() {
+  if (!state.isStandaloneWeb || (state.auth?.loaded && !state.auth.authenticated)) return;
+  try {
+    const resp = await fetch('/api/chat/threads', { credentials: 'same-origin' });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.chat.loaded = true;
+    state.chat.threads = Array.isArray(data.threads) ? data.threads : [];
+    if (Array.isArray(data.models) && data.models.length > 0) state.chat.models = data.models;
+    if (data.default_model) {
+      state.chat.defaultModel = data.default_model;
+      if (!state.chat.selectedModel) state.chat.selectedModel = data.default_model;
+    }
+    state.chat.apiConfigured = Boolean(data.api_configured);
+    render();
+  } catch (_) {}
+}
+
+async function loadChatMessages(threadId) {
+  if (!threadId || !state.isStandaloneWeb) return;
+  try {
+    const resp = await fetch(`/api/chat/messages?thread_id=${encodeURIComponent(threadId)}`, { credentials: 'same-origin' });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.chat.messagesByThread[threadId] = Array.isArray(data.messages) ? data.messages : [];
+    render();
+    const box = document.getElementById('chatStream');
+    if (box) box.scrollTop = box.scrollHeight;
+  } catch (_) {}
+}
+
+async function deleteChatThread(threadId) {
+  try {
+    const resp = await fetch('/api/chat/thread/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ thread_id: threadId }),
+    });
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      showToast(e.error || '删除会话失败', 'alert');
+      return;
+    }
+    state.chat.threads = (state.chat.threads || []).filter((t) => t.thread_id !== threadId);
+    delete state.chat.messagesByThread[threadId];
+    if (state.chat.activeThreadId === threadId) {
+      state.chat.activeThreadId = '';
+    }
+    render();
+    showToast('会话已删除', 'check');
+  } catch (err) {
+    showToast(err?.message || '删除会话失败', 'alert');
+  }
+}
+
+async function sendChatMessage() {
+  if (state.chat.sending) return;
+  const content = String(state.chat.draftText || '').trim();
+  const attachments = Array.isArray(state.chat.attachments) ? [...state.chat.attachments] : [];
+  if (!content && attachments.length === 0) return;
+
+  state.chat.sending = true;
+  state.chat.error = '';
+  state.chat.plusMenuOpen = false;
+  render();
+
+  try {
+    const resp = await fetch('/api/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        thread_id: state.chat.activeThreadId || '',
+        scope: state.chat.activeScope || 'ephemeral',
+        project_id: state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '',
+        content,
+        attachments,
+        model: state.chat.selectedModel || state.chat.defaultModel || 'gpt-4o-mini',
+        effort: state.chat.selectedEffort || 'balanced',
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      state.chat.error = data.error || `发送失败（HTTP ${resp.status}）`;
+      return;
+    }
+    const thr = data.thread;
+    if (thr && thr.thread_id) {
+      state.chat.activeThreadId = thr.thread_id;
+      const idx = state.chat.threads.findIndex((t) => t.thread_id === thr.thread_id);
+      if (idx >= 0) state.chat.threads.splice(idx, 1);
+      state.chat.threads.unshift(thr);
+      const list = state.chat.messagesByThread[thr.thread_id] || [];
+      if (data.user_message) list.push(data.user_message);
+      if (data.assistant_message) list.push(data.assistant_message);
+      state.chat.messagesByThread[thr.thread_id] = list;
+    }
+    state.chat.draftText = '';
+    state.chat.attachments = [];
+  } catch (err) {
+    state.chat.error = err?.message || '网络异常，请稍后重试';
+  } finally {
+    state.chat.sending = false;
+    render();
+    const box = document.getElementById('chatStream');
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+}
+
+async function loadCollabRequests(projectId) {
+  if (!projectId || !state.isStandaloneWeb) return;
+  state.collab.loading = true;
+  try {
+    const resp = await fetch(`/api/collab/requests?project_id=${encodeURIComponent(projectId)}`, { credentials: 'same-origin' });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.collab.requestsByProject[projectId] = Array.isArray(data.requests) ? data.requests : [];
+  } catch (_) {
+  } finally {
+    state.collab.loading = false;
+    render();
+  }
+}
+
+async function submitCollabRequest(projectId) {
+  const f = state.collab.form || {};
+  const target = String(f.target_entity || '').trim();
+  const summary = String(f.summary || '').trim();
+  if (!target || !summary) {
+    showToast('请填写变更对象和变更说明', 'alert');
+    return;
+  }
+  try {
+    const resp = await fetch('/api/collab/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        project_id: projectId,
+        target_entity: target,
+        summary,
+        impact_level: f.impact_level || 'L1',
+        affected_modules: Array.isArray(f.affected_modules) ? f.affected_modules : ['trips'],
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.error || '提交提案失败', 'alert');
+      return;
+    }
+    state.collab.composerOpen = false;
+    state.collab.form = { target_entity: '', summary: '', impact_level: 'L1', affected_modules: ['trips', 'transfers'] };
+    showToast('协同提案已提交', 'check');
+    await loadCollabRequests(projectId);
+  } catch (err) {
+    showToast(err?.message || '提交提案失败', 'alert');
+  }
+}
+
+async function decideCollabRequest(reqId, module, decision) {
+  try {
+    const resp = await fetch('/api/collab/requests/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ req_id: reqId, module, decision }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.error || '审批操作失败', 'alert');
+      return;
+    }
+    const updated = data.request;
+    if (updated && updated.project_id) {
+      const arr = state.collab.requestsByProject[updated.project_id] || [];
+      const idx = arr.findIndex((r) => r.req_id === updated.req_id);
+      if (idx >= 0) arr[idx] = updated;
+      else arr.unshift(updated);
+      state.collab.requestsByProject[updated.project_id] = arr;
+    }
+    showToast(decision === 'approved' ? '已确认并同步该模块' : '已驳回该模块变更', 'check');
+    render();
+  } catch (err) {
+    showToast(err?.message || '审批操作失败', 'alert');
+  }
+}
+
+async function loadAutomationJobs() {
+  if (!state.isStandaloneWeb) return;
+  state.automationModal.loading = true;
+  render();
+  try {
+    const resp = await fetch('/api/agent/jobs?limit=30', { credentials: 'same-origin' });
+    if (resp.ok) {
+      const data = await resp.json();
+      state.automationModal.jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    }
+  } catch (_) {
+  } finally {
+    state.automationModal.loading = false;
+    render();
+  }
+}
+
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  const field = el?.getAttribute?.('data-field');
+  if (!field) return;
+  if (field === 'chat-draft') {
+    state.chat.draftText = el.value;
+    const btn = document.querySelector('[data-action="chat-send"]');
+    if (btn) {
+      const ready = (Boolean(el.value.trim()) || (state.chat.attachments || []).length > 0) && !state.chat.sending;
+      btn.disabled = !ready;
+      btn.classList.toggle('is-ready', ready);
+    }
+  } else if (field === 'collab-target') {
+    state.collab.form.target_entity = el.value;
+  } else if (field === 'collab-summary') {
+    state.collab.form.summary = el.value;
+  }
+});
+
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  if (el?.id === 'chatAttachInput') {
+    const files = Array.from(el.files || []);
+    if (!files.length) return;
+    const tid = state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '';
+    for (const file of files) {
+      try {
+        showToast('正在上传附件「' + file.name + '」…', 'paperclip');
+        const res = await uploadBrowserFile(file, 'stage', { task_id: tid });
+        state.chat.attachments.push({ name: file.name, path: res.path || file.name, size: file.size || 0 });
+      } catch (err) {
+        showToast(err?.message || '附件上传失败', 'alert');
+      }
+    }
+    el.value = '';
+    render();
+    return;
+  }
+  const field = el?.getAttribute?.('data-field');
+  if (!field) return;
+  if (field === 'chat-model') {
+    state.chat.selectedModel = el.value;
+    if (state.chat.activeThreadId) {
+      fetch('/api/chat/thread/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ thread_id: state.chat.activeThreadId, model: el.value }),
+      }).catch(() => {});
+    }
+  } else if (field === 'chat-effort') {
+    state.chat.selectedEffort = el.value;
+    if (state.chat.activeThreadId) {
+      fetch('/api/chat/thread/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ thread_id: state.chat.activeThreadId, effort: el.value }),
+      }).catch(() => {});
+    }
+  } else if (field === 'collab-impact') {
+    state.collab.form.impact_level = el.value;
+    render();
+  } else if (field === 'collab-mod') {
+    const mod = el.getAttribute('data-mod');
+    const cur = new Set(state.collab.form.affected_modules || []);
+    if (el.checked) cur.add(mod);
+    else cur.delete(mod);
+    state.collab.form.affected_modules = Array.from(cur);
+    render();
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  const el = ev.target;
+  if (el?.id === 'chatDraftInput' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    sendChatMessage();
+  }
+});
+
+setTimeout(() => { loadChatThreads(); }, 400);
+
+
+async function loadModuleSheet(projectId, moduleKey) {
+  if (!projectId || !state.isStandaloneWeb) return;
+  state.sheetDrawer.loading = true;
+  render();
+  try {
+    const resp = await fetch(
+      `/api/module/sheet?project_id=${encodeURIComponent(projectId)}&module=${encodeURIComponent(moduleKey || 'master')}`,
+      { credentials: 'same-origin' }
+    );
+    if (resp.ok) {
+      state.sheetDrawer.data = await resp.json();
+    } else {
+      const err = await resp.json().catch(() => ({}));
+      showToast(err.error || '加载模块表单失败', 'alert');
+    }
+  } catch (err) {
+    showToast(err?.message || '加载模块表单失败', 'alert');
+  } finally {
+    state.sheetDrawer.loading = false;
+    render();
+  }
+}
+
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  const field = el?.getAttribute?.('data-field');
+  if (field === 'sheet-drawer-search') {
+    state.sheetDrawer.search = el.value;
+    render();
+  } else if (field === 'master-search') {
+    const pid = el.getAttribute('data-id') || '';
+    if (pid) {
+      state.masterSearch[pid] = el.value;
+      render();
+    }
+  } else if (field === 'meals-search') {
+    const pid = el.getAttribute('data-id') || '';
+    if (pid) {
+      state.mealsSearch[pid] = el.value;
+      render();
+    }
+  }
+});
+
+
+async function loadProjectDashboard(projectId) {
+  if (!projectId) return;
+  state.dashboard.loading = true;
+  state.dashboard.errorByProject = state.dashboard.errorByProject || {};
+  state.dashboard.errorByProject[projectId] = '';
+  render();
+  try {
+    const resp = await fetch(`/api/project/dashboard?project_id=${encodeURIComponent(projectId)}`, { credentials: 'same-origin' });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data && data.ok) {
+      state.dashboard.dataByProject[projectId] = data;
+      if (data.warning) state.dashboard.errorByProject[projectId] = data.warning;
+    } else {
+      state.dashboard.errorByProject[projectId] = (data && data.error) || `态势接口返回 HTTP ${resp.status}`;
+    }
+  } catch (err) {
+    state.dashboard.errorByProject[projectId] = err?.message || '无法连接项目态势接口';
+  } finally {
+    state.dashboard.loading = false;
+    render();
+  }
+}

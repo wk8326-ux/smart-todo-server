@@ -1,0 +1,891 @@
+/* v1.6.0 Tremor-style Project Situation Dashboard & Live Field Dispatch Cards */
+
+.tr-dash {
+  padding: 16px 20px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 1280px;
+}
+
+.tr-dash.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  max-width: none;
+  background: var(--bg-canvas);
+  overflow-y: auto;
+  padding: 20px 28px 36px;
+}
+
+.tr-dash-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tr-seg-control {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.tr-seg-btn {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.tr-seg-btn.is-active {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.tr-dash-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Tremor Base Card */
+.tr-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+}
+
+.tr-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tr-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tr-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tr-kpi-lbl {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.tr-kpi-val {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--text-1);
+}
+
+.tr-kpi-val.is-accent-txt {
+  color: var(--accent);
+}
+
+.tr-kpi-sub {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.tr-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-2);
+}
+
+.tr-pill.is-accent,
+.tr-pill.is-warn {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.tr-pill.is-ok {
+  background: var(--done-bg);
+  border-color: var(--done-border);
+  color: var(--done);
+}
+
+.tr-prog-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.tr-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.tr-prog-fill.is-ok {
+  background: var(--done);
+}
+
+.tr-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tr-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.tr-card-title {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.tr-card-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.tr-link-btn {
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 2px 4px;
+}
+
+.tr-link-btn:hover {
+  color: var(--accent);
+}
+
+/* Tremor SVG BarChart */
+.tr-chart-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.tr-svg-chart {
+  display: block;
+}
+
+.tr-grid-line {
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+
+.tr-axis-line {
+  stroke: var(--border-strong);
+}
+
+.tr-bar-fill {
+  fill: var(--accent);
+  opacity: 0.86;
+  transition: opacity 120ms ease;
+}
+
+.tr-bar-group:hover .tr-bar-fill {
+  opacity: 1;
+}
+
+.tr-bar-val {
+  fill: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tr-bar-lbl {
+  fill: var(--text-3);
+  font-size: 11px;
+}
+
+/* Tremor CategoryBar & BarList */
+.tr-demo-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tr-mini-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+
+.tr-cat-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-input);
+  gap: 2px;
+}
+
+.tr-cat-seg.is-c1, .tr-dot.is-c1 { background: var(--accent); }
+.tr-cat-seg.is-c2, .tr-dot.is-c2 { background: var(--info); }
+.tr-cat-seg.is-c3, .tr-dot.is-c3 { background: var(--text-3); }
+
+.tr-cat-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.tr-cat-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.tr-muted {
+  color: var(--text-3);
+}
+
+.tr-barlist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tr-barlist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.tr-barlist-track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  overflow: hidden;
+}
+
+.tr-barlist-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--accent-bg);
+  border-radius: 6px;
+}
+
+.tr-barlist-name {
+  position: relative;
+  z-index: 1;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-barlist-val {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-1);
+  font-size: 12px;
+}
+
+/* Hotels & Diet / VIP */
+.tr-hotel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tr-hotel-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tr-hotel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.tr-diet-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.tr-diet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.tr-vip-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+/* Live Field Dispatch Cards */
+.tr-live-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tr-sec-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tr-cluster-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tr-cluster-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.tr-cluster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tr-cluster-time,
+.tr-cluster-code {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.tr-cluster-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.tr-guest-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tr-guest-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+  font-size: 12px;
+}
+
+.tr-guest-chip.is-vip {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tr-empty,
+.tr-empty-sm {
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12.5px;
+  padding: 24px 12px;
+}
+
+.tr-empty-sm {
+  padding: 10px 0;
+}
+
+@media (max-width: 960px) {
+  .tr-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tr-grid-2, .tr-cluster-grid { grid-template-columns: 1fr; }
+}
+
+/* ── v1.6.0 Upgraded Work Views (Master Triage, Trips Clusters, Transfers Dispatch, Meals Dietary) ── */
+.mv-triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mv-triage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.mv-triage-pill:hover {
+  border-color: var(--text-3);
+  color: var(--text-1);
+}
+.mv-triage-pill.is-active {
+  background: var(--text-1);
+  border-color: var(--text-1);
+  color: var(--bg);
+}
+.mv-triage-pill.is-warn:not(.is-active) strong { color: var(--warn, #d97706); }
+.mv-triage-pill.is-err:not(.is-active) strong { color: var(--err, #dc2626); }
+.mv-triage-pill.is-accent:not(.is-active) strong { color: var(--accent); }
+.mv-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mv-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  background: var(--bg-elev);
+  color: var(--text-2);
+}
+.mv-tag.is-vip {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.mv-tag.is-err {
+  background: color-mix(in srgb, var(--err, #dc2626) 15%, transparent);
+  color: var(--err, #dc2626);
+}
+.mv-tag.is-diet {
+  background: color-mix(in srgb, var(--warn, #d97706) 15%, transparent);
+  color: var(--warn, #d97706);
+}
+.mv-miss-txt {
+  color: var(--warn, #d97706);
+  font-size: 12px;
+}
+.mv-score-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mv-score-bar {
+  width: 52px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.mv-score-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.mv-score-fill.is-ok { background: var(--ok, #16a34a); }
+.mv-score-fill.is-warn { background: var(--warn, #d97706); }
+.mv-miss-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mv-miss-tag {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn, #d97706) 12%, transparent);
+  color: var(--warn, #d97706);
+}
+.mv-status-pair {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* Trips Flight-Cluster Board */
+.trp-board {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 8px 0 14px;
+}
+.trp-pending-card {
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.trp-pending-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.trp-pending-head strong { margin-right: 8px; }
+.trp-cluster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+.trp-cluster-card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trp-cluster-card.is-conflict {
+  border-color: color-mix(in srgb, var(--err, #dc2626) 55%, var(--border));
+}
+.trp-cluster-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.trp-cluster-id {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.trp-code {
+  font-size: 14px;
+  color: var(--text-1);
+}
+.trp-date, .trp-time {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.trp-cluster-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.trp-cnt-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.trp-tf-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+.trp-tf-pill.is-ok {
+  background: color-mix(in srgb, var(--ok, #16a34a) 14%, transparent);
+  color: var(--ok, #16a34a);
+}
+.trp-tf-pill.is-warn {
+  background: color-mix(in srgb, var(--warn, #d97706) 14%, transparent);
+  color: var(--warn, #d97706);
+}
+.trp-route {
+  font-size: 12px;
+  color: var(--text-2);
+}
+.trp-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.trp-guest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-1);
+  font-size: 12px;
+  cursor: pointer;
+}
+.trp-guest-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.trp-guest-chip.is-err {
+  border-color: color-mix(in srgb, var(--err, #dc2626) 50%, var(--border));
+}
+.trp-guest-chip.is-dirty {
+  border-color: color-mix(in srgb, var(--warn, #d97706) 50%, var(--border));
+}
+.trp-chip-sub {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* Transfers Dispatch Roster View */
+.tfd-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 10px;
+}
+.tfd-pending-box {
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tfd-pending-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.tfd-pending-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tfd-pending-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-1);
+  font-size: 12px;
+  cursor: pointer;
+}
+.tfd-pending-chip:hover { border-color: var(--accent); }
+.tfd-day-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tfd-day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.tfd-day-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.tfd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
+}
+.tfd-card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tfd-card.is-alert {
+  border-color: color-mix(in srgb, var(--err, #dc2626) 55%, var(--border));
+}
+.tfd-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.tfd-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.tfd-dir {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.tfd-dir.is-arr {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.tfd-dir.is-dep {
+  background: color-mix(in srgb, var(--warn, #d97706) 16%, transparent);
+  color: var(--warn, #d97706);
+}
+.tfd-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.tfd-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.tfd-rider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+/* Meals Dietary & Seating Workbench */
+.ml-slot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.ml-diet-banner {
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  border-radius: 12px;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ml-diet-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.ml-diet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ml-diet-chip {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+}
+.ml-table-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ml-card-diet {
+  font-size: 12px;
+  color: var(--warn, #d97706);
+  background: color-mix(in srgb, var(--warn, #d97706) 10%, transparent);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+.lg-slot-chip.is-diet {
+  border-color: color-mix(in srgb, var(--warn, #d97706) 55%, var(--border));
+  color: var(--warn, #d97706);
+}
+.ml-unassigned-box {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ml-unassigned-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}

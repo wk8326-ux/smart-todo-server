@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.1.62-accounts';
+export const APP_VERSION = 'v1.6.1';
 import { icon } from './icons.js';
 
 export function applyDocumentTheme(theme) {
@@ -7,7 +7,13 @@ export function applyDocumentTheme(theme) {
 
 export const state = {
   tasks: [],
-  serverMode: Boolean(window.__ZYWOO_SERVER_MODE__),
+  serverMode: (() => {
+    try {
+      if (typeof window !== 'undefined' && window.__ZYWOO_SERVER_MODE__) return true;
+      const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
+      return m?.getAttribute('data-server-mode') === '1';
+    } catch { return false; }
+  })(),
   playbooks: [],
   templates: [],
   promptOptimizer: {
@@ -26,6 +32,8 @@ export const state = {
   isStandaloneWeb: (() => {
     try {
       if (typeof window !== 'undefined' && window.__ZYWOO_STANDALONE_WEB__) return true;
+      const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
+      if (m?.getAttribute('data-standalone') === '1') return true;
       const host = typeof location !== 'undefined' ? location.hostname : '';
       return (host === '127.0.0.1' || host === 'localhost') && window.self === window.top;
     } catch {
@@ -47,14 +55,72 @@ export const state = {
   lanAccess: { enabled: false, accounts: [] },
   projectHotels: {},
   lanRuntime: { enabled: false, bind_host: '127.0.0.1', port: 28765, lan_urls: [] },
-  settingsModalTab: 'general', // 'general' | 'accounts'
+  settingsModalTab: 'general',
+  serverOps: { loading: false, error: '', metrics: null, events: [], total: 0 }, // 'general' | 'accounts'
   lanAccountDraft: null,
   lanLoginForm: { username: '', password: '', error: '', submitting: false },
   manualTheme: false,
   isSyncing: false,
 
   /* Navigation & Drawer (L1 / L2 Separation) */
-  activeView: 'quick', // 'quick' | 'todo' | 'project'
+  activeView: 'chat', // 'chat' | 'quick' | 'todo' | 'project'
+  chat: {
+    loaded: false,
+    threads: [],
+    activeThreadId: '',
+    activeScope: 'ephemeral',
+    activeProjectId: '',
+    messagesByThread: {},
+    models: ['gpt-4o-mini', 'gpt-4.1', 'gemini-2.5-flash', 'gemini-2.5-pro', 'claude-3-7-sonnet'],
+    defaultModel: 'gpt-4o-mini',
+    selectedModel: 'gpt-4o-mini',
+    selectedEffort: 'balanced',
+    apiConfigured: false,
+    draftText: '',
+    attachments: [],
+    sending: false,
+    plusMenuOpen: false,
+    error: '',
+  },
+  collab: {
+    requestsByProject: {},
+    loading: false,
+    composerOpen: false,
+    form: {
+      target_entity: '',
+      summary: '',
+      impact_level: 'L1',
+      affected_modules: ['trips', 'transfers'],
+    },
+  },
+  automationModal: {
+    loading: false,
+    jobs: [],
+  },
+  sheetDrawer: {
+    open: false,
+    projectId: '',
+    module: 'master',
+    loading: false,
+    data: null,
+    search: '',
+  },
+  collabDrawer: {
+    open: false,
+    projectId: '',
+  },
+  masterSearch: {},
+  masterFilter: {},
+  tripsViewMode: {},
+  mealsSlotFilter: {},
+  mealsSearch: {},
+  dashboard: {
+    mode: 'prep',
+    fullscreen: false,
+    loading: false,
+    dataByProject: {},
+    errorByProject: {},
+  },
   activeProjectId: '',
   sidebarCollapsed: loadSidebarCollapsed(),
   sidebarWidth: loadSidebarWidth(),

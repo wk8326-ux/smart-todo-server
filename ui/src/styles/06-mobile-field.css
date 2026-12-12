@@ -1,0 +1,76 @@
+/* ==================== v1.2.1 P2 Mobile Field Collaboration ==================== */
+@media (max-width: 768px) {
+  .mobile-topbar {
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 6px;
+  }
+
+  .mobile-topbar .m-tab {
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .mobile-topbar .icon-btn,
+  .mobile-topbar .sb-logout {
+    min-height: 36px;
+    min-width: 36px;
+  }
+
+  /* Ensure wide logistics / trips / rooms / transfers tables scroll smoothly on phones */
+  .lg-subtabs,
+  .rm2-hotel-tabs,
+  .trips-table-wrap,
+  .lg-table-wrap,
+  .tr-table-wrap,
+  .rm2-calendar-rail,
+  .rm2-gantt-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+
+  .lg-toolbar,
+  .rm2-toolbar,
+  .tr-toolbar,
+  .view-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .lg-act-btn,
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost-xs {
+    min-height: 36px;
+  }
+
+  /* Full-width drawers & modals with safe-area bottom spacing */
+  .audit-drawer,
+  .audit-drawer.is-wide {
+    width: 100vw;
+    max-width: 100vw;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .modal-card,
+  .modal-card.modal-sm {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: calc(100vh - 32px);
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .lan-login-card {
+    width: calc(100vw - 28px);
+    max-width: 400px;
+    padding: 22px 18px;
+  }
+
+  .lan-login-fields .form-input,
+  .lan-login-btn {
+    min-height: 42px;
+    font-size: 15px;
+  }
+}

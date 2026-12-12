@@ -1358,6 +1358,8 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
 
     @mcp.tool(name="app_open_local_path", meta=APP_ONLY_META)
     def app_open_local_path(path: str, reveal: bool = False) -> types.CallToolResult:
+        if os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1":
+            return _error_result("服务器模式已禁用本机文件打开操作")
         try:
             target = storage.resolve_allowed_local_path(path)
             if sys.platform == "win32":
@@ -1396,11 +1398,15 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         title: str = "载物随笔 · 提醒测试",
         body: str = "Windows 右下角弹窗提醒已正常工作",
     ) -> types.CallToolResult:
+        if os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1":
+            return _error_result("服务器模式已禁用桌面弹窗测试")
         res = send_windows_toast(title=title, body=body)
         return _ok_result("toast_tested", res)
 
     @mcp.tool(name="app_open_external_url", meta=APP_ONLY_META)
     def app_open_external_url(url: str) -> types.CallToolResult:
+        if os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1":
+            return _error_result("服务器模式已禁用本机浏览器打开操作")
         clean = (url or "").strip()
         if not clean.lower().startswith(("http://", "https://")):
             return _error_result("仅支持打开 http:// 或 https:// 网页链接")

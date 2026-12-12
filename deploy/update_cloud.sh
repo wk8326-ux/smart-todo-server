@@ -4,6 +4,7 @@ umask 027
 APP=/opt/zywoo-workdesk-server
 RELEASE="$APP/tmp/cloud-release"
 PACKAGE="$APP/tmp/workdesk-cloud-release.tar.gz"
+rm -rf "$RELEASE"
 mkdir -p "$RELEASE"
 tar -xzf "$PACKAGE" -C "$RELEASE"
 "$APP/.venv/bin/python" -m compileall -q "$RELEASE/server"
@@ -17,10 +18,11 @@ rollback() {
 }
 systemctl stop zywoo-workdesk
 trap rollback ERR
-cp -a "$RELEASE/server/." "$APP/server/"
-cp -a "$RELEASE/dist/." "$APP/dist/"
-cp -a "$RELEASE/docs/." "$APP/docs/"
-cp "$RELEASE/README.md" "$RELEASE/DEPLOY_README.md" "$APP/"
+[ -d "$RELEASE/server" ] && cp -a "$RELEASE/server/." "$APP/server/"
+[ -d "$RELEASE/dist" ] && cp -a "$RELEASE/dist/." "$APP/dist/"
+[ -d "$RELEASE/docs" ] && cp -a "$RELEASE/docs/." "$APP/docs/"
+[ -f "$RELEASE/README.md" ] && cp "$RELEASE/README.md" "$APP/"
+[ -f "$RELEASE/DEPLOY_README.md" ] && cp "$RELEASE/DEPLOY_README.md" "$APP/"
 chown -R root:workdesk "$APP/server" "$APP/dist" "$APP/docs"
 find "$APP/server" "$APP/dist" "$APP/docs" -type d -exec chmod 750 {} +
 find "$APP/server" "$APP/dist" "$APP/docs" -type f -exec chmod 640 {} +

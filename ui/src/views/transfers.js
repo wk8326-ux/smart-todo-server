@@ -1344,6 +1344,105 @@ function renderMissingTripsModal(projectId, model) {
   `;
 }
 
+
+function renderDispatchCardsView(projectId, model) {
+  const blocks = Array.isArray(model?.blocks) ? model.blocks : [];
+  if (blocks.length === 0) {
+    return '<div class="lg-empty"><div class="meta-caption">暂无接送机批次数据。</div></div>';
+  }
+  const unassigned = blocks.filter((b) => !b.isAssigned);
+  const assigned = blocks.filter((b) => b.isAssigned);
+
+  const byDay = new Map();
+  for (const b of assigned) {
+    const d = b.day || '日期待定';
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(b);
+  }
+  const dayEntries = Array.from(byDay.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+  return `
+    <div class="tfd-wrap">
+      ${unassigned.length > 0 ? `
+        <div class="tfd-pending-box">
+          <div class="tfd-pending-head">
+            <strong>待派车批次（${unassigned.length} 组）</strong>
+            <span class="meta-caption">点击任意批次直接进入分视图指派车辆</span>
+          </div>
+          <div class="tfd-pending-list">
+            ${unassigned.map((b) => `
+              <button
+                type="button"
+                class="tfd-pending-chip"
+                data-action="tf-dispatch-inspect"
+                data-id="${esc(projectId)}"
+                data-day="${esc(b.day || '')}"
+                data-block="${esc(b.id)}"
+              >
+                <span class="tfd-dir ${b.direction === 'departure' ? 'is-dep' : 'is-arr'}">${b.direction === 'departure' ? '送' : '接'}</span>
+                <span class="tabular">${esc(b.day || '')} ${esc(b.time || '')}</span>
+                <strong>${esc(b.code || b.station || '')}</strong>
+                <span class="meta-caption tabular">${b.count}人</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${dayEntries.length === 0 ? `
+        <div class="lg-empty"><div class="meta-caption">尚未给任何批次指派车辆，可点击上方待派车批次或切换到「分视图」进行排车。</div></div>
+      ` : dayEntries.map(([day, list]) => `
+        <section class="tfd-day-section">
+          <div class="tfd-day-head">
+            <h3 class="tabular">${esc(day)}</h3>
+            <span class="meta-caption tabular">已排 ${list.length} 车次 · 共 ${list.reduce((s, b) => s + Number(b.ridersCount || b.count || 0), 0)} 人</span>
+          </div>
+          <div class="tfd-grid">
+            ${list.map((b) => {
+              const seats = Number(b.totalSeats || 0);
+              const riders = Number(b.ridersCount || b.count || 0);
+              const pct = seats > 0 ? Math.min(100, Math.round((riders / seats) * 100)) : 100;
+              return `
+                <article class="tfd-card ${b.isOvercap || b.hasConflict ? 'is-alert' : ''}">
+                  <div class="tfd-card-top">
+                    <div class="tfd-card-title">
+                      <span class="tfd-dir ${b.direction === 'departure' ? 'is-dep' : 'is-arr'}">${b.direction === 'departure' ? '送机' : '接机'}</span>
+                      <strong>${esc(b.vehicleLabel || '已安排')}</strong>
+                      ${b.isOvercap ? '<span class="mv-tag is-err">超载</span>' : ''}
+                      ${b.hasConflict ? '<span class="mv-tag is-err">冲突</span>' : ''}
+                    </div>
+                    <button
+                      type="button"
+                      class="btn-ghost-xs"
+                      data-action="tf-dispatch-inspect"
+                      data-id="${esc(projectId)}"
+                      data-day="${esc(b.day || '')}"
+                      data-block="${esc(b.id)}"
+                    >调配</button>
+                  </div>
+                  <div class="tfd-meta tabular">
+                    <span>${esc(b.plan?.depart_time || b.time || '时刻待定')}</span>
+                    <span>·</span>
+                    <span>${esc(b.station || '')} ${esc(b.code || '')}</span>
+                    ${seats > 0 ? `<span>· ${riders}/${seats} 座</span>` : `<span>· ${riders} 人</span>`}
+                  </div>
+                  ${seats > 0 ? `<div class="tr-prog-track"><div class="tr-prog-fill ${b.isOvercap ? 'is-err' : 'is-ok'}" style="width:${pct}%"></div></div>` : ''}
+                  <div class="tfd-roster">
+                    ${(b.guests || []).map((g) => {
+                      const hotel = model.getGuestHotel ? model.getGuestHotel(g.guest_id, b.direction) : '';
+                      return `<span class="tfd-rider-chip" title="${esc(hotel ? `入住：${hotel}` : '')}">${esc(g.name || '')}${hotel ? `<span class="trp-chip-sub">${esc(hotel)}</span>` : ''}</span>`;
+                    }).join('')}
+                  </div>
+                </article>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `).join('')}
+    </div>
+  `;
+}
+
 export function renderTransfersSubView(project, board) {
   const projectId = project.id;
   const model = buildTransferModel(board);
@@ -1383,6 +1482,7 @@ export function renderTransfersSubView(project, board) {
           <div class="tf-seg-group">
             <button type="button" class="tf-seg-btn ${viewMode === 'overview' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="overview">总视图</button>
             <button type="button" class="tf-seg-btn ${viewMode === 'day' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="day">分视图</button>
+            <button type="button" class="tf-seg-btn ${viewMode === 'dispatch' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="dispatch">车次排班</button>
           </div>
           ${(model.stats.missingArrCount > 0 || model.stats.missingDepCount > 0) ? `
             <button type="button" class="tf-gap-pill tabular" data-action="tf-toggle-missing-modal" data-tip="点击查看具体缺行程人员名单">
@@ -1431,9 +1531,11 @@ export function renderTransfersSubView(project, board) {
         </div>
       </div>
 
-      ${viewMode === 'day' && activeDayObj
-        ? renderDaySplitView(projectId, activeDayObj, activeDayIdx, model, palette)
-        : renderOverviewChart(projectId, model, palette)}
+      ${viewMode === 'dispatch'
+        ? renderDispatchCardsView(projectId, model)
+        : viewMode === 'day' && activeDayObj
+          ? renderDaySplitView(projectId, activeDayObj, activeDayIdx, model, palette)
+          : renderOverviewChart(projectId, model, palette)}
 
       ${scatterOpen ? renderScatterTable(projectId, model) : ''}
       ${state.transferFleetModalOpen ? renderFleetModal(projectId, model) : ''}
