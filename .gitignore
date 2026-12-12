@@ -14,10 +14,3 @@ __pycache__/
 *.zip
 .env
 
-# 服务器运行期文件与补丁包
-*.zip
-.venv/
-data/
-backups/
-logs/
-tmp/
