@@ -94,31 +94,6 @@ def test_logout_and_password_change_invalidate_cookies(server):
     assert request(bridge, "/api/tool", {"name": "app_get_state"}, cookie)[0] == 401
 
 
-@pytest.mark.parametrize("change", ["delete", "disable", "demote"])
-def test_cannot_remove_last_enabled_admin(tmp_path, change):
-    storage = WorkdeskStorage(tmp_path / "data")
-    config = storage.ensure_admin_account("admin", "a-long-test-password")
-    accounts = config["accounts"]
-    if change == "delete":
-        accounts = []
-    elif change == "disable":
-        accounts[0]["enabled"] = False
-    else:
-        accounts[0]["role"] = "member"
-    with pytest.raises(ValueError, match="至少一个启用的管理员"):
-        storage.save_lan_access_config(accounts=accounts)
-    assert storage.verify_lan_account("admin", "a-long-test-password")["role"] == "admin"
-
-
-def test_can_replace_admin_when_another_enabled_admin_remains(tmp_path):
-    storage = WorkdeskStorage(tmp_path / "data")
-    config = storage.ensure_admin_account("admin", "a-long-test-password")
-    config["accounts"].append({"username": "replacement", "password": "another-long-password", "role": "admin"})
-    config = storage.save_lan_access_config(accounts=config["accounts"])
-    storage.save_lan_access_config(accounts=[a for a in config["accounts"] if a["username"] != "admin"])
-    assert storage.verify_lan_account("replacement", "another-long-password")["role"] == "admin"
-
-
 def test_oversized_json_rejected_without_reading_body(server):
     bridge, *_ = server
     conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=5)

@@ -47,7 +47,7 @@ export function renderQuickDrawer(task) {
   return `
     <div class="drawer-head">
       <div class="drawer-head-left">
-        <span class="drawer-kicker">快捷处理 · 审计抽屉</span>
+        <span class="drawer-kicker">快捷处理 · 任务详情</span>
         <h2 class="drawer-title">${esc(task.title)}</h2>
       </div>
       <div class="drawer-head-actions">
@@ -1105,7 +1105,7 @@ export function renderProjectDrawer(task) {
   return `
     <div class="drawer-head">
       <div class="drawer-head-left">
-        <span class="drawer-kicker">长期项目 · 审计与配置</span>
+        <span class="drawer-kicker">长期项目 · 详情与配置</span>
         <h2 class="drawer-title">${esc(task.title)}</h2>
       </div>
       <div class="drawer-head-actions">
@@ -1234,7 +1234,7 @@ export function renderDrawer() {
   const pinned = Boolean(state.drawerPinned);
   return `
     ${pinned ? '' : '<div class="drawer-backdrop" data-action="close-drawer"></div>'}
-    <aside class="audit-drawer ${isDedicated ? 'is-wide' : ''} ${pinned ? 'is-pinned' : ''}" role="dialog" aria-label="审计抽屉">
+    <aside class="audit-drawer ${isDedicated ? 'is-wide' : ''} ${pinned ? 'is-pinned' : ''}" role="dialog" aria-label="任务详情抽屉">
       ${isDedicated ? renderProjectDrawer(task) : renderQuickDrawer(task)}
       ${renderDrawerLogAccordion(task)}
     </aside>
@@ -1260,8 +1260,8 @@ export function renderLanLoginScreen() {
             <input type="text" class="form-input" data-lan-login="username" placeholder="请输入分配的用户名" value="${esc(lf.username)}" autocomplete="username" />
           </label>
           <label class="lan-field">
-            <span>口令</span>
-            <input type="password" class="form-input" data-lan-login="password" placeholder="请输入登录口令" value="${esc(lf.password)}" autocomplete="current-password" />
+            <span>密码</span>
+            <input type="password" class="form-input" data-lan-login="password" placeholder="请输入登录密码" value="${esc(lf.password)}" autocomplete="current-password" />
           </label>
           ${lf.error ? `<div class="lan-login-err">${icon('alert')} <span>${esc(lf.error)}</span></div>` : ''}
           <button type="button" class="btn-primary lan-login-btn" data-action="lan-login-submit" ${lf.submitting ? 'disabled' : ''}>
@@ -1325,8 +1325,8 @@ function renderAccountSettingsTab() {
               <input type="text" class="form-input" data-lan-draft="display_name" placeholder="如：国际大酒店负责人" value="${esc(draft.display_name || '')}" />
             </label>
             <label class="lan-field">
-              <span>登录口令${draft.id ? '（留空则不修改）' : '（必填）'}</span>
-              <input type="password" class="form-input" data-lan-draft="password" autocomplete="new-password" placeholder="${draft.id ? '不修改请留空' : '设置登录口令'}" value="${esc(draft.password || '')}" />
+              <span>登录密码${draft.id ? '（留空则不修改）' : '（必填）'}</span>
+              <input type="password" class="form-input" data-lan-draft="password" autocomplete="new-password" placeholder="${draft.id ? '不修改请留空' : '设置登录密码'}" value="${esc(draft.password || '')}" />
             </label>
             <label class="lan-field lan-field-inline">
               <span>账号状态</span>
@@ -1430,6 +1430,139 @@ function renderAccountSettingsTab() {
   `;
 }
 
+function formatUptime(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}天 ${h}小时`;
+  if (h > 0) return `${h}小时 ${m}分`;
+  return `${m}分钟`;
+}
+
+function formatAuditTs(ts) {
+  if (!ts) return '-';
+  try {
+    const d = new Date(Number(ts) * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch { return '-'; }
+}
+
+function renderOpsAuditSettingsTab() {
+  const ops = state.serverOps || { loading: false, error: '', metrics: null, events: [], total: 0 };
+  const m = ops.metrics;
+  const events = Array.isArray(ops.events) ? ops.events : [];
+  return `
+    <div class="ops-panel">
+      <div class="lan-acc-head">
+        <span class="lan-sec-title">服务端运行状态与最近操作审计</span>
+        <button type="button" class="btn-secondary btn-xs" data-action="refresh-server-ops" ${ops.loading ? 'disabled' : ''}>${ops.loading ? icon('loader') : icon('refresh')} <span>${ops.loading ? '刷新中…' : '刷新'}</span></button>
+      </div>
+      ${ops.error ? `<div class="lan-login-err">${icon('alert')} <span>${esc(ops.error)}</span></div>` : ''}
+      ${m ? `
+        <div class="ops-kpi-grid">
+          <div class="ops-kpi-card">
+            <span class="ops-kpi-lbl">当前版本 / 运行时长</span>
+            <strong class="ops-kpi-val tabular">${esc(m.version || '-')}</strong>
+            <span class="ops-kpi-sub">已运行 ${esc(formatUptime(m.uptime_sec))}</span>
+          </div>
+          <div class="ops-kpi-card">
+            <span class="ops-kpi-lbl">活跃并发连接</span>
+            <strong class="ops-kpi-val tabular">${Number(m.active_requests || 0)} / ${Number(m.max_requests || 24)}</strong>
+            <span class="ops-kpi-sub">满载自动 503 保护</span>
+          </div>
+          <div class="ops-kpi-card">
+            <span class="ops-kpi-lbl">磁盘剩余 / 上传占用</span>
+            <strong class="ops-kpi-val tabular">${(Number(m.disk_free_mb || 0) / 1024).toFixed(1)} GB</strong>
+            <span class="ops-kpi-sub">附件已用 ${Number(m.uploads_mb || 0).toFixed(1)} MB</span>
+          </div>
+          <div class="ops-kpi-card">
+            <span class="ops-kpi-lbl">Agent 队列 / 审计总量</span>
+            <strong class="ops-kpi-val tabular">${Number(m.agent_jobs_queued || 0)} 待处理</strong>
+            <span class="ops-kpi-sub">累计审计 ${Number(m.audit_events || 0)} 条</span>
+          </div>
+        </div>
+      ` : `<div class="drw-empty">${ops.loading ? '正在加载服务端指标…' : '暂无指标数据，点击右上角刷新'}</div>`}
+      <div class="ops-audit-wrap">
+        ${events.length > 0 ? `
+          <table class="ops-audit-table">
+            <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>状态</th><th>耗时</th></tr></thead>
+            <tbody>
+              ${events.map((ev) => `
+                <tr>
+                  <td class="tabular">${esc(formatAuditTs(ev.ts))}</td>
+                  <td>${esc(ev.actor_name || ev.actor_id || '-')}</td>
+                  <td class="mono">${esc(ev.action || '-')}</td>
+                  <td><span class="ops-badge is-${esc(ev.status || 'ok')}">${esc(ev.status || 'ok')}</span></td>
+                  <td class="tabular">${Number(ev.duration_ms || 0)}ms</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        ` : `<div class="drw-empty">${ops.loading ? '正在读取审计日志…' : '暂无审计记录'}</div>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderProjectsSettingsTab() {
+  const active = getProjects();
+  const archived = getArchivedProjects();
+  return `
+    <div class="proj-mgmt-tab">
+      <div class="proj-mgmt-head">
+        <div>
+          <h4 style="margin:0 0 4px;">活跃项目（${active.length}）</h4>
+          <span class="meta-caption">新建项目、起止周期、关联表格与归档统一在此管理，不再占用侧边栏和业务看板空间。</span>
+        </div>
+        <button type="button" class="btn-primary btn-xs" data-action="open-new-project">
+          ${icon('plus')} <span>新建项目</span>
+        </button>
+      </div>
+      ${active.length === 0 ? `
+        <div class="empty-hint" style="padding:16px 0;">暂无活跃项目，点击右上角「新建项目」开始。</div>
+      ` : `
+        <div class="proj-mgmt-list">
+          ${active.map((pr) => `
+            <div class="proj-mgmt-row">
+              <div class="proj-mgmt-info">
+                <strong>${esc(pr.title)}</strong>
+                <span class="meta-caption">${pr.start_at || pr.due_at ? `${esc(pr.start_at || '')} ~ ${esc((pr.due_at || '').slice(0, 10))}` : '未设周期'}</span>
+              </div>
+              <div class="proj-mgmt-actions">
+                <button type="button" class="btn-secondary btn-xs" data-action="admin-open-project-config" data-id="${esc(pr.id)}">配置</button>
+                <button type="button" class="btn-ghost-xs" data-action="archive-project" data-id="${esc(pr.id)}">归档</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+
+      <div class="proj-mgmt-head" style="margin-top:16px;">
+        <h4 style="margin:0;">已归档项目（${archived.length}）</h4>
+      </div>
+      ${archived.length === 0 ? `
+        <div class="meta-caption" style="padding:8px 0;">暂无已归档项目。</div>
+      ` : `
+        <div class="proj-mgmt-list">
+          ${archived.map((pr) => `
+            <div class="proj-mgmt-row is-archived">
+              <div class="proj-mgmt-info">
+                <strong>${esc(pr.title)}</strong>
+                <span class="meta-caption">已归档</span>
+              </div>
+              <div class="proj-mgmt-actions">
+                <button type="button" class="btn-secondary btn-xs" data-action="restore-archived" data-id="${esc(pr.id)}">恢复</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </div>
+  `;
+}
+
 export function renderSettingsModal() {
   const sf = state.settingsForm;
   const po = state.promptOptimizer || {};
@@ -1438,19 +1571,21 @@ export function renderSettingsModal() {
 
   return `
     <div class="modal-backdrop" data-action="close-modal"></div>
-    <div class="modal-card ${tab === 'accounts' ? 'modal-card-wide' : ''}" role="dialog" aria-label="工作台设置">
+    <div class="modal-card ${tab === 'accounts' || tab === 'ops' || tab === 'projects' ? 'modal-card-wide' : ''}" role="dialog" aria-label="工作台设置">
       <div class="modal-head">
         <div class="lan-settings-head">
           <h3>工作台设置</h3>
           <div class="lan-settings-tabs">
             <button type="button" class="lan-stab ${tab === 'general' ? 'is-active' : ''}" data-action="settings-tab" data-tab="general">常规与模型</button>
+            <button type="button" class="lan-stab ${tab === 'projects' ? 'is-active' : ''}" data-action="settings-tab" data-tab="projects">项目管理</button>
             <button type="button" class="lan-stab ${tab === 'accounts' ? 'is-active' : ''}" data-action="settings-tab" data-tab="accounts">账号及权限配置</button>
+            ${state.isStandaloneWeb ? `<button type="button" class="lan-stab ${tab === 'ops' ? 'is-active' : ''}" data-action="settings-tab" data-tab="ops">运行与审计</button>` : ''}
           </div>
         </div>
         <button type="button" class="icon-btn-sm" data-action="close-modal">${icon('close')}</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        ${tab === 'accounts' ? renderAccountSettingsTab() : `
+        ${tab === 'projects' ? renderProjectsSettingsTab() : tab === 'accounts' ? renderAccountSettingsTab() : tab === 'ops' ? renderOpsAuditSettingsTab() : `
         <div class="prop-list">
           <div class="prop-row">
             <span class="prop-key">API URL</span>
@@ -1764,8 +1899,8 @@ export function renderHandoffModal() {
           <label class="handoff-opt ${state.handoffTargetId === '__chat__' ? 'active' : ''}">
             <input type="radio" name="handoffTarget" value="__chat__" ${state.handoffTargetId === '__chat__' ? 'checked' : ''} data-action="pick-handoff-target" />
             <div>
-              <strong>新开对话聊一聊（Hydrogen High）</strong>
-              <span>直接新建一个干净的独立讨论会话（模型：gemini-4-hydrogen-high），带入正文与链接畅聊，原随笔保持保留</span>
+              <strong>新建 AI 独立讨论</strong>
+              <span>直接新建一个干净的独立讨论会话，带入正文与链接畅聊，原随笔保持保留</span>
             </div>
           </label>
           <label class="handoff-opt ${state.handoffTargetId === '__quick__' ? 'active' : ''}">
@@ -1793,6 +1928,62 @@ export function renderHandoffModal() {
     </div>
   `;
 }
+export function renderAutomationModal() {
+  const auto = state.automationModal || { loading: false, jobs: [] };
+  const jobs = Array.isArray(auto.jobs) ? auto.jobs : [];
+  return `
+    <div class="modal-backdrop" data-action="close-modal-backdrop">
+      <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-label="自动化与 Agent 队列">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h3>自动化与 Agent 任务队列</h3>
+            <span class="meta-caption">平台确定性规则路由 · 外部 Agent Worker 消费队列</span>
+          </div>
+          <button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close')}</button>
+        </div>
+        <div class="modal-body">
+          <div class="auto-rules-grid">
+            <div class="auto-rule-card">
+              <div class="auto-rule-head">
+                <span class="auto-rule-name">L0 基础信息静默变更</span>
+                <span class="collab-badge is-muted">已启用</span>
+              </div>
+              <p class="auto-rule-desc">手机号、备注、单位抬头修正等无下游依赖变更直接落库并记入审计日志，不打扰模块负责人。</p>
+            </div>
+            <div class="auto-rule-card">
+              <div class="auto-rule-head">
+                <span class="auto-rule-name">L1 跨模块事实状态门禁</span>
+                <span class="collab-badge is-ok">已启用</span>
+              </div>
+              <p class="auto-rule-desc">当人员已排航班/分房/排桌时，任何行程变动或删人操作自动生成跨模块审批单，按职责推送至对应负责人确认。</p>
+            </div>
+          </div>
+
+          <div class="auto-jobs-head">
+            <h4>服务端 Agent 任务队列（最近 ${jobs.length} 条）</h4>
+            <button type="button" class="btn-ghost-xs" data-action="refresh-automation-jobs">${auto.loading ? '刷新中…' : '刷新队列'}</button>
+          </div>
+          ${jobs.length === 0 ? `
+            <div class="empty-hint" style="padding:20px 0;">当前队列暂无记录。未配置直连 API 时，对话区发送的任务会自动入队等待外部 Worker 认领。</div>
+          ` : `
+            <div class="auto-jobs-list">
+              ${jobs.slice(0, 20).map((j) => `
+                <div class="auto-job-row">
+                  <div class="auto-job-main">
+                    <code>${esc(j.job_id || '')}</code>
+                    <span class="auto-job-kind">${esc(j.kind || 'general')}</span>
+                    <span class="auto-job-prompt">${esc((j.prompt || '').slice(0, 80))}</span>
+                  </div>
+                  <span class="collab-badge ${j.status === 'completed' ? 'is-ok' : j.status === 'failed' ? 'is-err' : 'is-pending'}">${esc(j.status || 'queued')}</span>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+}
 export function renderModal() {
   switch (state.modal) {
     case 'settings':
@@ -1807,6 +1998,8 @@ export function renderModal() {
       return renderNewProjectModal();
     case 'handoff':
       return renderHandoffModal();
+    case 'automation':
+      return renderAutomationModal();
     default:
       return '';
   }

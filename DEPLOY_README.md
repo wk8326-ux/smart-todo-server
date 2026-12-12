@@ -1,62 +1,71 @@
-# 部署与运维指南
+# HK 部署与运维
 
-本文提供通用部署步骤。实际访问地址、服务器信息、账号及凭据由部署者自行配置，并保存在仓库外。
+入口：https://work.holdzywoo.com
+主机：142.248.148.61，Debian 12；SSH 22。
+生产路径：/opt/zywoo-workdesk-server。
+运行用户：workdesk（不可交互登录），代码 root 所有，仅 data/backups/logs/tmp 可写。
+反代：Caddy 2.11.9 → 127.0.0.1:8765；Let's Encrypt 自动签发和续期。
+域名 A 记录已生效；当前无 AAAA 记录，因此公网域名通过 IPv4 访问。
 
-## 准备
+## 重建
 
-部署脚本适用于使用 APT 和 systemd 的 Linux 系统。将源码、构建产物和依赖锁文件放入独立应用目录。
-
-部署前准备自己的域名及解析记录，通过受限环境变量或交互输入设置管理员口令。首次部署应先初始化管理员，再启用公网反向代理。
+通过 ssh-skill 上传 server、dist、deploy、requirements.txt、requirements.lock 到生产目录。
+先初始化管理员，再公开反代。管理员口令使用环境变量或受限交互输入，避免命令行参数泄露。
 
 ```bash
-# 在应用目录执行；执行前阅读脚本并核对本机环境。
-bash deploy/harden.sh
-bash deploy/install.sh
-# 安全设置 WORKDESK_ADMIN_PASSWORD 后初始化自己的管理员账号。
-.venv/bin/python server/web_server.py --init-admin YOUR_ADMIN_USERNAME
-bash deploy/update_caddy.sh
-# WORKDESK_DOMAIN 由部署者在本机设置。
-bash deploy/setup_caddy.sh "$WORKDESK_DOMAIN"
+bash /opt/zywoo-workdesk-server/deploy/harden.sh
+bash /opt/zywoo-workdesk-server/deploy/install.sh
+# WORKDESK_ADMIN_PASSWORD 以安全方式设置后：
+/opt/zywoo-workdesk-server/.venv/bin/python /opt/zywoo-workdesk-server/server/web_server.py --init-admin admin
+bash /opt/zywoo-workdesk-server/deploy/update_caddy.sh
+bash /opt/zywoo-workdesk-server/deploy/setup_caddy.sh work.holdzywoo.com
 ```
 
-`install.sh` 按锁文件安装依赖，创建独立服务用户、systemd 服务、日志轮转和备份定时器。`harden.sh` 配置防火墙、登录防护、交换空间和自动安全更新；应用前确认规则适合当前主机。`setup_caddy.sh` 配置 HTTPS 反代和安全响应头。
+install.sh 安装锁定版本依赖、低权限 systemd 服务、日志轮转和备份 timer。
+harden.sh 建立独立 nftables 表，只允许 22/80/443（IPv4/IPv6），保留现有连接，部署 fail2ban、512MiB swap、自动安全更新。不要手工 flush 整套防火墙规则。
+update_caddy.sh 使用 Caddy 官方 APT 源，避免 Debian 12 自带旧版反代长期滞留。
 
-`backup.sh` 与 `update_cloud.sh` 使用约定的应用路径。使用其他目录时，应先修改脚本并核对路径。实际主机清单及部署参数不要提交到源码仓库。
-
-## 服务与日志
+## 常用命令
 
 ```bash
 systemctl status zywoo-workdesk caddy --no-pager
 systemctl restart zywoo-workdesk
-journalctl -u zywoo-workdesk -n 100 --no-pager
+tail -n 100 /opt/zywoo-workdesk-server/logs/app.log
+journalctl -u caddy -n 50 --no-pager
+curl -fsS http://127.0.0.1:8765/healthz
 systemctl list-timers zywoo-workdesk-backup.timer
 systemctl start zywoo-workdesk-backup.service
+fail2ban-client status sshd
 ```
 
-应用数据、日志、备份和临时文件分别位于应用目录内的 `data/`、`logs/`、`backups/` 和 `tmp/`。这些运行目录不应提交到 Git。
+应用日志每日或超过 5MiB 轮转，保留 7 份。Caddy 访问日志位于 /var/log/caddy/，5MiB 轮转、保留 7 份。journald 限制 50MiB 持久化、20MiB 内存日志。
 
-应用只应监听回环接口，通过 HTTPS 反代访问。端口冲突时应修复冲突，不能静默换端口。服务重启会使现有网页登录会话失效。
+生产端口固定为 8765，端口冲突时启动失败并交由 systemd 重试，禁止自动换端口使反代失效。服务重启会使所有网页登录会话失效，需重新登录。
 
-## 账号与凭据
+## 管理员
 
-部署时自行创建管理员账号，仓库不提供默认密码。通过「账号及权限配置」管理账号或修改口令，也可使用初始化命令重置管理员。系统要求至少保留一个启用管理员；修改口令后旧会话失效。
-
-运行配置和备份可能包含口令哈希、API 密钥及业务数据，应限制访问并加密保存。SSH 私钥、环境配置和其他访问凭据必须保存在仓库外。
+账号：admin。凭据保存在本地工作区 secret/smart-todo-server/admin.json，不在项目或部署包里。
+可在工作台设置的账号管理内修改口令，或通过上面的初始化命令重置。修改口令后旧会话失效。
+生产数据 settings.json 含口令哈希而非明文，但备份同样含敏感配置，应按凭据保护。
 
 ## 备份与恢复
 
-配置备份保留周期，并将加密备份复制到独立存储。定期在隔离目录测试 JSON、SQLite 和附件的恢复。
+北京时间每天 03:30 执行，保留约 14 天；脚本停止应用数秒，保证 JSON、SQLite WAL 和附件处于一致状态，再自动启动。
+目录：/opt/zywoo-workdesk-server/backups。已完成独立目录解包、JSON 解析、管理员恢复验证。
+备份仅存同一服务器，尚未配置异地存储。
 
-恢复时停止服务，保留当前数据副本，将选定备份解包到隔离目录检查后再替换 `data/`，核对服务用户权限后启动。不要直接覆盖运行中的数据，也不要公开备份目录。
+恢复时先停止服务，将当前 data 另存一份，然后将选中的 workdesk_data_*.tar.gz 解包到独立目录，检查内容，再替换 data，修正所有者为 workdesk:workdesk 后启动。不要直接覆盖运行中的数据，也不要把解包结果暴露在网站目录。
 
 ## 更新
 
-更新前备份业务数据和旧版代码。核对上传内容、依赖锁文件和构建产物，停服务更新后检查文件权限，再验证登录、权限、上传下载和业务读写。`update_cloud.sh` 提供备份、更新、健康检查及失败回滚流程，使用前需核对固定路径与包名。
+v1.1.62-accounts 将设置入口改为「账号及权限配置」，移除局域网开关、地址与防火墙提示；管理员和协作者均有退出入口。增加至少保留一个启用管理员的保护。无需数据库迁移。
 
-不要上传本地数据、虚拟环境、依赖目录、凭据或压缩包。新增依赖时重新审计并更新锁文件。
+v1.1.61-cloud 增加二进制上传（15MiB）、关联表更新、参考表 / 附件 / 母版上传、项目 ZIP 下载、完整多文件导出和中文 CSV 读取。详见 docs/CLOUD_FILES.md。无需新增依赖或数据库迁移，已有账号保持不变。
 
-版本功能与文件操作说明见 `README.md` 和 `docs/CLOUD_FILES.md`，安全机制及边界见 `docs/SECURITY_REVIEW_2026-12-11.md`。
+更新前手动触发备份并保留上一版源码包。停止服务后同步源码/新 dist/锁文件，安装依赖，检查 root:workdesk 所有权与组可读权限，再启动并验证 HTTPS 登录、状态和读写。
+不要上传本地 data、.venv、node_modules、secret 或旧 zip。新增依赖后重新审计并更新 requirements.lock。
 
-## 可选组件
+## 仍需配置
 
-AI runner、Antigravity 执行端及第三方 API 需单独配置。按任务负载评估内存、磁盘和网络容量；浏览器或模型运行等重任务适合使用独立执行节点。
+AI runner / Antigravity 执行端和第三方 API 凭据尚未接入。服务器内存仅约 422MiB，不适合直接运行大型模型或重型浏览器。
+SSH 当前保留原密码登录；已启用 fail2ban 和认证限制，后续可在确认用户持有可用私钥后改为仅密钥登录。

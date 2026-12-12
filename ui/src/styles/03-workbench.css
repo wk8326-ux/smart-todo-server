@@ -1,0 +1,734 @@
+/* === v3.0 Unified De-Boxed Subpages, Drawers & Modals === */
+.hero-summary {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* Flat Canvas Suibi Rows */
+.sb-flat-row {
+  padding: var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  transition: background var(--ease-fast);
+}
+.sb-flat-row:hover {
+  background: var(--bg-card);
+}
+.sb-flat-row.is-done {
+  opacity: 0.65;
+}
+.sb-flat-row.is-done .sb-card-title {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+.sb-flat-row:hover .todo-hover-btn {
+  opacity: 1;
+}
+
+/* De-boxed Drawer Sections & Modal Lists */
+.drw-prose {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-1);
+  white-space: pre-wrap;
+}
+
+.flat-modal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-1);
+  border-bottom: 1px solid var(--hairline);
+  transition: background var(--ease-fast);
+}
+.flat-modal-row:last-child { border-bottom: none; }
+.flat-modal-row:hover { background: var(--bg-card); border-radius: var(--r-sm); }
+
+.audit-ok-quiet {
+  font-size: 11.5px;
+  color: var(--text-3);
+  padding: 2px 0;
+}
+.audit-orig-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.audit-out-bar {
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--hairline);
+  padding: var(--sp-2) 0 0;
+  border-radius: 0;
+}
+.audit-ex-card {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: 0;
+  padding: var(--sp-2) 0;
+}
+.audit-ex-card:last-child { border-bottom: none; }
+
+/* === v3.1 Exact Sidebar Collapse Alignment, Drawer Right-Edge Alignment & 32px Unified Buttons === */
+
+/* 1. Collapse button aligned cleanly with right-column digits (23px from right edge) */
+.sb-header {
+  padding: 0 11px 0 var(--sp-4);
+}
+.sb-collapse-btn {
+  width: 24px;
+  height: 24px;
+}
+
+/* 2. Collapsed 56px Rail: zero padding/gap so 14px countdown ring centers pixel-perfectly with icons */
+.sidebar.is-collapsed .sb-header {
+  padding: 0;
+  justify-content: center;
+}
+.sidebar.is-collapsed .nav-item {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+.sidebar.is-collapsed .nav-item .nav-ico {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+/* 3. Project Config Drawer: uniform 28px borderless icon buttons locked to exact right edge */
+.prop-ico-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  transition: background var(--ease-fast), color var(--ease-fast);
+}
+.prop-ico-btn:hover {
+  background: var(--bg-card-hover);
+  color: var(--text-1);
+}
+.prop-ico-btn.danger:hover {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.prop-table-row {
+  padding: 4px 0 4px var(--sp-2);
+}
+
+.prop-role-select {
+  width: 74px;
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0 18px 0 8px;
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* === v3.4 Conflict-Free State-Driven Unified Composer (Zero :focus-within Traps) === */
+.unified-composer {
+  position: relative;
+  background: var(--bg-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-md);
+  padding: 4px var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 40px;
+  transition: background 220ms cubic-bezier(0.25, 0.1, 0.25, 1),
+              border-color 220ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.unified-composer:hover {
+  border-color: var(--border);
+}
+.unified-composer.is-expanded,
+.unified-composer.is-dragover {
+  border-color: var(--border-strong);
+  padding: var(--sp-3) var(--sp-4);
+  gap: var(--sp-2);
+}
+.unified-composer.is-dragover {
+  border-color: var(--accent);
+}
+
+.uc-files-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding-right: 34px;
+}
+
+.uc-main-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+}
+.unified-composer.is-expanded .uc-main-row {
+  align-items: flex-start;
+}
+
+.uc-textarea {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  min-height: 32px;
+  max-height: 180px;
+  padding: 6px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  overflow: hidden;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+              min-height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.unified-composer:not(.is-expanded) .uc-textarea {
+  height: 32px;
+  min-height: 32px;
+  padding: 6px 4px;
+  resize: none;
+  overflow: hidden;
+}
+.unified-composer.is-expanded .uc-textarea {
+  height: 68px;
+  min-height: 68px;
+  padding: 2px 32px 2px 0;
+  resize: vertical;
+  overflow: auto;
+}
+
+/* Top-Right ✨/↺ Button: fixed to container top-right, zero flashy animation */
+.uc-opt-btn {
+  display: none;
+  position: absolute;
+  top: 12px;
+  right: var(--sp-4);
+  z-index: 3;
+  color: var(--text-3);
+}
+.uc-opt-btn:hover {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.unified-composer.is-expanded .uc-opt-btn {
+  display: inline-flex;
+}
+.unified-composer.is-expanded .uc-opt-btn.is-restore {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+
+/* Inline collapsed controls */
+.unified-composer.is-expanded .uc-inline-attach,
+.unified-composer.is-expanded .uc-inline-send {
+  display: none;
+}
+
+/* Expanded bottom bar: 100% width grid so [发送] stays dead-on aligned with [验收] */
+.uc-bottom-bar {
+  display: grid;
+  grid-template-rows: 0fr;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  opacity: 0;
+  padding-top: 0;
+  overflow: hidden;
+  transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 220ms ease,
+              padding-top 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.unified-composer.is-expanded .uc-bottom-bar {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  padding-top: var(--sp-1);
+}
+.uc-bottom-inner {
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.uc-bottom-left,
+.uc-bottom-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.uc-bottom-right {
+  margin-left: auto;
+}
+
+/* Per-File Embedded Route Micro-Tag */
+.chip-route-sep {
+  color: var(--border-strong);
+  font-size: 10px;
+  user-select: none;
+}
+.chip-route-btn {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 3px;
+  border-radius: 3px;
+  line-height: 1.4;
+  transition: background var(--ease-fast), color var(--ease-fast);
+}
+.chip-route-btn.is-copy { color: var(--done); }
+.chip-route-btn.is-copy:hover { background: var(--done-bg); }
+.chip-route-btn.is-inplace { color: var(--accent); }
+.chip-route-btn.is-inplace:hover { background: var(--accent-bg); }
+
+/* Matched [暂存] & [发送] Footprint */
+.btn-stash {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: var(--sz-32);
+  min-width: 72px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-1);
+  font-weight: 500;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background var(--ease-fast), border-color var(--ease-fast), color var(--ease-fast);
+}
+.btn-stash:hover {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.unified-composer .btn-primary {
+  min-width: 72px;
+}
+
+/* Conflict Panel & Ledger Alignment */
+.conflicts-panel { padding: var(--sp-4); }
+.conflicts-foot { display: flex; justify-content: flex-start; padding-left: 0; }
+.batch-ledger .hero-section-label { padding-right: var(--sp-4); }
+
+/* === v3.5 Fix Collapsed Project List Centering & Zero-Shift Running Send Button === */
+.sidebar.is-collapsed .sb-proj-list {
+  align-items: center;
+}
+
+.btn-stash.is-busy {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+
+/* === v4.0 Design_Spec.md Strict Compliance Layer === */
+
+/* 1) WCAG 2.2 AA (>= 4.5:1) Calibrated --text-3 across all 8 themes */
+:root[data-theme="obsidian"], :root[data-theme="dark"] { --text-3: #888d9a; }
+:root[data-theme="cobalt"]          { --text-3: #8195b0; }
+:root[data-theme="sage"]            { --text-3: #829992; }
+:root[data-theme="caramel"]         { --text-3: #969087; }
+:root[data-theme="paper-amber"]     { --text-3: #646a77; }
+:root[data-theme="slate-blue"]      { --text-3: #5b697e; }
+:root[data-theme="birch-emerald"]   { --text-3: #5c6d66; }
+:root[data-theme="parchment-ochre"] { --text-3: #6e6459; }
+
+/* 2) Title readability: text-wrap: balance */
+.view-title,
+.hero-headline,
+.drawer-title,
+.modal-head h3,
+.empty-title {
+  text-wrap: balance;
+}
+
+/* 3) Complete 5-State Interaction: :active tactile press feedback */
+.btn-primary,
+.btn-secondary,
+.btn-stash,
+.btn-danger,
+.btn-ghost-danger,
+.icon-btn,
+.icon-btn-sm,
+.prop-ico-btn,
+.hero-output-chip,
+.nav-item {
+  transition: transform 120ms cubic-bezier(0.25, 0.1, 0.25, 1),
+              background 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+              color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+              border-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+              opacity 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+.btn-primary:active:not(:disabled),
+.btn-secondary:active:not(:disabled),
+.btn-stash:active:not(:disabled),
+.btn-danger:active:not(:disabled),
+.btn-ghost-danger:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.icon-btn-sm:active:not(:disabled),
+.prop-ico-btn:active:not(:disabled),
+.hero-output-chip:active:not(:disabled),
+.nav-item:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* 4) Accessibility: prefers-reduced-motion degradation */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+/* === v4.1 Unified Sidebar Icon State & Micro-Dot Breathing === */
+@keyframes dot-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.32; }
+}
+
+/* All inactive nav icons uniform neutral --text-3; active lights up with --accent */
+.nav-item .nav-ico,
+.nav-suibi .nav-ico,
+.nav-quick .nav-ico,
+.nav-res-item .nav-ico {
+  position: relative;
+  color: var(--text-3);
+  opacity: 1;
+}
+.nav-item.active .nav-ico,
+.nav-quick.active .nav-ico,
+.nav-suibi.active .nav-ico {
+  color: var(--accent);
+  opacity: 1;
+}
+
+/* Project ring arc: neutral gray when inactive, --accent when active (unless overdue) */
+.nav-proj-row .proj-ring-ico .ring-arc {
+  stroke: var(--text-3);
+}
+.nav-proj-row.active .proj-ring-ico .ring-arc {
+  stroke: var(--accent);
+}
+.nav-proj-row .proj-ring-ico.is-overdue .ring-arc {
+  stroke: var(--danger);
+}
+
+/* Center dot inside 14px circular countdown ring */
+.proj-ring-ico .ring-core-alert {
+  fill: var(--accent);
+  /* breathe removed per unslop spec */
+}
+.proj-ring-ico .ring-core-pulse {
+  fill: var(--done);
+  /* breathe removed per unslop spec */
+}
+
+/* 5px breathing corner dot on Quick / Suibi icons when human action needed */
+.nav-ico-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  /* breathe removed per unslop spec */
+  pointer-events: none;
+}
+.nav-ico-dot.is-ready {
+  background: var(--done);
+}
+
+/* === v1.0.21 Stage Gate & HITL Inbox === */
+.proj-stage-wrap { position: relative; display: inline-flex; align-items: center; }
+.proj-stage-pill {
+  height: var(--sz-24);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.proj-stage-pill:hover { color: var(--text-1); border-color: var(--border-strong, var(--border)); }
+.proj-stage-pill.stage-l2 { color: var(--info); }
+.proj-stage-pill.stage-l3 { color: var(--accent); }
+.stage-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 60;
+  min-width: 264px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--r-sm);
+}
+.stage-menu-row.is-active { background: var(--bg-hover, rgba(255,255,255,0.05)); }
+.stage-menu-item {
+  flex: 1;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stage-menu-item:hover { background: var(--bg-hover, rgba(255,255,255,0.06)); }
+.stage-code { font-size: 12px; font-weight: 600; color: var(--text-1); }
+.stage-sub { font-size: 11px; color: var(--text-3); }
+.stage-spawn-btn { height: var(--sz-24); padding: 0 6px; margin-right: 4px; flex-shrink: 0; }
+
+.conflict-desc-row { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.cf-cat-tag {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-card);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+.cf-cat-tag.cat-action_approval { color: var(--accent); }
+.cf-cat-tag.cat-exception_alert { color: var(--danger); }
+.cf-cat-tag.cat-missing_info { color: var(--info); }
+.cf-btn.selected-ign { opacity: 0.9; border-color: var(--text-3); color: var(--text-1); }
+.cf-note-input {
+  flex: 1;
+  min-width: 140px;
+  height: var(--sz-24);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-1);
+  font-size: 11.5px;
+}
+.cf-note-input:focus { outline: none; border-color: var(--accent); }
+
+.passive-gaps-strip {
+  padding: 6px var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-3);
+}
+.passive-gaps-toggle {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.passive-gaps-list {
+  margin: 6px 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+/* === v1.0.23 Stage Column Mapping Config === */
+.stage-col-sec { display: flex; flex-direction: column; gap: var(--sp-2); }
+.stage-col-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.stage-col-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.stage-col-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 4px var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+}
+.stage-col-name {
+  font-size: 12px;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stage-col-select {
+  height: var(--sz-24);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+/* === v1.0.24 Workbench Human-Readable Status & Drawer Details === */
+.run-ack-label { font-size: 11.5px; color: var(--text-3); margin-right: 4px; }
+.run-ack-label.is-slow { color: var(--accent); }
+.pending-res-strip {
+  padding: 6px var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--accent);
+}
+.workbench-audit-card {
+  margin-top: var(--sp-3);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wb-audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.wb-audit-line { font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.wb-audit-line.is-warn { color: var(--accent); }
+.wb-extra-details { margin-top: var(--sp-2); }
+.wb-lock-list { display: flex; flex-direction: column; gap: 4px; padding: var(--sp-2) 0 0; }
+.wb-lock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 4px var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.wb-lock-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-auto-list {
+  margin: var(--sp-2) 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+/* === v1.0.27 Zero-Dependency Markdown & Compact Table Styles === */
+.md-body { display: flex; flex-direction: column; gap: 6px; line-height: 1.55; }
+.md-p { margin: 0; }
+.md-heading { font-weight: 600; color: var(--text-1); font-size: 12.5px; margin-top: 2px; }
+.md-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: var(--r-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-1);
+}
+.md-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.md-table th, .md-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.md-table thead th {
+  background: var(--bg-input);
+  color: var(--text-2);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+.md-table tbody tr:last-child td { border-bottom: none; }
+.md-table tbody tr.is-total td {
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--bg-input);
+}
+
+
+/* === v1.3.2 Admin Ops & Audit Panel === */
+.ops-panel { display: flex; flex-direction: column; gap: 12px; }
+.ops-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.ops-kpi-card { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border-1); }
+.ops-kpi-lbl { font-size: 11px; color: var(--text-3); }
+.ops-kpi-val { font-size: 15px; font-weight: 600; color: var(--text-1); }
+.ops-kpi-sub { font-size: 11px; color: var(--text-2); }
+.ops-audit-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--border-1); border-radius: 8px; background: var(--bg-2); }
+.ops-audit-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ops-audit-table th, .ops-audit-table td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border-1); white-space: nowrap; }
+.ops-audit-table th { position: sticky; top: 0; background: var(--bg-1); color: var(--text-3); font-weight: 500; }
+.ops-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--bg-3); color: var(--text-2); }
+.ops-badge.is-ok { color: var(--ok, #10b981); }
+.ops-badge.is-denied, .ops-badge.is-blocked, .ops-badge.is-error { color: var(--danger, #ef4444); }
+@media (max-width: 768px) { .ops-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

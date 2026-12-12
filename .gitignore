@@ -13,12 +13,11 @@ __pycache__/
 *.log
 *.zip
 .env
-.env.*
-!.env.example
-secret/
-secrets/
-*.pem
-*.key
-*.tar.gz
-*.sqlite*
-*.db
+
+# 服务器运行期文件与补丁包
+*.zip
+.venv/
+data/
+backups/
+logs/
+tmp/

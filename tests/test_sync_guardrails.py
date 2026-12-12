@@ -164,11 +164,11 @@ def test_train_worker_config_persistence(tmp_path: Path):
     cfg = store.save_worker_config(
         worker_url="https://flight.example.workers.dev/",
         worker_token="flt-secret",
-        train_worker_url="https://train.example.invalid/",
+        train_worker_url="https://billowing-bar-d74d.wk8326.workers.dev/",
         train_worker_token="trn-secret",
         enable_12306=False,
     )
-    assert cfg["train_worker_url"] == "https://train.example.invalid"
+    assert cfg["train_worker_url"] == "https://billowing-bar-d74d.wk8326.workers.dev"
     assert cfg["train_has_token"] is True
     assert cfg["train_configured"] is True
     assert cfg["enable_12306"] is False

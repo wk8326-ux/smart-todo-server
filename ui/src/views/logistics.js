@@ -338,7 +338,7 @@ function renderGlobalSessionBar(project) {
   if (isRunning) {
     statusHtml = `
       <span class="lg-session-dot is-running"></span>
-      <span class="lg-session-title">AGY 正在处理…</span>
+      <span class="lg-session-title">AI 正在处理…</span>
       <span class="meta-caption tabular" data-run-timer="${esc(project.running_since || '')}">${formatElapsed(project.running_since)}</span>
     `;
   } else if (preview) {
@@ -349,7 +349,7 @@ function renderGlobalSessionBar(project) {
   } else {
     statusHtml = `
       <span class="lg-session-dot ${project.doorbell_online ? 'is-online' : ''}"></span>
-      <span class="meta-caption">专属会话${project.doorbell_online ? '在线' : '离线'} · 在下方发送或点「AGY 清洗未识别」后结果将同步显示于此</span>
+      <span class="meta-caption">专属会话${project.doorbell_online ? '在线' : '离线'} · 在下方发送或点「AI 清洗未识别」后结果将同步显示于此</span>
     `;
   }
 
@@ -370,15 +370,16 @@ function renderGlobalSessionBar(project) {
 }
 
 function renderDomainInputBar(project, activeTab) {
+  return '';
   if (isLanGuest()) return '';
   const isRunning = project.status === 'running';
   const draft = state.logisticsNoteDrafts?.[`${project.id}:${activeTab}`] || '';
   const staged = state.drafts.projectStagedFiles?.[project.id] || [];
   const placeholderMap = {
-    trips: '粘贴零碎航班微信文字，或附机票截图，直接发给 AGY 规范入库…',
-    transfers: '输入接送机排车要求、大巴车牌或司机信息，直接发给 AGY 整理…',
-    rooms: '输入特殊合住/单住/房号要求（如：A和B住一屋），直接发给 AGY 整理…',
-    meals: '输入用餐/忌口/排桌要求，直接发给 AGY 整理…',
+    trips: '粘贴零碎航班微信文字，或附机票截图，直接发给 AI 规范入库…',
+    transfers: '输入接送机排车要求、大巴车牌或司机信息，直接发给 AI 整理…',
+    rooms: '输入特殊合住/单住/房号要求（如：A和B住一屋），直接发给 AI 整理…',
+    meals: '输入用餐/忌口/排桌要求，直接发给 AI 整理…',
   };
   return `
     ${renderGlobalSessionBar(project)}
@@ -2160,6 +2161,10 @@ export function renderLogisticsSubView(project, activeTab) {
             <button type="button" class="lg-dir-btn ${dir === 'arrival' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="arrival">去程</button>
             <button type="button" class="lg-dir-btn ${dir === 'departure' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="departure">返程</button>
           </div>
+          <div class="lg-dir-switch" title="切换工作视图">
+            <button type="button" class="lg-dir-btn ${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="cards">班次卡片</button>
+            <button type="button" class="lg-dir-btn ${state.tripsViewMode?.[project.id] === 'table' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="table">人员列表</button>
+          </div>
           <span class="meta-caption tabular">有效 ${rows.filter((x) => x.att !== 'cancelled').length} 人${rows.some((x) => x.att === 'cancelled') ? `（未成行 ${rows.filter((x) => x.att === 'cancelled').length}）` : ''} · 缺${dirLabel} ${rows.filter((x) => x.missingTrip).length}${rows.some((x) => x.hasConflict) ? ` · 异常 ${rows.filter((x) => x.hasConflict).length}` : ''}</span>
         </div>
         <div class="lg-toolbar-actions lg-actions-v2">
@@ -2233,11 +2238,7 @@ export function renderLogisticsSubView(project, activeTab) {
             ` : ''}
           </div>
 
-          <input type="file" accept=".xlsx,.xlsm,.xls,.csv" style="display:none;" data-upload-master-input="${esc(project.id)}" />
-          <button type="button" class="lg-act-btn is-secondary" data-action="trigger-upload-master" data-id="${esc(project.id)}" data-tip="上传最新的总表 (.xlsx / .xlsm / .xls / .csv) 到服务器并自动同步">
-            ${icon('external')}
-            <span>上传总表</span>
-          </button>
+
           <div class="lg-colmap-wrap">
             <button type="button" class="lg-act-btn is-secondary ${settingsOpen ? 'is-active' : ''}" data-action="toggle-logistics-settings" data-id="${esc(project.id)}" data-tip="原表列映射与航班查询接口配置">
               ${icon('sliders')}
@@ -2273,7 +2274,7 @@ export function renderLogisticsSubView(project, activeTab) {
                       <input type="text" class="rm2-input" data-worker-field="worker_url" value="${esc(workerDraft.worker_url || '')}" placeholder="https://flight-lookup.xxx.workers.dev" />
                     </label>
                     <label>
-                      <span>航班密钥（AUTH_TOKEN，仅存本机）</span>
+                      <span>航班密钥（AUTH_TOKEN，${state.serverMode ? '仅存服务器' : '仅存本机'}）</span>
                       <input type="password" class="rm2-input" data-worker-field="worker_token" value="${esc(workerDraft.worker_token || '')}" placeholder="${workerCfg.has_token ? '已保存（留空保持不变）' : '填写你设置的 AUTH_TOKEN'}" />
                     </label>
                     <label>
@@ -2285,12 +2286,12 @@ export function renderLogisticsSubView(project, activeTab) {
                       <input type="password" class="rm2-input" data-worker-field="train_worker_token" value="${esc(workerDraft.train_worker_token || '')}" placeholder="${workerCfg.train_has_token ? '已保存（留空保持不变）' : '若 Worker 配了 AUTH_TOKEN 则填写'}" />
                     </label>
                     <label>
-                      <span>本地代理（留空则直连）</span>
+                      <span>${state.serverMode ? '服务端代理' : '本地代理'}（留空则直连）</span>
                       <input type="text" class="rm2-input tabular" data-worker-field="proxy_url" value="${esc(workerDraft.proxy_url ?? '')}" placeholder="http://127.0.0.1:10808" />
                     </label>
                     <label class="lg-worker-check">
                       <input type="checkbox" data-worker-field="insecure_ssl" ${workerDraft.insecure_ssl ? 'checked' : ''} />
-                      <span>兼容本机代理（跳过 SSL 证书校验）</span>
+                      <span>兼容${state.serverMode ? '服务端' : '本机'}代理（跳过 SSL 证书校验）</span>
                     </label>
                   </div>
                   <div class="lg-colmap-foot">
@@ -2307,7 +2308,7 @@ export function renderLogisticsSubView(project, activeTab) {
           </div>
 
           ${tripsBlue > 0 ? `
-            <button type="button" class="lg-act-btn is-ok-soft" data-action="approve-logistics-blue" data-id="${esc(project.id)}" data-kinds="trips,transfers" data-tip="确认 ${tripsBlue} 条 AGY 行程更新">
+            <button type="button" class="lg-act-btn is-ok-soft" data-action="approve-logistics-blue" data-id="${esc(project.id)}" data-kinds="trips,transfers" data-tip="确认 ${tripsBlue} 条 AI 行程更新">
               ${ICON_CHECK_SM}
               <span>确认通过 (${tripsBlue})</span>
             </button>
@@ -2347,7 +2348,103 @@ export function renderLogisticsSubView(project, activeTab) {
         </div>
       </div>
 
-      <div class="md-table-wrap lg-table-scroll">
+      ${(() => {
+        const tripsMode = state.tripsViewMode?.[project.id] || 'cards';
+        if (tripsMode !== 'cards') return '';
+        const pendingItems = filtered.filter((r) => !r.tr?.transport_no);
+        const clusterMap = new Map();
+        for (const r of filtered) {
+          const code = String(r.tr?.transport_no || '').trim();
+          if (!code) continue;
+          const dt = String(r.tr?.trip_date || '日期待定').trim();
+          const key = `${dt}::${code}`;
+          if (!clusterMap.has(key)) {
+            clusterMap.set(key, {
+              key,
+              date: dt,
+              code,
+              time: String(r.tr?.trip_time || '').trim(),
+              route: String(r.tr?.route || r.tr?.terminal || '').trim(),
+              items: [],
+            });
+          }
+          clusterMap.get(key).items.push(r);
+        }
+        const clusters = Array.from(clusterMap.values()).sort((a, b) => {
+          const ak = `${a.date} ${a.time || '99:99'} ${a.code}`;
+          const bk = `${b.date} ${b.time || '99:99'} ${b.code}`;
+          return ak.localeCompare(bk);
+        });
+        return `
+          <div class="trp-board">
+            ${pendingItems.length > 0 ? `
+              <div class="trp-pending-card">
+                <div class="trp-pending-head">
+                  <div>
+                    <strong>待补齐 / 待清洗队列（${pendingItems.length} 人）</strong>
+                    <span class="meta-caption">点击人员可直接手动录入或修正${dirLabel}航班/车次</span>
+                  </div>
+                </div>
+                <div class="trp-chip-list">
+                  ${pendingItems.slice(0, 60).map((r) => `
+                    <button
+                      type="button"
+                      class="trp-guest-chip ${r.isDirty ? 'is-dirty' : r.isPendingTicket ? 'is-pending' : 'is-miss'}"
+                      ${canEditTrips ? `data-action="open-trip-edit-modal" data-id="${esc(project.id)}" data-gid="${esc(r.g.guest_id)}" data-dir="${esc(dir)}"` : 'disabled'}
+                    >
+                      <span>${esc(r.g.name)}</span>
+                      <span class="trp-chip-sub">${r.isDirty ? '待清洗' : r.isPendingTicket ? '待出票' : '缺行程'}</span>
+                    </button>
+                  `).join('')}
+                  ${pendingItems.length > 60 ? `<span class="meta-caption">… 另有 ${pendingItems.length - 60} 人</span>` : ''}
+                </div>
+              </div>
+            ` : ''}
+
+            ${clusters.length === 0 ? `
+              <div class="lg-empty"><div class="meta-caption">${pendingItems.length ? '当前筛选下暂无已识别班次，请先在上方补齐待处理人员。' : '当前筛选条件下暂无人员。'}</div></div>
+            ` : `
+              <div class="trp-cluster-grid">
+                ${clusters.map((cl) => {
+                  const tfAssigned = cl.items.filter((r) => Boolean(r.tf || assignedTfSet.has(r.g.guest_id))).length;
+                  const hasCf = cl.items.some((r) => r.hasConflict);
+                  return `
+                    <article class="trp-cluster-card ${hasCf ? 'is-conflict' : ''}">
+                      <div class="trp-cluster-head">
+                        <div class="trp-cluster-id">
+                          <strong class="trp-code tabular">${esc(cl.code)}</strong>
+                          <span class="trp-date tabular">${esc(cl.date)}</span>
+                          ${cl.time ? `<span class="trp-time tabular">${esc(cl.time)}</span>` : ''}
+                        </div>
+                        <div class="trp-cluster-badges tabular">
+                          <span class="trp-cnt-pill">${cl.items.length} 人</span>
+                          <span class="trp-tf-pill ${tfAssigned === cl.items.length ? 'is-ok' : 'is-warn'}">${tfLabel} ${tfAssigned}/${cl.items.length}</span>
+                        </div>
+                      </div>
+                      ${cl.route ? `<div class="trp-route">${esc(cl.route)}</div>` : ''}
+                      <div class="trp-chip-list">
+                        ${cl.items.map((r) => `
+                          <button
+                            type="button"
+                            class="trp-guest-chip ${r.hasConflict ? 'is-err' : r.att === 'delayed' ? 'is-dirty' : ''}"
+                            ${canEditTrips ? `data-action="open-trip-edit-modal" data-id="${esc(project.id)}" data-gid="${esc(r.g.guest_id)}" data-dir="${esc(dir)}"` : 'disabled'}
+                            title="${esc(`${r.g.name}${r.g.dept ? ' · ' + r.g.dept : ''}${r.cfTip ? ' · 异常：' + r.cfTip : ''}`)}"
+                          >
+                            <span>${esc(r.g.name)}</span>
+                            ${r.g.dept ? `<span class="trp-chip-sub">${esc(r.g.dept)}</span>` : ''}
+                          </button>
+                        `).join('')}
+                      </div>
+                    </article>
+                  `;
+                }).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      })()}
+
+      <div class="md-table-wrap lg-table-scroll" style="${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'display:none;' : ''}">
         <table class="md-table lg-table is-sticky">
           <thead>
             <tr>
@@ -2477,7 +2574,7 @@ export function renderLogisticsSubView(project, activeTab) {
         </table>
       </div>
 
-      <div class="lg-pager">
+      <div class="lg-pager" style="${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'display:none;' : ''}">
         <span class="meta-caption tabular">显示 ${pagedRows.length} / 共 ${totalFiltered} 人</span>
         <div class="lg-pager-ctrl">
           <select class="lg-select" data-lg-pagesize-id="${esc(project.id)}">
@@ -2497,42 +2594,114 @@ export function renderLogisticsSubView(project, activeTab) {
   } else if (activeTab === 'transfers') {
     bodyHtml = renderTransfersSubView(project, board);
   } else if (activeTab === 'meals') {
+    const slotFilter = state.mealsSlotFilter?.[project.id] || '';
+    const mealSearch = String(state.mealsSearch?.[project.id] || '').trim().toLowerCase();
+    const allSlots = Array.from(new Set(meals.map((m) => String(m.meal_slot || '').trim()).filter(Boolean)));
+    const assignedGuestIds = new Set();
+    for (const ml of meals) {
+      for (const sl of (ml.slots || [])) {
+        if (sl.type === 'guest' && sl.guest_id) assignedGuestIds.add(sl.guest_id);
+      }
+    }
+    const activeGuests = guests.filter((g) => (g.attendance_status || 'confirmed') !== 'cancelled');
+    const unassignedGuests = activeGuests.filter((g) => !assignedGuestIds.has(g.guest_id));
+    const dietGuests = activeGuests.filter((g) => String(g.diet_note || g.diet || '').trim());
+
+    const filteredMeals = meals.filter((ml) => {
+      if (slotFilter && String(ml.meal_slot || '').trim() !== slotFilter) return false;
+      if (mealSearch) {
+        const names = (ml.slots || []).map((sl) => (sl.type === 'guest' ? (guestMap[sl.guest_id]?.name || '') + ' ' + (guestMap[sl.guest_id]?.diet_note || '') : sl.label || '')).join(' ');
+        const hay = `${ml.table_no || ''} ${ml.meal_slot || ''} ${names}`.toLowerCase();
+        if (!hay.includes(mealSearch)) return false;
+      }
+      return true;
+    });
+
     bodyHtml = `
       <div class="lg-toolbar">
-        <span class="meta-caption tabular">用餐排桌（${meals.length} 桌）</span>
+        <div class="lg-toolbar-left">
+          <span class="meta-caption tabular">共 ${meals.length} 桌 · 已排 ${assignedGuestIds.size} 人 · 待排 ${unassignedGuests.length} 人 · 忌口 ${dietGuests.length} 人</span>
+        </div>
         <div class="lg-toolbar-actions">
+          <input
+            type="text"
+            class="lg-search-input"
+            data-field="meals-search"
+            data-id="${esc(project.id)}"
+            placeholder="搜桌号、姓名或忌口…"
+            value="${esc(state.mealsSearch?.[project.id] || '')}"
+          />
           ${canEditSubTab('meals') ? `<button type="button" class="btn-secondary btn-xs" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals">自动排桌</button>` : '<span class="lan-ro-pill">只读模式</span>'}
           ${renderExportMenu(project, 'meals')}
         </div>
       </div>
-      ${meals.length === 0 ? `<div class="lg-empty"><div class="meta-caption">尚未排桌，点击上方「自动排桌」按同部门 10 人一桌生成草稿。</div></div>` : `
+
+      ${allSlots.length > 0 ? `
+        <div class="ml-slot-bar">
+          <button type="button" class="lg-pill ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="">全部餐次 (${meals.length})</button>
+          ${allSlots.map((sl) => `
+            <button type="button" class="lg-pill ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}">${esc(sl)}</button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${dietGuests.length > 0 ? `
+        <div class="ml-diet-banner">
+          <div class="ml-diet-head">
+            <strong>特殊忌口与饮食提醒（${dietGuests.length} 人）</strong>
+            <span class="meta-caption">排桌与酒店后厨核对重点关注</span>
+          </div>
+          <div class="ml-diet-chips">
+            ${dietGuests.map((g) => `<span class="ml-diet-chip"><strong>${esc(g.name)}</strong> · ${esc(g.diet_note || g.diet)}</span>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      ${filteredMeals.length === 0 ? `<div class="lg-empty"><div class="meta-caption">${meals.length === 0 ? '尚未排桌，点击上方「自动排桌」按同部门 10 人一桌生成草稿。' : '当前筛选条件下暂无匹配餐桌。'}</div></div>` : `
         <div class="lg-card-grid">
-          ${meals.map((ml) => {
+          ${filteredMeals.map((ml) => {
             const slots = ml.slots || [];
+            const cap = Number(ml.capacity || 10);
+            const pct = Math.min(100, Math.round((slots.length / Math.max(1, cap)) * 100));
             const diets = slots
-              .filter((sl) => sl.type === 'guest' && guestMap[sl.guest_id]?.diet_note)
-              .map((sl) => `${guestMap[sl.guest_id].name}:${guestMap[sl.guest_id].diet_note}`);
+              .filter((sl) => sl.type === 'guest' && (guestMap[sl.guest_id]?.diet_note || guestMap[sl.guest_id]?.diet))
+              .map((sl) => `${guestMap[sl.guest_id].name}：${guestMap[sl.guest_id].diet_note || guestMap[sl.guest_id].diet}`);
             return `
-              <div class="lg-card">
+              <div class="lg-card ml-table-card">
                 <div class="lg-card-head">
-                  <div class="lg-card-title"><span>${esc(ml.table_no || ml.meal_id)}</span><span class="meta-caption">${esc(ml.meal_slot || '')}</span></div>
-                  <span class="meta-caption tabular">${slots.length}/${ml.capacity}</span>
+                  <div class="lg-card-title"><strong>${esc(ml.table_no || ml.meal_id)}</strong><span class="meta-caption">${esc(ml.meal_slot || '')}</span></div>
+                  <span class="meta-caption tabular">${slots.length}/${cap} 座</span>
                 </div>
-                ${diets.length ? `<div class="lg-card-meta">忌口：${esc(diets.join('；'))}</div>` : ''}
+                <div class="tr-prog-track"><div class="tr-prog-fill ${slots.length > cap ? 'is-err' : ''}" style="width:${pct}%"></div></div>
+                ${diets.length ? `<div class="ml-card-diet">忌口：${esc(diets.join('；'))}</div>` : ''}
                 <div class="lg-slot-chips">
-                  ${slots.map((sl) => sl.type === 'placeholder'
-                    ? `<span class="lg-slot-chip is-ph">${esc(sl.label)}</span>`
-                    : `<span class="lg-slot-chip">${esc(guestMap[sl.guest_id]?.name || sl.guest_id)}</span>`
-                  ).join('')}
+                  ${slots.map((sl) => {
+                    if (sl.type === 'placeholder') return `<span class="lg-slot-chip is-ph">${esc(sl.label)}</span>`;
+                    const g = guestMap[sl.guest_id];
+                    const hasDiet = Boolean(g && (g.diet_note || g.diet));
+                    return `<span class="lg-slot-chip ${hasDiet ? 'is-diet' : ''}" title="${esc(hasDiet ? `忌口：${g.diet_note || g.diet}` : (g?.dept || ''))}">${esc(g?.name || sl.guest_id)}${hasDiet ? ' · 忌' : ''}</span>`;
+                  }).join('')}
                 </div>
               </div>
             `;
           }).join('')}
         </div>
       `}
+
+      ${unassignedGuests.length > 0 ? `
+        <div class="ml-unassigned-box">
+          <div class="ml-unassigned-head">
+            <strong>待排桌人员（${unassignedGuests.length} 人）</strong>
+            <span class="meta-caption">可点击上方「自动排桌」或在项目对话中让 Agent 按部门/VIP 自动分配</span>
+          </div>
+          <div class="trp-chip-list">
+            ${unassignedGuests.slice(0, 60).map((g) => `<span class="trp-guest-chip">${esc(g.name)}${g.dept ? `<span class="trp-chip-sub">${esc(g.dept)}</span>` : ''}</span>`).join('')}
+            ${unassignedGuests.length > 60 ? `<span class="meta-caption">… 另有 ${unassignedGuests.length - 60} 人</span>` : ''}
+          </div>
+        </div>
+      ` : ''}
     `;
   }
-
   return `
     <section class="lg-panel">
       ${renderSyncFreshnessBanner(project, board)}
