@@ -2102,7 +2102,7 @@ class LocalWebBridge:
                             return
                         tok = bridge._sign_session(acc["id"])
                         cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {self._cookie_flags()}; Max-Age={SESSION_TTL_SEC}"
-                        bridge._record_audit(action="auth.preview", status="ok", actor_name=str((sess_prev.get("account") or {}).get("username") or "admin"), role="admin", ip=self._client_ip(), detail={"target_account_id": acc["id"], "target_username": acc.get("username")})
+                        bridge._record_audit(action="auth.preview", status="ok", actor_name=str((sess_prev.get("account") or {}).get("username") or "admin"), role="admin", ip=self.client_address[0], detail={"target_account_id": acc["id"], "target_username": acc.get("username")})
                         self._send_json({"ok": True, "account": acc}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
 
@@ -2115,7 +2115,7 @@ class LocalWebBridge:
                                 bridge._revoke_session(c[SESSION_COOKIE_NAME].value)
                         except Exception:
                             pass
-                        bridge._record_audit(action="auth.logout", status="ok", actor_name=str((sess_lo.get("account") or {}).get("username") or ""), role="admin" if sess_lo.get("is_admin") else "collaborator", ip=self._client_ip())
+                        bridge._record_audit(action="auth.logout", status="ok", actor_name=str((sess_lo.get("account") or {}).get("username") or ""), role="admin" if sess_lo.get("is_admin") else "collaborator", ip=self.client_address[0])
                         cookie_hdr = f"{SESSION_COOKIE_NAME}=; {self._cookie_flags()}; Max-Age=0"
                         self._send_json({"ok": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
@@ -2164,18 +2164,18 @@ class LocalWebBridge:
                                 table = save_table(bridge.storage, tid, name_up, raw, role,
                                                    replace_id=str((qs.get("replace_id") or [""])[0]),
                                                    primary=parsed.path.endswith("/master"))
-                                bridge._record_audit(action=f"upload.{role}", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
+                                bridge._record_audit(action=f"upload.{role}", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": table["path"], "filename": name_up, "table": table})
                             elif parsed.path.endswith("/stage"):
                                 staged = bridge.storage._stage_raw_bytes(filename=name_up, raw_bytes=raw, task_id=tid)
-                                bridge._record_audit(action="upload.stage", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
+                                bridge._record_audit(action="upload.stage", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "staged_file": staged})
                             else:
                                 directory = (bridge.storage.data_dir / "templates").resolve()
                                 directory.mkdir(parents=True, exist_ok=True)
                                 saved = directory / (secrets.token_hex(8) + "_" + name_up)
                                 saved.write_bytes(raw)
-                                bridge._record_audit(action="upload.template", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
+                                bridge._record_audit(action="upload.template", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": str(saved), "filename": name_up})
                         except (ValueError, OSError, KeyError) as exc:
                             self._send_json({"error": str(exc)}, status=400)

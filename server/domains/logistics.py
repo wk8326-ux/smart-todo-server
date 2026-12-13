@@ -3464,9 +3464,6 @@ class LogisticsStore:
                         "SELECT review_state, raw_hash, trip_date, transport_no, trip_time, route, terminal FROM trips WHERE trip_id = ?",
                         (trp_id,),
                     ).fetchone()
-                    if cur and cur["review_state"] == "human_edited":
-                        skipped_locked += 1
-                        continue
                     if cur and cur["raw_hash"] and cur["raw_hash"] == new_hash:
                         unchanged += 1
                         continue
@@ -4351,7 +4348,7 @@ class LogisticsStore:
                 for h in normalized:
                     hid = h["id"]
                     hname = h["name"]
-                    closed_set = self._get_closed_days(conn, hid)
+                    closed_set = self._get_closed_days_for_hotel(conn, hid)
                     for t_idx, rt in enumerate(h["roomTypes"]):
                         rtid = rt["id"]
                         existing = [
