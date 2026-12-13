@@ -266,8 +266,8 @@ export function renderProjectView() {
           : activeSubTab === 'master'
             ? renderMasterSubView(project)
             : renderLogisticsSubView(project, activeSubTab)}
-      ${renderFieldReportsModal(project)}
-      ${renderReconcileModal(project)}
+      ${renderFieldReportsModal(project, board)}
+      ${renderReconcileModal(project, board)}
     </div>
   `;
 }

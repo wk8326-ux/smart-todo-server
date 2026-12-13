@@ -208,7 +208,7 @@ function renderMasterBackfillBar(project, board) {
   const bfList = Array.isArray(board?.master_backfill_queue) ? board.master_backfill_queue : [];
   if (!bfList.length) return '';
   const open = Boolean(state.backfillQueueOpen);
-  const _ah = getAllowedHotelIds(); const canConfirm = canEditSubTab('trips') && !(Array.isArray(_ah) && _ah.length > 0);
+  const _ah = getAllowedHotelIds(); const canConfirm = canEditSubTab('trips') && !Boolean(_ah && _ah.size > 0);
   return `
     <div class="passive-gaps-strip is-backfill-strip" style="margin-bottom:8px;">
       <button type="button" class="passive-gaps-toggle" data-action="toggle-backfill-open" data-id="${esc(project.id)}">
@@ -2781,7 +2781,7 @@ export function renderReconcileModal(project, board) {
   const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
   const backfillQ = Array.isArray(board?.master_backfill_queue) ? board.master_backfill_queue : [];
   const allowedH = getAllowedHotelIds();
-  const isHotelRestricted = Array.isArray(allowedH) && allowedH.length > 0;
+  const isHotelRestricted = Boolean(allowedH && allowedH.size > 0);
   const canEditTrips = canEditSubTab('trips');
   const canClean = canEditTrips && !isHotelRestricted;
   const cleanableIds = orphans.filter((x) => !x.has_sealed_room).map((x) => x.guest_id);

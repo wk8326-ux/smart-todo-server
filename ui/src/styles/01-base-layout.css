@@ -1,7 +1,7 @@
 
 /* zywoo工作节点 v1.0 — Matte Graphite + Tactical Amber Accent, Zero Gradients, Zero Glows, 4px Grid */
 :root {
-  --font-sans: var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif);
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Matte Graphite Dark (Default) */

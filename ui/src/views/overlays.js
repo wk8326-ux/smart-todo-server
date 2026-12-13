@@ -1932,7 +1932,7 @@ export function renderAutomationModal() {
   const auto = state.automationModal || { loading: false, jobs: [] };
   const jobs = Array.isArray(auto.jobs) ? auto.jobs : [];
   return `
-    <div class="modal-backdrop" data-action="close-modal-backdrop">
+    <div class="modal-backdrop" data-action="close-modal">
       <div class="modal-dialog modal-lg" role="dialog" aria-modal="true" aria-label="自动化与 Agent 队列">
         <div class="modal-header">
           <div class="modal-title-group">
