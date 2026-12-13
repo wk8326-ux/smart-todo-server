@@ -107,11 +107,17 @@ class AgentJobStore:
         assert result is not None
         return result
 
-    def claim_next(self, worker_id: str = "agent") -> dict[str, Any] | None:
+    def claim_next(self, worker_id: str = "agent", *, lease_timeout_sec: int = 600) -> dict[str, Any] | None:
         wid = str(worker_id or "agent").strip()[:80]
         now = int(time.time())
+        stale_before = now - max(30, int(lease_timeout_sec or 600))
         with self._lock:
             with self._connect() as conn:
+                # Reclaim stale claimed jobs whose worker crashed or timed out
+                conn.execute(
+                    "UPDATE agent_jobs SET status = 'queued', worker_id = '', claimed_at = 0 WHERE status = 'claimed' AND claimed_at > 0 AND claimed_at < ?",
+                    (stale_before,),
+                )
                 row = conn.execute(
                     "SELECT job_id FROM agent_jobs WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1"
                 ).fetchone()

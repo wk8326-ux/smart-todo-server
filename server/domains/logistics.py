@@ -21,6 +21,7 @@ import re
 import os
 import sqlite3
 import ssl
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,6 +95,32 @@ _SELF_TRAVEL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 _SELF_TRAVEL_LABELS = {lbl for lbl, _ in _SELF_TRAVEL_RULES} | {"自行安排", "无需接送"}
 _PERIOD_RE = re.compile(r"(清晨|凌晨|上午|早上|早间|中午|午间|下午|午后|傍晚|晚上|晚间|夜间)")
+
+
+def _norm_gender_bucket(gender: Any) -> str:
+    g = str(gender or "").strip()
+    if g == "男":
+        return "男"
+    if g == "女":
+        return "女"
+    return "未知"
+
+
+def _parse_arrival_dt(eta: Any) -> datetime | None:
+    """Parse arrival/landing datetime from 'YYYY-MM-DD HH:MM-HH:MM(+1)' or standard datetime."""
+    s = str(eta or "").strip()
+    if not s:
+        return None
+    m = re.search(
+        r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\s+\d{1,2}:\d{2}\s*[-—–~至到]\s*(\d{1,2}:\d{2})(?:\s*\+(\d+))?",
+        s,
+    )
+    if m:
+        dt = _parse_date_loose(f"{m.group(1)} {m.group(2)}")
+        if dt and m.group(3):
+            dt = dt + timedelta(days=int(m.group(3)))
+        return dt
+    return _parse_date_loose(s)
 
 
 def _detect_self_travel(text: str) -> str:
@@ -1385,6 +1412,8 @@ class LogisticsStore:
 
     def __init__(self, data_dir: Path) -> None:
         self.base_dir = Path(data_dir) / "logistics"
+        self._init_lock = threading.Lock()
+        self._initialized_dbs: set[str] = set()
 
     def db_path(self, task_id: str) -> Path:
         safe_id = validate_safe_id(task_id, "task_id")
@@ -1439,12 +1468,20 @@ class LogisticsStore:
     @contextmanager
     def _connect(self, task_id: str) -> Iterator[sqlite3.Connection]:
         self.base_dir.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path(task_id)), timeout=10.0)
+        p = self.db_path(task_id)
+        db_key = str(p.resolve())
+        need_init = (db_key not in self._initialized_dbs) or (not p.exists())
+        conn = sqlite3.connect(str(p), timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
-            self._init_schema(conn)
+            if need_init:
+                with self._init_lock:
+                    if (db_key not in self._initialized_dbs) or (not p.exists()):
+                        conn.execute("PRAGMA journal_mode=WAL;")
+                        self._init_schema(conn)
+                        conn.commit()
+                        self._initialized_dbs.add(db_key)
             yield conn
             conn.commit()
         except Exception:
@@ -2215,6 +2252,18 @@ class LogisticsStore:
             if col_name not in room_cols:
                 conn.execute(f"ALTER TABLE rooms ADD COLUMN {col_name} {col_def}")
 
+        # Secondary indexes for high-frequency lookups & conflict scans
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_guests_id_card ON guests(id_card);
+            CREATE INDEX IF NOT EXISTS idx_trips_guest_dir ON trips(guest_id, direction);
+            CREATE INDEX IF NOT EXISTS idx_rooms_hotel_type ON rooms(hotel_id, room_type_id);
+            CREATE INDEX IF NOT EXISTS idx_room_stays_room ON room_stays(room_id);
+            CREATE INDEX IF NOT EXISTS idx_room_stays_guest ON room_stays(guest_id);
+            CREATE INDEX IF NOT EXISTS idx_room_stays_dates ON room_stays(check_in, check_out);
+            """
+        )
+
     # ------------------------------------------------------------------
     # Customizable 3-color review palette
     # ------------------------------------------------------------------
@@ -2864,10 +2913,22 @@ class LogisticsStore:
                     slots = _normalize_slots(item.get("slots") if "slots" in item else item.get("guest_ids"))
                     conn.execute(
                         """
-                        INSERT OR REPLACE INTO rooms(
+                        INSERT INTO rooms(
                             room_id, hotel_name, room_type, room_no, capacity, check_in, check_out,
                             slots_json, late_arrival_note, review_state, source_note, updated_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(room_id) DO UPDATE SET
+                            hotel_name=excluded.hotel_name,
+                            room_type=excluded.room_type,
+                            room_no=excluded.room_no,
+                            capacity=excluded.capacity,
+                            check_in=excluded.check_in,
+                            check_out=excluded.check_out,
+                            slots_json=excluded.slots_json,
+                            late_arrival_note=excluded.late_arrival_note,
+                            review_state=excluded.review_state,
+                            source_note=excluded.source_note,
+                            updated_at=excluded.updated_at
                         """,
                         (
                             rmid,
@@ -3094,7 +3155,7 @@ class LogisticsStore:
             g_trips = trips_by_guest.get(gid, [])
             arr_trips = [t for t in g_trips if t["direction"] == "arrival" and t.get("transport_no")]
             for at in arr_trips:
-                dt = _parse_date_loose(at.get("eta", ""))
+                dt = _parse_arrival_dt(at.get("eta", ""))
                 if dt and dt.hour >= 20:
                     alerts.append({
                         "id": f"late_arr_{at['trip_id']}",
@@ -3125,7 +3186,7 @@ class LogisticsStore:
                 picked_guests.add(gid)
                 for gt in trips_by_guest.get(gid, []):
                     if trf["direction"] == "pickup" and gt["direction"] == "arrival":
-                        edt = _parse_date_loose(gt.get("eta", ""))
+                        edt = _parse_arrival_dt(gt.get("eta", ""))
                         if edt:
                             eta_dts.append(edt)
                             if dep_dt and edt > dep_dt:
@@ -3403,6 +3464,9 @@ class LogisticsStore:
                         "SELECT review_state, raw_hash, trip_date, transport_no, trip_time, route, terminal FROM trips WHERE trip_id = ?",
                         (trp_id,),
                     ).fetchone()
+                    if cur and cur["review_state"] == "human_edited":
+                        skipped_locked += 1
+                        continue
                     if cur and cur["raw_hash"] and cur["raw_hash"] == new_hash:
                         unchanged += 1
                         continue
@@ -3858,10 +3922,12 @@ class LogisticsStore:
                         new_rk = f"{cur_rk} [参考时刻]".strip() if cur_rk else "[参考时刻]"
                     if new_time != cur_t or new_route != cur_r or new_rk != cur_rk or tr.get("parse_status") == "dirty":
                         new_eta = f"{dt} {new_time}".strip()
-                        conn.execute(
-                            "UPDATE trips SET trip_time = ?, route = ?, terminal = ?, eta = ?, remark = ?, parse_status = 'clean', updated_at = ? WHERE trip_id = ?",
+                        res = conn.execute(
+                            "UPDATE trips SET trip_time = ?, route = ?, terminal = ?, eta = ?, remark = ?, parse_status = 'clean', updated_at = ? WHERE trip_id = ? AND review_state != 'human_edited'",
                             (new_time, new_route, new_route, new_eta, new_rk, now, tr["trip_id"]),
                         )
+                        if res.rowcount == 0:
+                            continue
                         tr["trip_time"] = new_time
                         tr["route"] = new_route
                         tr["terminal"] = new_route
@@ -4285,6 +4351,7 @@ class LogisticsStore:
                 for h in normalized:
                     hid = h["id"]
                     hname = h["name"]
+                    closed_set = self._get_closed_days(conn, hid)
                     for t_idx, rt in enumerate(h["roomTypes"]):
                         rtid = rt["id"]
                         existing = [
@@ -5288,7 +5355,12 @@ class LogisticsStore:
                 src_st = _find_stay(src_gid)
                 eff_day = day if _parse_iso_ymd(day) else tgt_st["check_in"]
 
-                # Guard closed days for both sides from eff_day onward
+                # Guard closed days using actual DB room_ids for both sides from eff_day onward
+                closed_set = self._get_closed_days_for_room(conn, tgt_st["room_id"])
+                if src_st:
+                    closed_set |= self._get_closed_days_for_room(conn, src_st["room_id"])
+                if day and day in closed_set:
+                    raise ValueError(f"{day} 已封账锁定，不可互换；请先解锁重审")
                 tgt_cut_start = max(tgt_st["check_in"], eff_day)
                 tgt_hit_closed = [d for d in _iter_iso_dates(tgt_cut_start, tgt_st["check_out"]) if d in closed_set]
                 if tgt_hit_closed:
@@ -6016,7 +6088,7 @@ class LogisticsStore:
                         occ_list.append((
                             st["check_in"],
                             st["check_out"],
-                            "男" if og.get("gender") == "男" else "女",
+                            _norm_gender_bucket(og.get("gender")),
                             str(og.get("dept") or ""),
                             int(og.get("is_staff") or 0),
                         ))
@@ -6056,7 +6128,7 @@ class LogisticsStore:
                     )
                     room_occ[rid_x].append((
                         ci_x, co_x,
-                        "男" if g_obj.get("gender") == "男" else "女",
+                        _norm_gender_bucket(g_obj.get("gender")),
                         str(g_obj.get("dept") or ""),
                         int(g_obj.get("is_staff") or 0),
                     ))
@@ -6074,7 +6146,7 @@ class LogisticsStore:
                 for g in list(remaining):
                     gid_c = g["guest_id"]
                     ci_c, co_c = cand_intervals[gid_c]
-                    g_sex = "男" if g.get("gender") == "男" else "女"
+                    g_sex = _norm_gender_bucket(g.get("gender"))
                     g_st_list = stays_by_guest.get(gid_c) or []
                     adj_rids: list[str] = []
                     for st_adj in g_st_list:
@@ -6101,7 +6173,7 @@ class LogisticsStore:
                     while True:
                         scored_cands = []
                         for g in remaining:
-                            g_sex = "男" if g.get("gender") == "男" else "女"
+                            g_sex = _norm_gender_bucket(g.get("gender"))
                             ci_g, co_g = cand_intervals[g["guest_id"]]
                             ok, ov_cnt, ov_depts, ov_staffs = _can_fit_interval(rm, ci_g, co_g, g_sex)
                             if ok and ov_cnt > 0:
@@ -6176,7 +6248,7 @@ class LogisticsStore:
                 single_groups = [g for g in all_groups if len(g) == 1]
 
                 def _find_room_for_pair(g1: dict[str, Any], g2: dict[str, Any]) -> dict[str, Any] | None:
-                    sex = "男" if g1.get("gender") == "男" else "女"
+                    sex = _norm_gender_bucket(g1.get("gender"))
                     ci1, co1 = cand_intervals[g1["guest_id"]]
                     ci2, co2 = cand_intervals[g2["guest_id"]]
                     ci_all, co_all = min(ci1, ci2), max(co1, co2)
@@ -6187,7 +6259,7 @@ class LogisticsStore:
                     return None
 
                 def _find_room_for_single(g1: dict[str, Any]) -> dict[str, Any] | None:
-                    sex = "男" if g1.get("gender") == "男" else "女"
+                    sex = _norm_gender_bucket(g1.get("gender"))
                     ci1, co1 = cand_intervals[g1["guest_id"]]
                     # Prefer twin room with 0 overlap on interval, then single room with 0 overlap, then any fitting twin
                     for rm in twin_rooms:
@@ -6241,7 +6313,7 @@ class LogisticsStore:
                         ).fetchone()
                         if not still_missing:
                             continue
-                        g_sex = "男" if g.get("gender") == "男" else "女"
+                        g_sex = _norm_gender_bucket(g.get("gender"))
                         has_cap_only = False
                         for rm in target_rooms:
                             max_cap = int(rm["capacity"] or 2) + int(rm.get("extra_cap") or 0)
@@ -6337,7 +6409,7 @@ class LogisticsStore:
                         og = g_map.get(st["guest_id"]) or {}
                         occ_l.append((
                             st["check_in"], st["check_out"],
-                            "男" if og.get("gender") == "男" else "女",
+                            _norm_gender_bucket(og.get("gender")),
                             str(og.get("dept") or ""),
                             int(og.get("is_staff") or 0),
                         ))
@@ -6380,7 +6452,7 @@ class LogisticsStore:
                 new_assignment: dict[str, str] = {}
                 for st in movable_stays:
                     og = g_map.get(st["guest_id"]) or {}
-                    g_sex = "男" if og.get("gender") == "男" else "女"
+                    g_sex = _norm_gender_bucket(og.get("gender"))
                     g_dept = str(og.get("dept") or "")
                     g_staff = int(og.get("is_staff") or 0)
                     best_rm = None
@@ -6663,13 +6735,13 @@ class LogisticsStore:
                         (now, rid),
                     )
                     return {"status": "resolved", "mode": "extra_bed"}
-                closed_set = self._get_closed_days_for_room(conn, str(data.get("target_room_id") or "")) | self._get_closed_days_for_room(conn, str(data.get("room_id") or ""))
                 if mode == "move_whole":
                     sid = str(data.get("stay_id") or "").strip()
                     tgt_rid = str(data.get("target_room_id") or "").strip()
                     st = conn.execute("SELECT * FROM room_stays WHERE stay_id = ?", (sid,)).fetchone()
                     if not st:
                         raise ValueError("入住段不存在")
+                    closed_set = self._get_closed_days_for_room(conn, st["room_id"]) | self._get_closed_days_for_room(conn, tgt_rid)
                     hit_closed = [d for d in _iter_iso_dates(st["check_in"], st["check_out"]) if d in closed_set]
                     if hit_closed:
                         raise ValueError(f"已封账日期 {', '.join(hit_closed[:3])} 不可整体迁移，请改用拆段或先解锁重审")
@@ -6686,6 +6758,9 @@ class LogisticsStore:
                     st = conn.execute("SELECT * FROM room_stays WHERE stay_id = ?", (sid,)).fetchone()
                     if not st:
                         raise ValueError("入住段不存在")
+                    if c_day and c_day >= st["check_out"]:
+                        raise ValueError(f"拆分日期 {c_day} 必须早于退房日期 {st['check_out']}")
+                    closed_set = self._get_closed_days_for_room(conn, st["room_id"]) | self._get_closed_days_for_room(conn, tgt_rid)
                     cut_s = max(st["check_in"], c_day) if c_day else st["check_in"]
                     hit_closed = [d for d in _iter_iso_dates(cut_s, st["check_out"]) if d in closed_set]
                     if hit_closed:

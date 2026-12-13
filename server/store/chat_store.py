@@ -130,6 +130,39 @@ class ChatStore:
             d["tool_calls"] = []
         return d
 
+    def update_message(
+        self,
+        msg_id: str,
+        *,
+        content: str | None = None,
+        status: str | None = None,
+        tool_calls: list[Any] | None = None,
+    ) -> dict[str, Any] | None:
+        mid = str(msg_id or "").strip()
+        if not mid:
+            return None
+        sets: list[str] = []
+        params: list[Any] = []
+        if content is not None:
+            sets.append("content = ?")
+            params.append(str(content))
+        if status is not None:
+            sets.append("status = ?")
+            params.append(str(status).strip() or "done")
+        if tool_calls is not None:
+            sets.append("tool_calls_json = ?")
+            params.append(json.dumps(tool_calls, ensure_ascii=False))
+        if not sets:
+            return None
+        params.append(mid)
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(f"UPDATE chat_messages SET {', '.join(sets)} WHERE msg_id = ?", params)
+                if cur.rowcount == 0:
+                    return None
+                row = conn.execute("SELECT * FROM chat_messages WHERE msg_id = ?", (mid,)).fetchone()
+                return self._msg_row(row)
+
     @staticmethod
     def _cr_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:

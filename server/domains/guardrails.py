@@ -276,10 +276,13 @@ class FieldLockStore:
                 continue
 
             # Format validation (Excel formula flag + Python deterministic check)
-            fmt_ok, fmt_err = validate_field_format(fld, new_val)
-            if formula_ok is False:
-                fmt_ok = False
-                fmt_err = fmt_err or "Excel 校验公式标记为无效"
+            if explicit_delete and not new_val:
+                fmt_ok, fmt_err = True, ""
+            else:
+                fmt_ok, fmt_err = validate_field_format(fld, new_val)
+                if formula_ok is False:
+                    fmt_ok = False
+                    fmt_err = fmt_err or "Excel 校验公式标记为无效"
 
             # Rule 2: Collision with higher-priority lock (e.g. human_verified)
             if lock_rec:

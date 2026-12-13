@@ -33,6 +33,7 @@ def create_hot_backup(
     backups_dir: Path,
     *,
     keep_days: int = 14,
+    tmp_dir: Path | None = None,
 ) -> Path:
     """Create a consistent tar.gz snapshot of data_dir without stopping the server."""
     data_dir = Path(data_dir).resolve()
@@ -44,8 +45,10 @@ def create_hot_backup(
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     archive = backups_dir / f"workdesk_data_{stamp}.tar.gz"
     part = backups_dir / f"workdesk_data_{stamp}.tar.gz.part"
+    tmp_base = Path(tmp_dir).resolve() if tmp_dir is not None else (backups_dir / ".tmp")
+    tmp_base.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="workdesk_hot_bak_") as td:
+    with tempfile.TemporaryDirectory(prefix="workdesk_hot_bak_", dir=str(tmp_base)) as td:
         stage_root = Path(td) / "data"
         stage_root.mkdir(parents=True, exist_ok=True)
 
@@ -90,8 +93,10 @@ def main() -> int:
     parser.add_argument("--data-dir", required=True, help="Path to data directory")
     parser.add_argument("--backups-dir", required=True, help="Path to backups output directory")
     parser.add_argument("--keep-days", type=int, default=14, help="Retention period in days (default: 14)")
+    parser.add_argument("--tmp-dir", default="", help="Staging temp directory (defaults to <backups-dir>/.tmp)")
     args = parser.parse_args()
-    out = create_hot_backup(Path(args.data_dir), Path(args.backups_dir), keep_days=args.keep_days)
+    tmp_arg = Path(args.tmp_dir) if str(args.tmp_dir or "").strip() else None
+    out = create_hot_backup(Path(args.data_dir), Path(args.backups_dir), keep_days=args.keep_days, tmp_dir=tmp_arg)
     print(f"Hot backup created: {out}")
     return 0
 

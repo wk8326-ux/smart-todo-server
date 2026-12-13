@@ -79,8 +79,13 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 
 
 def _export_access_error(account: dict[str, Any], kind: str) -> str | None:
-    required = {"rooms": ("rooms",), "transfers": ("transfers",), "trips": ("trips",),
-                "all": ("trips", "rooms", "transfers", "meals")}.get(kind)
+    required = {
+        "rooms": ("rooms",),
+        "transfers": ("transfers",),
+        "trips": ("trips",),
+        "meals": ("meals",),
+        "all": ("trips", "rooms", "transfers", "meals"),
+    }.get(kind)
     if required is None or any(_perm_level(account, sub) == "none" for sub in required):
         return "权限不足：无权导出该板块数据"
     if account.get("allowed_hotels") and kind != "rooms":
@@ -863,17 +868,33 @@ class LocalWebBridge:
     def _uploads_used_bytes(self) -> int:
         if self.data_dir is None:
             return 0
-        up_dir = self.data_dir / "uploads"
-        if not up_dir.exists():
-            return 0
         total = 0
-        for p in up_dir.rglob("*"):
-            if p.is_file():
-                try:
-                    total += p.stat().st_size
-                except OSError:
-                    pass
+        for sub in ("uploads", "projects", "inbox", "templates"):
+            d = self.data_dir / sub
+            if not d.exists():
+                continue
+            for p in d.rglob("*"):
+                if p.is_file():
+                    try:
+                        total += p.stat().st_size
+                    except OSError:
+                        pass
         return total
+
+    def _allow_chat(self, owner_id: str, *, window_sec: int = 60, max_per_user: int = 30) -> bool:
+        now = time.monotonic()
+        with self._login_lock:
+            buckets = getattr(self, "_chat_rate_buckets", None)
+            if buckets is None:
+                buckets = {}
+                self._chat_rate_buckets = buckets
+            q = buckets.setdefault(owner_id or "anon", deque())
+            while q and now - q[0] >= window_sec:
+                q.popleft()
+            if len(q) >= max_per_user:
+                return False
+            q.append(now)
+            return True
 
     def _allow_login(self, ip: str) -> bool:
         if self._session_store is not None:
@@ -1270,6 +1291,11 @@ class LocalWebBridge:
                         if thr is None:
                             self._send_json({"error": "会话不存在或无权访问"}, status=HTTPStatus.NOT_FOUND)
                             return
+                        if thr.get("scope") == "project" and thr.get("project_id") and not sess_cm["is_admin"]:
+                            err_p = _check_project_access(sess_cm["account"] or {}, str(thr["project_id"]))
+                            if err_p:
+                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                return
                         msgs = bridge._chat_store.list_messages(thr_id, owner_account_id=owner_id) or []
                         self._send_json({"ok": True, "thread": thr, "messages": msgs}, status=200)
                         return
@@ -1645,6 +1671,19 @@ class LocalWebBridge:
                         if done_job is None:
                             self._send_json({"ok": False, "error": "任务不存在"}, status=HTTPStatus.NOT_FOUND)
                             return
+                        if done_job.get("kind") == "chat_reply" and bridge._chat_store is not None:
+                            pl = done_job.get("payload") if isinstance(done_job.get("payload"), dict) else {}
+                            amid = str(pl.get("assistant_msg_id") or "").strip()
+                            if amid:
+                                res_obj = done_job.get("result") if isinstance(done_job.get("result"), dict) else {}
+                                reply_txt = str(res_obj.get("reply") or res_obj.get("content") or res_obj.get("text") or "").strip()
+                                if done_job["status"] == "failed":
+                                    err_txt = str(done_job.get("error") or "Agent 处理失败").strip()
+                                    bridge._chat_store.update_message(amid, content=f"处理失败：{err_txt}", status="error")
+                                elif reply_txt:
+                                    bridge._chat_store.update_message(amid, content=reply_txt, status="done")
+                                else:
+                                    bridge._chat_store.update_message(amid, status="done")
                         bridge._record_audit(action="agent.complete", status=done_job["status"], actor_name=done_job.get("worker_id", "agent"), task_id=done_job.get("task_id", ""), detail={"job_id": jid})
                         self._send_json({"ok": True, "job": done_job}, status=200)
                         return
@@ -1769,7 +1808,13 @@ class LocalWebBridge:
                         if not content_txt and not attachments:
                             self._send_json({"error": "请输入消息内容或添加附件"}, status=HTTPStatus.BAD_REQUEST)
                             return
+                        if len(content_txt) > 16000:
+                            self._send_json({"error": "单条消息内容不能超过 16000 字符"}, status=HTTPStatus.BAD_REQUEST)
+                            return
                         owner_id, owner_name = bridge._session_owner(sess_cs)
+                        if not bridge._allow_chat(owner_id):
+                            self._send_json({"error": "发送过于频繁，请稍后再试"}, status=HTTPStatus.TOO_MANY_REQUESTS)
+                            return
                         thr_id = str(req_s.get("thread_id") or "").strip()
                         model_v = str(req_s.get("model") or "").strip()
                         effort_v = str(req_s.get("effort") or "balanced").strip()
@@ -1792,6 +1837,11 @@ class LocalWebBridge:
                             )
                             thr_id = thr["thread_id"]
                         else:
+                            if thr.get("scope") == "project" and thr.get("project_id") and not sess_cs["is_admin"]:
+                                err_p = _check_project_access(sess_cs["account"] or {}, str(thr["project_id"]))
+                                if err_p:
+                                    self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                    return
                             if model_v or effort_v:
                                 thr = bridge._chat_store.update_thread(
                                     thr_id,
@@ -1838,6 +1888,17 @@ class LocalWebBridge:
                         assistant_status = "done"
                         tool_cards: list[dict[str, Any]] = []
                         if reply_text is None:
+                            assistant_status = "queued" if mode_status in {"busy", "not_configured"} else "error"
+                            assistant_msg = bridge._chat_store.add_message(
+                                thr_id,
+                                owner_account_id=owner_id,
+                                role="assistant",
+                                content="",
+                                tool_calls=[],
+                                model=thr.get("model") or model_v,
+                                effort=effort_v,
+                                status=assistant_status,
+                            )
                             job_id = ""
                             if bridge._agent_jobs is not None:
                                 job = bridge._agent_jobs.enqueue(
@@ -1846,6 +1907,7 @@ class LocalWebBridge:
                                     prompt=content_txt,
                                     payload={
                                         "thread_id": thr_id,
+                                        "assistant_msg_id": assistant_msg["msg_id"],
                                         "scope": thr.get("scope"),
                                         "model": thr.get("model") or model_v,
                                         "effort": effort_v,
@@ -1855,29 +1917,33 @@ class LocalWebBridge:
                                 )
                                 job_id = job["job_id"]
                             if mode_status == "busy":
-                                assistant_status = "queued"
                                 reply_text = f"当前并发模型调用已满，已转入后台队列等待处理{f'（任务号 `{job_id}`）' if job_id else ''}。"
                             elif mode_status == "not_configured":
-                                assistant_status = "queued"
                                 reply_text = (
                                     f"已记录你的消息并写入 Agent 队列{f'（`{job_id}`）' if job_id else ''}。\n\n"
                                     "如需在此对话区直接获得实时回复，请在左下角 **工作台设置 → 常规设置** 中填写 OpenAI 兼容 API（Base URL 与 API Key），或接入外部 Agent Worker 消费队列。"
                                 )
                             else:
-                                assistant_status = "error"
                                 reply_text = f"上游模型服务暂时不可用，已留存任务队列{f'（`{job_id}`）' if job_id else ''}，请稍后重试或检查 API 配置。"
                             if job_id:
                                 tool_cards.append({"kind": "agent_job", "job_id": job_id, "status": "queued"})
-                        assistant_msg = bridge._chat_store.add_message(
-                            thr_id,
-                            owner_account_id=owner_id,
-                            role="assistant",
-                            content=reply_text,
-                            tool_calls=tool_cards,
-                            model=thr.get("model") or model_v,
-                            effort=effort_v,
-                            status=assistant_status,
-                        )
+                            assistant_msg = bridge._chat_store.update_message(
+                                assistant_msg["msg_id"],
+                                content=reply_text,
+                                status=assistant_status,
+                                tool_calls=tool_cards,
+                            ) or assistant_msg
+                        else:
+                            assistant_msg = bridge._chat_store.add_message(
+                                thr_id,
+                                owner_account_id=owner_id,
+                                role="assistant",
+                                content=reply_text,
+                                tool_calls=tool_cards,
+                                model=thr.get("model") or model_v,
+                                effort=effort_v,
+                                status=assistant_status,
+                            )
                         updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
                         bridge._record_audit(
                             action="chat.send",
@@ -2036,10 +2102,12 @@ class LocalWebBridge:
                             return
                         tok = bridge._sign_session(acc["id"])
                         cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {self._cookie_flags()}; Max-Age={SESSION_TTL_SEC}"
+                        bridge._record_audit(action="auth.preview", status="ok", actor_name=str((sess_prev.get("account") or {}).get("username") or "admin"), role="admin", ip=self._client_ip(), detail={"target_account_id": acc["id"], "target_username": acc.get("username")})
                         self._send_json({"ok": True, "account": acc}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
 
                     if parsed.path == "/api/auth/logout":
+                        sess_lo = self._resolve_session()
                         c = SimpleCookie()
                         try:
                             c.load(self.headers.get("Cookie", ""))
@@ -2047,6 +2115,7 @@ class LocalWebBridge:
                                 bridge._revoke_session(c[SESSION_COOKIE_NAME].value)
                         except Exception:
                             pass
+                        bridge._record_audit(action="auth.logout", status="ok", actor_name=str((sess_lo.get("account") or {}).get("username") or ""), role="admin" if sess_lo.get("is_admin") else "collaborator", ip=self._client_ip())
                         cookie_hdr = f"{SESSION_COOKIE_NAME}=; {self._cookie_flags()}; Max-Age=0"
                         self._send_json({"ok": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
@@ -2095,15 +2164,18 @@ class LocalWebBridge:
                                 table = save_table(bridge.storage, tid, name_up, raw, role,
                                                    replace_id=str((qs.get("replace_id") or [""])[0]),
                                                    primary=parsed.path.endswith("/master"))
+                                bridge._record_audit(action=f"upload.{role}", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": table["path"], "filename": name_up, "table": table})
                             elif parsed.path.endswith("/stage"):
                                 staged = bridge.storage._stage_raw_bytes(filename=name_up, raw_bytes=raw, task_id=tid)
+                                bridge._record_audit(action="upload.stage", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "staged_file": staged})
                             else:
                                 directory = (bridge.storage.data_dir / "templates").resolve()
                                 directory.mkdir(parents=True, exist_ok=True)
                                 saved = directory / (secrets.token_hex(8) + "_" + name_up)
                                 saved.write_bytes(raw)
+                                bridge._record_audit(action="upload.template", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": str(saved), "filename": name_up})
                         except (ValueError, OSError, KeyError) as exc:
                             self._send_json({"error": str(exc)}, status=400)

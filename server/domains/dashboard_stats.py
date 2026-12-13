@@ -12,7 +12,7 @@ _EMPTY_VIP = {"", "无", "否", "普通", "normal", "none", "-", "0", "false"}
 
 
 def _is_vip(g: dict[str, Any]) -> bool:
-    if g.get("is_vip") or g.get("vip"):
+    if NumberBool(g.get("is_vip")) or NumberBool(g.get("vip")):
         return True
     vl = str(g.get("vip_level") or "").strip()
     if vl and vl.lower() not in _EMPTY_VIP:
@@ -33,7 +33,7 @@ def NumberBool(val: Any) -> bool:
         return val
     if isinstance(val, (int, float)):
         return val != 0
-    return str(val or "").strip().lower() in {"1", "true", "yes"}
+    return str(val or "").strip().lower() in {"1", "true", "yes", "是"}
 
 
 def _extract_hour(time_str: str) -> str:
@@ -154,6 +154,7 @@ def build_project_dashboard(
 
     staff_cnt = 0
     client_cnt = 0
+    vip_total = 0
     vip_list: list[dict[str, Any]] = []
     gender_counter: Counter[str] = Counter()
     dept_counter: Counter[str] = Counter()
@@ -262,15 +263,17 @@ def build_project_dashboard(
         if diet and diet not in {"无", "正常", "正常饮食", "-"}:
             diet_map[diet].append(name)
 
-        if vip and len(vip_list) < 24:
-            vip_list.append({
-                "name": name,
-                "dept": dept,
-                "role": role or "VIP",
-                "flight": arr_flight or ("自理" if self_travel else "待补"),
-                "hotel": hotel or "待分房",
-                "bus": bus_name or ("自理" if self_travel else "待排车"),
-            })
+        if vip:
+            vip_total += 1
+            if len(vip_list) < 24:
+                vip_list.append({
+                    "name": name,
+                    "dept": dept,
+                    "role": role or "VIP",
+                    "flight": arr_flight or ("自理" if self_travel else "待补"),
+                    "hotel": hotel or "待分房",
+                    "bus": bus_name or ("自理" if self_travel else "待排车"),
+                })
 
     def pct(n: int, d: int) -> int:
         return round((n / d) * 100) if d > 0 else 0
@@ -337,7 +340,7 @@ def build_project_dashboard(
             "total_guests": total,
             "staff_count": staff_cnt,
             "client_count": client_cnt,
-            "vip_count": len(vip_list),
+            "vip_count": vip_total,
             "trip_ready_count": trip_ready,
             "trip_ready_pct": pct(trip_ready, total),
             "missing_trip_count": max(0, total - trip_ready),
@@ -348,7 +351,7 @@ def build_project_dashboard(
             "meal_assigned_count": meal_assigned,
             "diet_special_count": sum(len(v) for v in diet_map.values()),
             "pending_collab_count": int(pending_collab_count or 0),
-            "conflicts_count": int(counts.get("conflicts") or len(b.get("conflicts") or [])),
+            "conflicts_count": int(counts.get("red_conflicts") or counts.get("conflicts") or len(b.get("conflicts") or [])),
         },
         "demographics": {
             "role_split": [

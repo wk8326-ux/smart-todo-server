@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 from datetime import date, datetime, timedelta
 import hashlib
 import secrets
@@ -583,6 +584,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def __init__(self, data_dir: Path | str) -> None:
         self.data_dir = Path(data_dir).resolve()
+        self._settings_cache_lock = threading.Lock()
+        self._settings_cache: tuple[int, int, dict[str, Any]] | None = None
         self.tasks_path = self.data_dir / "tasks.json"
         self.settings_path = self.data_dir / "settings.json"
         self.templates_path = self.data_dir / "templates.json"
@@ -629,11 +632,20 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def _load_settings(self) -> dict[str, Any]:
         if not self.settings_path.exists():
+            with self._settings_cache_lock:
+                self._settings_cache = None
             return {"engine_mode": "agy"}
         try:
+            st = self.settings_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            with self._settings_cache_lock:
+                if self._settings_cache is not None and self._settings_cache[0] == sig[0] and self._settings_cache[1] == sig[1]:
+                    return copy.deepcopy(self._settings_cache[2])
             raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return raw
+                with self._settings_cache_lock:
+                    self._settings_cache = (sig[0], sig[1], raw)
+                return copy.deepcopy(raw)
         except Exception:
             pass
         return {"engine_mode": "agy"}
@@ -642,12 +654,14 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         data = dict(settings)
         data["updated_at"] = _now_iso()
         _atomic_write_json(self.settings_path, data)
+        with self._settings_cache_lock:
+            self._settings_cache = None
 
     def get_engine_mode(self) -> str:
         return "agy"
 
     def set_engine_mode(self, mode: str) -> str:
-        with self._tasks_lock():
+        with self._settings_lock():
             settings = self._load_settings()
             settings["engine_mode"] = "agy"
             self._save_settings(settings)
@@ -817,13 +831,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         if not uname or not password:
             return None
         cfg = self.get_lan_access_config(include_hashes=True)
+        # Constant-time mitigation: always run PBKDF2 even when user is missing or disabled
+        dummy_hash = "pbkdf2_sha256$120000$00000000000000000000000000000000$" + ("0" * 64)
         for acc in cfg["accounts"]:
             if acc["username"].lower() == uname:
                 if not acc.get("enabled", True):
+                    self._verify_lan_password(password, dummy_hash)
                     return None
                 if self._verify_lan_password(password, acc.get("password_hash", "")):
                     return self._sanitize_lan_account(acc, include_hash=False)
                 return None
+        self._verify_lan_password(password, dummy_hash)
         return None
 
     def get_lan_account_by_id(self, account_id: str) -> dict[str, Any] | None:
@@ -3083,9 +3101,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                 "mtime_ns": cur_mtime,
             }
 
-        sync_t = self.logistics.sync_trips_from_master(
-            task_id, mp_obj, start_at=start_at, due_at=due_at, task_title=task_title
-        )
+        try:
+            sync_t = self.logistics.sync_trips_from_master(
+                task_id, mp_obj, start_at=start_at, due_at=due_at, task_title=task_title
+            )
+        except Exception:
+            try:
+                with self.logistics._connect(task_id) as conn:
+                    self.logistics._save_meta_json(conn, "last_master_mtime_ns", int(last_mtime))
+            except Exception:
+                pass
+            raise
         # Keep task.master_tables[0].row_count in sync with live Excel master_count
         m_cnt = int(sync_g.get("master_count") or 0)
         try:
@@ -3136,6 +3162,9 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         if os.environ.get("WORKDESK_SERVER_MODE") == "1":
             ws = str(self.data_dir / "projects" / task_id)
         out_dir = Path(ws) / "保障导出" if ws else (self.inbox_dir / task_id / "保障导出")
+        if allowed_hotel_ids:
+            scope_sig = hashlib.sha256(",".join(sorted(str(x) for x in allowed_hotel_ids)).encode("utf-8")).hexdigest()[:10]
+            out_dir = out_dir / f"scoped_{scope_sig}"
         paths = self.logistics.export_excel(task_id, out_dir, kind=kind, allowed_hotel_ids=allowed_hotel_ids)
         return {"exported_paths": paths}
 
