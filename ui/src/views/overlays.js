@@ -1282,6 +1282,7 @@ function renderAccountSettingsTab() {
   const draft = state.lanAccountDraft;
 
   const PERM_ROWS = [
+    { key: 'master', label: '汇总表维护（最高业务权限）', opts: [['none', '隐藏'], ['read', '只读'], ['edit', '增删改查']] },
     { key: 'overview', label: '总览与对话（含下载总表）', opts: [['none', '隐藏'], ['read', '只读']] },
     { key: 'trips', label: '航班信息', opts: [['none', '隐藏'], ['read', '只读'], ['edit', '可编辑']] },
     { key: 'rooms', label: '住宿分房', opts: [['none', '隐藏'], ['read', '只读'], ['edit', '可编辑']] },
@@ -1344,7 +1345,8 @@ function renderAccountSettingsTab() {
             </div>
           </div>
 
-          ${draft.role === 'admin' ? '<p class="meta-caption">管理员可管理全部项目、板块、AI 全部权限及账号管理。</p>' : `
+          ${draft.role === 'admin' ? `<p class="meta-caption">系统管理与业务授权可分离。保留旧管理员兼容权限，或切换为仅系统管理。</p><button class="btn-secondary btn-xs" data-action="lan-system-only">${draft.system_only ? '仅系统管理（业务按下列授权）' : '兼容：系统及全部业务权限'}</button>` : ''}
+          ${draft.role !== 'admin' || draft.system_only ? `
           <div class="lan-draft-sec">
             <div class="lan-draft-lbl">可见长期项目（仅勾选的项目对TA可见）</div>
             <div class="lan-check-grid">
@@ -1379,6 +1381,11 @@ function renderAccountSettingsTab() {
             </div>
           </div>
 
+          <details class="lan-draft-sec"><summary class="lan-draft-lbl">细分动作授权（界面与 Agent 共用）</summary>
+            <p class="meta-caption">默认继承板块角色；高危动作单独审核，允许不代表可以绕过容量、日期或数据范围。</p>
+            ${[['master.read','查看总表'],['master.create','新增人员'],['master.update','修改总表'],['master.remove','移出人员'],['master.approve','审批总表变更'],['rooms.read','查看住宿'],['rooms.assign','日常分酒店与房间'],['rooms.move','调整已有住宿'],['rooms.inventory','维护库存'],['rooms.checkin','登记入住'],['rooms.exception','审核夫妻/家属同住'],['rooms.close','封账'],['rooms.reopen','解锁封账'],['trips.read','查看行程'],['transfers.read','查看接送'],['transfers.edit','接送安排'],['meals.read','查看餐食'],['meals.edit','餐食安排'],['changes.propose','提出总表变更'],['collaboration.complete','完成协同跟进'],['exports.download','导出']].map(([key,label]) => `<div class="lan-perm-row"><span class="lan-perm-name">${label}</span><div class="lan-perm-seg">${[['inherit','继承'],['allow','允许'],['deny','禁止']].map(([v,l]) => `<button class="lan-seg-btn ${((draft.action_permissions || {})[key] === true ? 'allow' : (draft.action_permissions || {})[key] === false ? 'deny' : 'inherit') === v ? 'is-active' : ''}" data-action="lan-set-action-perm" data-key="${key}" data-val="${v}">${l}</button>`).join('')}</div></div>`).join('')}
+          </details>
+
           ${(draft.permissions?.rooms || 'none') !== 'none' ? `
             <div class="lan-draft-sec">
               <div class="lan-draft-lbl">分房酒店可见性（不勾选 = 全部酒店可见；勾选指定酒店 = 仅管辖本店 + 共享「未分店」全员 + 「他店」冲突调配）</div>
@@ -1397,17 +1404,17 @@ function renderAccountSettingsTab() {
           ` : ''}
 
           <div class="lan-draft-sec">
-            <div class="lan-draft-lbl">AI 助手权限（遵循上述项目/酒店边界，仅只读与审批草案）</div>
+            <div class="lan-draft-lbl">AI 助手权限（共用动作授权，日常执行，高危人工审核）</div>
             <div class="lan-perm-row">
               <span class="lan-perm-name">助手能力</span>
               <div class="lan-perm-seg">
-                ${[['none', '关闭'], ['read', '只读问答'], ['propose', '问答 + 发起草案']].map(([val, lbl]) => `
+                ${[['none', '关闭'], ['read', '只读问答'], ['propose', '执行授权业务']].map(([val, lbl]) => `
                   <button type="button" class="lan-seg-btn ${(draft.ai_access || 'read') === val ? 'is-active' : ''}" data-action="lan-set-draft-ai-access" data-val="${val}">${lbl}</button>
                 `).join('')}
               </div>
             </div>
           </div>
-          `}
+          ` : ''}
 
           <div class="lan-draft-sec">
             <div class="lan-draft-lbl">日 Token 关注阈值（仅用于监控看板标黄提醒，0 = 仅统计，不限制正常使用）</div>

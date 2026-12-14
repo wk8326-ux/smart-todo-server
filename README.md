@@ -1,6 +1,6 @@
 # Smart Todo Server / zywoo 工作节点
 
-用于项目协作、表格管理和任务处理的网页工作台。当前版本：v1.6.2。
+用于项目协作、表格管理和任务处理的网页工作台。当前版本：v1.7.0。
 
 ## 项目结构
 
@@ -47,6 +47,8 @@ codegraph status
 ```
 
 本机已建立 .codegraph/ 索引。索引不提交；首次克隆执行 `codegraph index .`，修改代码后执行 `codegraph sync .`。结构图见 docs/CODEGRAPH.md。
+
+业务授权、人工复核与 Agent 的执行规则见 docs/BUSINESS_WORKFLOW.md。
 
 ## 账号与文件
 

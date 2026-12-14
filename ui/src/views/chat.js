@@ -1,5 +1,5 @@
 import { icon } from '../icons.js';
-import { esc, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
+import { esc, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
 
 export const MODULE_LABELS = {
   dashboard: '项目态势',
@@ -386,7 +386,7 @@ export function renderMasterSubView(project) {
   const conflicts = Array.isArray(board?.conflicts) ? board.conflicts : [];
   const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
   const counts = board?.counts || { total: guests.length, missing_trip: 0, unassigned_room: 0, conflicts: 0 };
-  const canEditMaster = !isLanGuest() || getSubTabPerm('master') === 'edit';
+  const canEditMaster = hasBusinessAction('master.update');
 
   const arrTripByGuest = {};
   const depTripByGuest = {};
@@ -655,7 +655,7 @@ export function renderMasterSubView(project) {
                       <button
                         type="button"
                         class="btn-ghost-danger btn-xs"
-                        data-action="archive-orphan-guest"
+                        data-action="master-remove"
                         data-id="${esc(pid)}"
                         data-gid="${esc(x.gid)}"
                         data-tip="彻底清除并归档此已退出人员（不再出现在导出与列表中）"
@@ -671,6 +671,7 @@ export function renderMasterSubView(project) {
                         data-tip="权威编辑并直接同步至各模块"
                       >编辑</button>
                     ` : ''}
+                    ${hasBusinessAction('master.remove') && !x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">移出</button>` : ''}
                     ${!x.isCancelled ? `
                       <button
                         type="button"
@@ -768,6 +769,7 @@ export function renderMasterEditModal() {
           </div>
         ` : ''}
 
+        <label class="me-field"><span>协同通知（数据始终同步）</span><select class="rm2-input" data-me-field="notification_mode"><option value="notify" ${mm.notification_mode !== 'silent' ? 'selected' : ''}>同步并通知相关模块</option><option value="silent" ${mm.notification_mode === 'silent' ? 'selected' : ''}>静默更新，只同步数据</option></select></label>
         <div class="modal-actions-row">
           <button type="button" class="btn-secondary" data-action="close-master-edit">取消</button>
           <button type="button" class="btn-primary" data-action="save-master-edit" ${mm.saving ? 'disabled' : ''}>
@@ -870,12 +872,10 @@ export function renderCollabSubView(project) {
   const formLvl = form.impact_level || defaultLvl;
 
   const statusBadge = (r) => {
-    const st = r.status;
-    const isNotify = r.impact_level === 'NOTIFY';
-    if (st === 'approved') return `<span class="collab-badge is-ok">${isNotify ? '全员已跟进' : '已全部处理'}</span>`;
-    if (st === 'auto_applied') return '<span class="collab-badge is-muted">已留档</span>';
-    if (st === 'rejected') return '<span class="collab-badge is-err">已忽略</span>';
-    return `<span class="collab-badge is-pending">${isNotify ? '已生效 · 待跟进' : '待协同处理'}</span>`;
+    const labels = r.impact_level === 'PLAN'
+      ? { applied: '数据已生效', pending: r.issues?.length ? '需补充条件' : '待人工审核', rejected: '已驳回' }
+      : { approved: '跟进已结束', auto_applied: '历史文字记录', rejected: '已忽略', pending: '文字知会 · 未绑定执行' };
+    return `<span class="collab-badge ${r.status === 'applied' ? 'is-ok' : 'is-pending'}">${labels[r.status] || r.status}</span>`;
   };
 
   return `
@@ -883,7 +883,7 @@ export function renderCollabSubView(project) {
       <div class="collab-head">
         <div>
           <h2 class="collab-title">变更协同流</h2>
-          <p class="collab-sub">汇总表为最高权威源，变更落库后自动向关联模块广播知会；各模块负责人安排到位后一键点击「已跟进」即可同步状态。</p>
+          <p class="collab-sub">总表变更始终同步各模块；静默更新不显示知会。高危计划先审核，日常操作由 Agent 执行，知悉与完成分别记录。</p>
         </div>
         <div class="collab-head-actions">
           <button type="button" class="btn-ghost-xs" data-action="collab-refresh" data-id="${esc(pid)}">刷新</button>
@@ -903,9 +903,9 @@ export function renderCollabSubView(project) {
             <label class="collab-field">
               <span>协同类型</span>
               <select class="input-sm collab-select" data-field="collab-impact">
-                ${!lanGuest ? `<option value="NOTIFY" ${formLvl === 'NOTIFY' ? 'selected' : ''}>变更知会 · 已生效，通知下游跟进</option>` : ''}
+                ${!lanGuest ? `<option value="NOTIFY" ${formLvl === 'NOTIFY' ? 'selected' : ''}>文字知会 · 不执行业务修改</option>` : ''}
                 <option value="L1" ${formLvl === 'L1' ? 'selected' : ''}>协同建议 · 需负责人核对处理</option>
-                ${!lanGuest ? `<option value="L0" ${formLvl === 'L0' ? 'selected' : ''}>仅留档记录 · 无需跟进回执</option>` : ''}
+                ${!lanGuest ? `<option value="L0" ${formLvl === 'L0' ? 'selected' : ''}>文字备注 · 不执行业务修改</option>` : ''}
               </select>
             </label>
           </div>
@@ -941,44 +941,34 @@ export function renderCollabSubView(project) {
             <p class="collab-empty-sub">在汇总表新增或调整人员信息，或通过 AI 对话更新总表后，变动知会自动汇集于此供各模块跟进。</p>
           </div>
         ` : reqs.map((r) => {
-          const isNotify = r.impact_level === 'NOTIFY';
+          const isPlan = r.impact_level === 'PLAN';
+          const diffs = r.diffs || [];
+          const title = isPlan ? `${diffs.length} 项${MODULE_LABELS[r.module] || ''}变更${diffs[0]?.name ? ` · ${diffs[0].name}` : ''}` : r.target_entity;
+          const value = (x) => typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x ?? '空');
           return `
-            <article class="collab-card">
-              <div class="collab-card-top">
-                <div class="collab-card-title-row">
-                  <span class="collab-entity">${esc(r.target_entity || '未命名对象')}</span>
-                  ${statusBadge(r)}
+            <article class="collab-card business-feed-row">
+              <details>
+                <summary class="business-feed-summary">
+                  <div class="collab-card-title-row"><strong class="collab-entity">${esc(title || '项目知会')}</strong>${statusBadge(r)}</div>
+          <span class="collab-meta tabular">${esc(r.proposer_name || '系统')} · ${fmtTs(r.created_at)}${r.notification_mode === 'silent' ? ' · 静默同步' : ''}</span>
+                  <span class="business-feed-preview">${esc(r.summary || '')}</span>
+                  <span class="business-module-strip">${(r.approvals || []).map((a) => `<span>${esc(MODULE_LABELS[a.module] || a.module)} · ${{approved:'完成',acknowledged:'已知悉',pending:'待跟进'}[a.status] || a.status}</span>`).join('')}</span>
+                </summary>
+                <div class="business-feed-detail">
+                  ${!isPlan ? '<p class="meta-caption">此记录为文字知会，不会执行删除或改表。实际变更请在业务界面操作，或让 Agent 提交结构化计划。</p>' : ''}
+                  ${diffs.map((d) => `<div class="business-diff"><strong>${esc(d.name || d.guest_id || '业务变更')}</strong>${(d.changes || []).map((c) => `<div class="business-diff-line"><span>${esc(c.field)}</span><del>${esc(value(c.before))}</del><span>→</span><ins>${esc(value(c.after))}</ins></div>`).join('')}${d.impact ? `<p class="meta-caption">关联记录：${esc(value(d.impact))}</p>` : ''}</div>`).join('')}
+                  ${(r.results || []).map((result) => (result.effects || []).map((x) => `<p class="meta-caption">${esc(x)}</p>`).join('')).join('')}
+                  ${r.status === 'pending' && isPlan ? `<p class="meta-caption">${esc((r.review_reasons || []).join('；'))}</p>${r.can_review ? `<div class="business-review-actions"><button class="btn-primary btn-xs" ${r.can_execute === false ? 'disabled title="请先解决计划中的问题并重新预检"' : ''} data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="approved">确认差异并执行</button><button class="btn-ghost-xs" data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="rejected">驳回</button></div>` : '<p class="meta-caption">等待有权负责人审核；存在资源缺口时需重新规划。</p>'}` : ''}
+                  <div class="business-followups">
+                    ${(r.approvals || []).map((ap) => {
+                      const mod = ap.module;
+                      const can = ap.status !== 'approved' && (!lanGuest || getSubTabPerm(mod) === 'edit' || getSubTabPerm('master') === 'edit');
+                      return `<div class="business-followup"><span>${esc(MODULE_LABELS[mod] || mod)} · ${{approved:'已完成',acknowledged:'已知悉',rejected:'已忽略',pending:'待处理'}[ap.status] || ap.status}</span>${can ? `<span><button class="btn-ghost-xs" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="acknowledged">知悉</button><button class="btn-ghost-xs" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="${isPlan ? 'completed' : 'approved'}">完成跟进</button></span>` : ''}</div>`;
+                    }).join('')}
+                  </div>
                 </div>
-                <span class="collab-meta tabular">${esc(r.proposer_name || '系统')} · ${fmtTs(r.created_at)}</span>
-              </div>
-              <div class="collab-card-summary">${esc(r.summary || '')}</div>
-              <div class="collab-nodes">
-                ${(r.approvals || []).map((ap) => {
-                  const mod = ap.module;
-                  const canDecide = ap.status === 'pending' && (!lanGuest || getSubTabPerm(mod) === 'edit');
-                  const stateTxt = ap.status === 'approved'
-                    ? (isNotify ? `已跟进（${esc(ap.approver || '负责人')}）` : `已处理（${esc(ap.approver || '负责人')}）`)
-                    : ap.status === 'rejected'
-                      ? `已忽略（${esc(ap.approver || '负责人')}）`
-                      : (isNotify ? '待模块跟进' : '待负责人处理');
-                  return `
-                    <div class="collab-node is-${esc(ap.status)}">
-                      <div class="collab-node-info">
-                        <span class="collab-node-mod">${esc(MODULE_LABELS[mod] || mod)}</span>
-                        <span class="collab-node-state">${stateTxt}</span>
-                      </div>
-                      ${canDecide ? `
-                        <div class="collab-node-actions">
-                          <button type="button" class="btn-primary btn-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="approved">${isNotify ? '已跟进' : '已处理'}</button>
-                          ${!isNotify ? `<button type="button" class="btn-ghost-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="rejected">忽略</button>` : ''}
-                        </div>
-                      ` : ''}
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            </article>
-          `;
+              </details>
+            </article>`;
         }).join('')}
       </div>
     </div>

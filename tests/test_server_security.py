@@ -57,6 +57,39 @@ def test_loopback_proxy_is_not_automatically_admin(server):
     assert not json.loads(body)["authenticated"]
 
 
+def test_business_http_requires_real_review_before_removal(server):
+    bridge,storage,task,_=server
+    pid=task['id']
+    gid=storage.logistics.upsert_master_guest(pid,{'name':'测试人员','dept':'测试部'})['guest_id']
+    cookie=login(bridge)
+    assert request(bridge,'/api/master/guest/remove',{'project_id':pid,'guest_id':gid})[0]==401
+    status,_,body=request(bridge,'/api/master/guest/remove',{'project_id':pid,'guest_id':gid,'notification_mode':'silent'},cookie)
+    assert status==200
+    result=json.loads(body)
+    assert result['needs_review'] and result['plan']['status']=='pending'
+    with storage.logistics._connect(pid) as c:
+        assert c.execute('SELECT status FROM guests WHERE guest_id=?',(gid,)).fetchone()[0]=='active'
+    payload={'project_id':pid,'plan_id':result['plan']['id']}
+    status,_,body=request(bridge,'/api/business/execute',{**payload,'approved':True},cookie)
+    assert status==200 and json.loads(body)['needs_review']
+    status,_,body=request(bridge,'/api/business/review',payload,cookie)
+    assert status==200 and json.loads(body)['plan']['status']=='applied'
+    with storage.logistics._connect(pid) as c:
+        assert c.execute('SELECT status FROM guests WHERE guest_id=?',(gid,)).fetchone()[0]=='archived'
+
+
+def test_system_admin_without_business_grants_cannot_read_project(server):
+    bridge,storage,task,_=server
+    cfg=storage.get_lan_access_config(include_hashes=True)
+    cfg['accounts'][0]['system_only']=True
+    cfg['accounts'][0]['allowed_projects']=[]
+    cfg['accounts'][0]['permissions']={}
+    storage.save_lan_access_config(accounts=cfg['accounts'])
+    cookie=login(bridge)
+    for path in [f"/api/project/dashboard?project_id={task['id']}",f"/api/module/sheet?project_id={task['id']}&module=master"]:
+        assert request(bridge,path,cookie=cookie,method='GET')[0]==403
+
+
 def test_login_csrf_and_fetch_metadata_blocked(server):
     bridge, *_ = server
     assert request(bridge, "/api/auth/login", headers={"Origin": "https://evil.example"})[0] == 403

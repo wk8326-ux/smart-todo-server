@@ -997,19 +997,14 @@ class LogisticsEngineTests(unittest.TestCase):
         r1, r2 = h1_rooms[0]["room_id"], h1_rooms[1]["room_id"]
         r_h2 = h2_rooms[0]["room_id"]
 
-        # Place 3 guests into 2-bed r1 -> triggers overcap on 2026-12-09
-        res1 = store.room_action(tid, "place_guest_stay", {"guest_id": "g1", "room_id": r1})
-        store.room_action(tid, "place_guest_stay", {"guest_id": "g2", "room_id": r1})
-        res3 = store.room_action(tid, "place_guest_stay", {"guest_id": "g3", "room_id": r1})
-        b1 = store.get_board(tid)
-        overcap = [c for c in b1["stay_conflicts"] if c["kind"] == "overcap" and c["day"] == "2026-12-09"]
-        self.assertEqual(len(overcap), 1)
-        self.assertEqual(overcap[0]["count"], 3)
-
-        # Resolve conflict by moving g3 to empty r2
-        store.room_action(tid, "resolve_stay_conflict", {"mode": "move_whole", "stay_id": res3["stay_id"], "target_room_id": r2})
-        b2 = store.get_board(tid)
-        self.assertEqual(len(b2["stay_conflicts"]), 0)
+        # Invalid third occupant is rejected and rolled back, then can use the free room.
+        res1 = store.room_action(tid, 'place_guest_stay', {'guest_id':'g1','room_id':r1})
+        store.room_action(tid, 'place_guest_stay', {'guest_id':'g2','room_id':r1})
+        with self.assertRaises(ValueError):
+            store.room_action(tid, 'place_guest_stay', {'guest_id':'g3','room_id':r1, 'check_cap':False})
+        self.assertFalse(any(s['guest_id']=='g3' for s in store.get_board(tid)['room_stays']))
+        store.room_action(tid, 'place_guest_stay', {'guest_id':'g3','room_id':r2})
+        self.assertEqual(len(store.get_board(tid)['stay_conflicts']), 0)
 
         # Split g1 stay across hotels on 2026-12-08
         store.room_action(tid, "split_stay", {"stay_id": res1["stay_id"], "split_date": "2026-12-08", "target_room_id": r_h2})
@@ -1655,10 +1650,12 @@ class LogisticsEngineTests(unittest.TestCase):
         # 2. Place couple g1 (M) + g2 (F) into the single room -> triggers mixed_gender conflict
         rid = b0["rooms"][0]["room_id"]
         store.room_action(tid, "place_guest_stay", {"guest_id": "g1", "room_id": rid, "check_in": "2026-12-23", "check_out": "2026-12-25"})
-        store.room_action(tid, "place_guest_stay", {"guest_id": "g2", "room_id": rid, "check_in": "2026-12-23", "check_out": "2026-12-25"})
-        b1 = store.get_board(tid)
-        mg_cfs = [c for c in b1["stay_conflicts"] if c["kind"] == "mixed_gender"]
-        self.assertGreaterEqual(len(mg_cfs), 1)
+        with self.assertRaises(ValueError):
+            store.room_action(tid, 'place_guest_stay', {'guest_id':'g2','room_id':rid,'check_in':'2026-12-23','check_out':'2026-12-25'})
+        # Simulate a pre-upgrade legacy conflicting stay to exercise remediation.
+        with store._connect(tid) as conn:
+            conn.execute("INSERT INTO room_stays(stay_id,guest_id,room_id,check_in,check_out,status,updated_at) VALUES ('legacy','g2',?,'2026-12-23','2026-12-25','planned','seed')", (rid,))
+        self.assertTrue(any(c['kind']=='mixed_gender' for c in store.get_board(tid)['stay_conflicts']))
 
         # 3. Approve mixed_gender -> conflict disappears AND audit record is preserved
         res_app = store.room_action(

@@ -8,6 +8,12 @@ flowchart TD
   Proxy --> Bridge[server/web_bridge.py 认证与权限]
   Bridge --> Transfer[server/cloud_files.py 上传下载校验]
   Transfer --> Store[server/storage.py 业务存储]
+  Bridge --> Policy[业务动作权限 business_policy.py]
+  Bridge --> Plans[BusinessService 预检 / 人工复核 / 执行]
+  Plans --> Logistics
+  Plans --> Events[项目 SQLite：计划 / 差异 / 跟进]
+  Agent[agent_runtime.py 模型工具] --> Policy
+  Agent --> Plans
   Bridge --> Registry[server/main.py MCP 工具注册表]
   Registry --> Store
   Store --> Excel[domains/excel.py 表格读取与附件]

@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.6.2';
+export const APP_VERSION = 'v1.7.0';
 import { icon } from './icons.js';
 
 export function applyDocumentTheme(theme) {
@@ -978,9 +978,25 @@ export function isLanGuest() {
 }
 
 export function getSubTabPerm(subtab) {
-  if (!isLanGuest()) return 'edit';
+  const actions = state.auth?.capabilities?.actions;
+  if (Array.isArray(actions) && ['master','trips','rooms','transfers','meals'].includes(subtab)) {
+    const own = actions.filter((action) => action.startsWith(`${subtab}.`));
+    if (state.auth?.account?.permissions?.[subtab] === 'edit' && own.length) return 'edit';
+    return own.some((action) => !action.endsWith('.read')) ? 'edit' : own.length ? 'read' : 'none';
+  }
+  if (!isLanGuest() && !state.auth?.account?.system_only) return 'edit';
   const perms = state.auth?.account?.permissions || {};
+  if (perms.master === 'edit' && ['master','trips','rooms','transfers','meals'].includes(subtab)) return 'edit';
   return String(perms[subtab] || 'none').toLowerCase();
+}
+
+export function hasBusinessAction(action) {
+  const manifest = state.auth?.capabilities;
+  if (manifest && Array.isArray(manifest.actions)) return manifest.actions.includes(action);
+  const override = state.auth?.account?.action_permissions?.[action];
+  if (typeof override === 'boolean') return override;
+  const mod = action.split('.')[0];
+  return getSubTabPerm('master') === 'edit' || getSubTabPerm(mod) === 'edit';
 }
 
 export function canEditSubTab(subtab) {
@@ -988,7 +1004,6 @@ export function canEditSubTab(subtab) {
 }
 
 export function getAllowedHotelIds() {
-  if (!isLanGuest()) return null;
   const list = state.auth?.account?.allowed_hotels;
   if (!Array.isArray(list) || list.length === 0) return null;
   return new Set(list.map((x) => String(x || '').trim()).filter(Boolean));

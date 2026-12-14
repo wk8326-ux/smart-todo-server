@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 前后端分离一键更新脚本（需在已部署好的前后端节点分别执行对应模式）
 # 用法：
-#   后端机 (oracle-2号机): sudo bash deploy/deploy_split.sh backend
-#   前端机 (HK-YUN):       sudo bash deploy/deploy_split.sh frontend
+#   后端机: sudo bash deploy/deploy_split.sh backend
+#   前端机:       sudo bash deploy/deploy_split.sh frontend
 set -euo pipefail
 MODE="${1:-}"
 APP="/opt/zywoo-workdesk-server"

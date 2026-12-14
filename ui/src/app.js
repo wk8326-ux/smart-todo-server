@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -95,6 +95,10 @@ async function callAppTool(name, args = {}) {
   }
   if (res?.structuredContent) {
     applySnapshot(res.structuredContent);
+    if (res.structuredContent.needs_review && args.task_id) {
+      state.collabDrawer = {open:true, projectId:args.task_id};
+      await loadCollabRequests(args.task_id);
+    }
   }
   return res;
 }
@@ -202,6 +206,33 @@ function render() {
       ${renderGlobalDropOverlay()}
     </div>
   `;
+
+  const actionRules = {
+    'open-master-edit':'master.update', 'submit-master-edit':'master.update', 'master-remove':'master.remove',
+    'rm2-close-day':'rooms.close', 'rm2-confirm-close-day':'rooms.close', 'rm2-reopen-day':'rooms.reopen', 'rm2-day-close':'rooms.close',
+    'rm2-undo':'rooms.inventory', 'rm2-open-hotel-modal':'rooms.inventory', 'rm2-clear-exec':'rooms.move',
+    'rm2-place-guest':'rooms.assign', 'rm2-assign-hotel-batch':'rooms.assign', 'rm2-rough-assign':'rooms.assign',
+    'rm2-remove-stay':'rooms.move', 'rm2-split-stay':'rooms.move', 'rm2-resolve-conflict':'rooms.move',
+    'rm2-toggle-checkin':'rooms.checkin', 'rm2-batch-checkin':'rooms.checkin', 'rm2-room-op':'rooms.inventory', 'rm2-batch-op':'rooms.inventory',
+    'rm2-hotel-lock-all':'rooms.inventory', 'rm2-clear-hotel':'rooms.move',
+  };
+  for (const control of root.querySelectorAll('[data-action]')) {
+    let required = actionRules[control.dataset.action];
+    if (control.dataset.action === 'open-master-edit' && !control.dataset.gid) required='master.create';
+    if (control.dataset.action === 'submit-master-edit' && state.masterEditModal?.isNew) required='master.create';
+    if (control.dataset.action === 'rm2-room-op' && ['toggle_checkin','toggle_stay_day_checkin'].includes(control.dataset.op)) required='rooms.checkin';
+    if (control.dataset.action === 'rm2-room-op' && ['delete_room','extra_bed','reduce_bed','rename_room','add_placeholder'].includes(control.dataset.op)) required='rooms.inventory';
+    if (control.dataset.action === 'rm2-batch-op' && ['batch_checkin'].includes(control.dataset.op)) required='rooms.checkin';
+    if (control.dataset.action === 'rm2-batch-op' && ['batch_delete'].includes(control.dataset.op)) required='rooms.inventory';
+    if (control.dataset.action === 'rm2-resolve-conflict' && control.dataset.mode === 'approve_mixed_gender') required='rooms.exception';
+    if (control.dataset.action === 'rm2-resolve-conflict' && ['move_whole','split_night'].includes(control.dataset.mode)) required='rooms.move';
+    if (control.dataset.action === 'rm2-resolve-conflict' && control.dataset.mode === 'extra_bed') required='rooms.inventory';
+    if (required && !hasBusinessAction(required)) {
+      control.disabled = true;
+      control.setAttribute('aria-disabled','true');
+      control.title = '当前账号未获授权';
+    }
+  }
 
   for (const [sel, top, left] of savedScrolls) {
     const el = root.querySelector(sel);
@@ -858,6 +889,7 @@ document.addEventListener('click', async (ev) => {
           credentials: 'same-origin',
           body: JSON.stringify({
             project_id: mm.projectId,
+            notification_mode: mm.notification_mode || 'notify',
             guest: {
               guest_id: mm.guest_id || '',
               name: String(mm.name || '').trim(),
@@ -897,8 +929,16 @@ document.addEventListener('click', async (ev) => {
           state.logisticsBoards[mm.projectId] = data.logistics_board;
         }
         const savedPid = mm.projectId;
+        if (data.needs_review) {
+          state.masterEditModal = null;
+          showToast('已生成具体变更计划，请在协同流核对并执行', 'check');
+          state.collabDrawer = { open: true, projectId: savedPid };
+          await loadCollabRequests(savedPid);
+          render();
+          break;
+        }
         state.masterEditModal = null;
-        showToast(mm.isNew ? `已新增「${mm.name}」并同步知会下游模块` : `已保存「${mm.name}」并同步知会下游模块`, 'check');
+        showToast(`已保存「${mm.name}」并同步各模块${mm.notification_mode === 'silent' ? '（静默）' : ''}`, 'check');
         loadCollabRequests(savedPid);
         render();
       } catch (err) {
@@ -981,7 +1021,8 @@ document.addEventListener('click', async (ev) => {
         const addC = Number(data.added || 0);
         const updC = Number(data.updated || 0);
         state.sheetImportModal = null;
-        showToast(`导入成功：新增 ${addC} 人，更新 ${updC} 人（已自动备份并同步全模块）`, 'check');
+        showToast(data.needs_review ? '导入差异已提交总表负责人，审核后生效' : `导入成功：新增 ${addC} 人，更新 ${updC} 人（已同步全模块）`, 'check');
+        if (data.needs_review) { state.collabDrawer = { open: true, projectId: im.projectId }; loadCollabRequests(im.projectId); }
         if (state.sheetDrawer?.open && state.sheetDrawer.projectId === im.projectId) {
           loadModuleSheet(im.projectId, state.sheetDrawer.module);
         }
@@ -1166,6 +1207,42 @@ document.addEventListener('click', async (ev) => {
     case 'collab-submit': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (pid) submitCollabRequest(pid);
+      break;
+    }
+
+    case 'master-remove': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      const gid = target.getAttribute('data-gid');
+      const notify = window.confirm('移出将同步核减该人员的有效住宿、接送和餐食安排，并保留历史记录。\n确定：同步并通知；取消：选择静默方式。');
+      const mode = notify ? 'notify' : (window.confirm('是否静默移出？数据仍同步，但不创建完成知会。取消则放弃。') ? 'silent' : null);
+      if (!mode) break;
+      try {
+        const resp = await fetch('/api/master/guest/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,guest_id:gid,notification_mode:mode})});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '无法生成移出计划');
+        showToast('已生成移出计划，请展开协同记录核对影响并执行', 'check');
+        state.collabDrawer = {open:true,projectId:pid};
+        await loadCollabRequests(pid);
+        render();
+      } catch(err) { showToast(err.message, 'alert'); }
+      break;
+    }
+    case 'business-review':
+    case 'business-followup': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      const plan = target.getAttribute('data-plan');
+      const decision = target.getAttribute('data-decision');
+      const review = action === 'business-review';
+      if (review && decision === 'approved' && !window.confirm('确认执行当前展示的具体变更及关联影响？系统将再次校验权限、数据版本和资源约束。')) break;
+      try {
+        const resp = await fetch(review ? '/api/business/review' : '/api/business/followup', {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,plan_id:plan,decision,module:target.getAttribute('data-mod'),state:decision})});
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '操作失败');
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
+        showToast(review ? (decision === 'rejected' ? '已驳回，业务数据未修改' : '已执行并同步各模块') : (decision === 'acknowledged' ? '已知悉，尚未标记完成' : '已记录完成跟进'), 'check');
+        await loadCollabRequests(pid);
+        loadProjectDashboard(pid);
+      } catch(err) { showToast(err.message, 'alert'); }
       break;
     }
 
@@ -1555,7 +1632,7 @@ document.addEventListener('click', async (ev) => {
         password: '',
         enabled: true,
         allowed_projects: projs.length === 1 ? [projs[0].id] : [],
-        permissions: { overview: 'read', trips: 'read', rooms: 'read', transfers: 'edit', meals: 'none' },
+        permissions: { master: 'none', overview: 'none', trips: 'none', rooms: 'none', transfers: 'none', meals: 'none' },
         allowed_hotels: [],
         ai_access: 'read',
         daily_token_warn: 0,
@@ -1576,8 +1653,10 @@ document.addEventListener('click', async (ev) => {
         password: '',
         enabled: acc.enabled !== false,
         allowed_projects: [...(acc.allowed_projects || [])],
-        permissions: { overview: 'read', trips: 'read', rooms: 'read', transfers: 'edit', meals: 'none', ...(acc.permissions || {}) },
+        permissions: { master: 'none', overview: 'none', trips: 'none', rooms: 'none', transfers: 'none', meals: 'none', ...(acc.permissions || {}) },
         allowed_hotels: [...(acc.allowed_hotels || [])],
+        action_permissions: {...(acc.action_permissions || {})},
+        system_only: Boolean(acc.system_only),
         ai_access: acc.role === 'admin' ? 'propose' : (acc.ai_access || 'read'),
         daily_token_warn: Number(acc.daily_token_warn || 0),
       };
@@ -1629,6 +1708,22 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'lan-set-action-perm': {
+      const d = state.lanAccountDraft;
+      if (!d) break;
+      const key = target.getAttribute('data-key');
+      const val = target.getAttribute('data-val');
+      d.action_permissions = {...(d.action_permissions || {})};
+      if (val === 'inherit') delete d.action_permissions[key];
+      else d.action_permissions[key] = val === 'allow';
+      render();
+      break;
+    }
+    case 'lan-system-only': {
+      if (state.lanAccountDraft) state.lanAccountDraft.system_only = !state.lanAccountDraft.system_only;
+      render();
+      break;
+    }
     case 'lan-set-draft-role': {
       if (!state.lanAccountDraft) return;
       const v = target.getAttribute('data-val') === 'admin' ? 'admin' : 'member';
@@ -1691,6 +1786,8 @@ document.addEventListener('click', async (ev) => {
         enabled: d.enabled !== false,
         allowed_projects: d.allowed_projects || [],
         permissions: d.permissions || {},
+        action_permissions: d.action_permissions || {},
+        system_only: Boolean(d.system_only),
         allowed_hotels: d.allowed_hotels || [],
         ai_access: d.role === 'admin' ? 'propose' : (d.ai_access || 'read'),
         daily_token_warn: Math.max(0, Number(d.daily_token_warn || 0) || 0),
@@ -3007,7 +3104,7 @@ document.addEventListener('click', async (ev) => {
         const sc = res?.structuredContent;
         if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
         const ar = sc?.attendance_result || {};
-        showToast(`已释放接机 ${ar.released_transfers || 0} 处、床位 ${ar.released_rooms || 0} 处（原行程已留痕）`, 'check');
+        showToast(sc?.needs_review ? '已提交取消参会计划，核对后执行' : '已同步释放有效资源安排', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '释放失败', 'alert');
@@ -4029,7 +4126,7 @@ document.addEventListener('click', async (ev) => {
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[tid] = res.structuredContent.logistics_board;
         state.tripEditModal = null;
-        showToast('行程已更新并标记为人工确认', 'check');
+        showToast(res?.structuredContent?.needs_review ? '行程变更已提交总表负责人，确认后生效' : '行程已更新并同步关联安排', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '保存行程失败', 'alert');
@@ -6138,6 +6235,7 @@ async function bootstrap() {
         lanUrls: Array.isArray(me.lan_urls) ? me.lan_urls : [],
         port: Number(me.port || 28765),
         account: me.account || null,
+        capabilities: me.capabilities || null,
       };
       if (!state.auth.authenticated) {
         document.title = 'zywoo工作节点 · 账号登录';
@@ -6882,7 +6980,7 @@ window.addEventListener('focus', () => {
           release_assignments: false,
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[tid] = res.structuredContent.logistics_board;
-        showToast(st === 'cancelled' ? '已标为未成行（行程已留痕，如有占房/接机请点上方核实释放）' : '已更新参会状态', 'check');
+        showToast(res?.structuredContent?.needs_review ? '参会状态变更待人工确认，尚未修改数据' : '已更新参会状态并同步关联安排', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '更新参会状态失败', 'alert');
@@ -7653,9 +7751,9 @@ async function sendChatMessage() {
           state.chat.messagesByThread[tid] = list;
           const tcs = Array.isArray(payload.assistant_message.tool_calls) ? payload.assistant_message.tool_calls : [];
           const projId = payload.thread?.project_id || state.chat.activeProjectId || '';
-          if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove' || x.kind === 'change_request'))) {
+          if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove' || x.kind === 'change_request' || x.kind === 'business_plan'))) {
             loadCollabRequests(projId);
-            if (tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove'))) {
+            if (tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove' || x.kind === 'business_plan'))) {
               callAppTool('app_get_logistics_board', { task_id: projId }).catch(() => {});
             }
           }
@@ -7767,7 +7865,7 @@ async function decideCollabRequest(reqId, module, decision) {
       else arr.unshift(updated);
       state.collab.requestsByProject[updated.project_id] = arr;
     }
-    showToast(decision === 'approved' ? '已标记该模块已跟进' : '已忽略该条协同建议', 'check');
+    showToast(decision === 'acknowledged' ? '已知悉，业务数据未改动' : (decision === 'approved' ? '已记录完成跟进' : '已忽略该条协同建议'), 'check');
     render();
   } catch (err) {
     showToast(err?.message || '更新跟进状态失败', 'alert');

@@ -1,8 +1,8 @@
 # 部署与运维（前后端分离架构）
 
-入口：`https://work.holdzywoo.com`
+入口：使用部署时配置的公开域名。
 
-## 架构拓扑（v1.6.2+）
+## 架构拓扑（v1.7.0+）
 
 - **前端节点（边缘静态托管 + HTTPS 反代）**：仅运行 Caddy（禁用本机 Python 后端，显著节省小内存节点资源）。
   - `/`、`/index.html` → 静态直出 `dist/web.html`（`Cache-Control: no-cache`）
@@ -57,7 +57,7 @@ journalctl -u caddy -n 50 --no-pager
 ## 管理员与凭据
 
 - 账号：`admin`。凭据不存放在源码仓库或部署包中。
-- 生产环境变量位于后端节点 `/etc/zywoo-workdesk.env`（权限 `600`），至少包含 `WORKDESK_PUBLIC_ORIGIN=https://work.holdzywoo.com`。
+- 生产环境变量位于后端节点 `/etc/zywoo-workdesk.env`（权限 `600`），至少包含 `WORKDESK_PUBLIC_ORIGIN=<公开站点 HTTPS Origin>`。
 - 修改口令后旧会话失效；服务重启后旧登录会话会重新校验或失效。
 
 ## 备份与恢复

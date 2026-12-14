@@ -537,7 +537,9 @@ class ChatStore:
     ) -> dict[str, Any] | None:
         rid = str(req_id or "").strip()
         mod = str(module or "").strip()
-        dec = "rejected" if str(decision or "").lower() == "rejected" else "approved"
+        dec = str(decision or '').lower()
+        if dec not in {'approved', 'rejected', 'acknowledged'}:
+            raise ValueError('无效跟进决定')
         now = int(time.time())
         with self._lock:
             with self._connect() as conn:
@@ -547,6 +549,8 @@ class ChatStore:
                 cr = self._cr_row(row)
                 assert cr is not None
                 approvals = cr["approvals"]
+                if cr['status'] in {'approved','rejected','auto_applied'}:
+                    return cr
                 matched = False
                 for item in approvals:
                     if item.get("module") == mod:

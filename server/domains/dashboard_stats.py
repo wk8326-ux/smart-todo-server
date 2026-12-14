@@ -22,8 +22,8 @@ def _is_vip(g: dict[str, Any]) -> bool:
 
 
 def _is_staff(g: dict[str, Any]) -> bool:
-    if NumberBool(g.get("is_staff")):
-        return True
+    if g.get('is_staff') is not None:
+        return NumberBool(g['is_staff'])
     role = f"{g.get('role') or ''} {g.get('title') or ''}"
     return "员工" in role or "工作人员" in role or "会务" in role
 
@@ -96,7 +96,7 @@ def build_project_dashboard(
         rid = str(rm.get("room_id") or "").strip()
         hid = str(rm.get("hotel_id") or "").strip()
         h_nm = str(rm.get("hotel_name") or rm.get("hotel") or hotel_id_to_name.get(hid) or "").strip()
-        r_no = str(rm.get("room_no") or rid).strip()
+        r_no = str(rm.get("room_no") or '').strip()
         if rid:
             room_meta_by_id[rid] = (h_nm, r_no)
         for sl in (rm.get("slots") or []):
@@ -158,6 +158,7 @@ def build_project_dashboard(
     vip_list: list[dict[str, Any]] = []
     gender_counter: Counter[str] = Counter()
     dept_counter: Counter[str] = Counter()
+    dept_staff: Counter[str] = Counter()
     hour_buckets: dict[str, list[str]] = defaultdict(list)
     flight_clusters: dict[str, dict[str, Any]] = {}
     bus_clusters: dict[str, dict[str, Any]] = {}
@@ -187,6 +188,7 @@ def build_project_dashboard(
             client_cnt += 1
         gender_counter[sex] += 1
         dept_counter[dept] += 1
+        dept_staff[dept] += int(staff)
 
         tr_rec = arr_trip_by_gid.get(gid) or {}
         arr = g.get("arrival") if isinstance(g.get("arrival"), dict) else {}
@@ -250,9 +252,10 @@ def build_project_dashboard(
         rm_hotel, rm_no = room_by_gid.get(gid, ("", ""))
         assigned_hid = str(g.get("assigned_hotel_id") or "").strip()
         hotel = str(rm_hotel or g.get("hotel") or g.get("hotel_name") or hotel_id_to_name.get(assigned_hid) or "").strip()
-        room_no = str(rm_no or g.get("room_no") or g.get("room_id") or "").strip()
-        if hotel:
+        room_no = str(rm_no or g.get("room_no") or "").strip()
+        if room_no:
             room_assigned += 1
+        if hotel:
             hotel_guests[hotel].append({"name": name, "room_no": room_no})
 
         meal_tbl = str(meal_by_gid.get(gid) or g.get("meal_table") or g.get("table_no") or "").strip()
@@ -279,7 +282,7 @@ def build_project_dashboard(
         return round((n / d) * 100) if d > 0 else 0
 
     top_depts = [
-        {"name": d_name, "count": cnt, "pct": pct(cnt, total)}
+        {"name": d_name, "count": cnt, "staff":dept_staff[d_name], "clients":cnt-dept_staff[d_name], "pct": pct(cnt, total)}
         for d_name, cnt in dept_counter.most_common(8)
     ]
 
@@ -316,14 +319,30 @@ def build_project_dashboard(
         key=lambda x: (x["date"], x["time"], x["bus"]),
     )[:24]
 
+    # Inventory and nightly occupancy are distinct from hotel allocation.
+    # Pick an explicitly labelled activity night; never divide people by rooms.
+    stay_days = sorted({s.get('check_in') for s in b.get('room_stays') or [] if s.get('check_in') and s.get('status') != 'cancelled'})
+    occupancy_day = str(b.get('selected_day') or (stay_days[0] if stay_days else ''))
     hotels = []
-    for h_name, h_list in sorted(hotel_guests.items(), key=lambda kv: -len(kv[1])):
+    for h_name in sorted(set(hotel_guests) | set(hotel_id_to_name.values())):
+        h_list = hotel_guests.get(h_name, [])
+        stock = [r for r in b.get('rooms') or [] if (r.get('hotel_name') or hotel_id_to_name.get(r.get('hotel_id'))) == h_name and r.get('room_no')]
+        stock_ids = {r['room_id'] for r in stock}
+        active_stays = [s for s in b.get('room_stays') or [] if s.get('room_id') in stock_ids and s.get('status') != 'cancelled' and s.get('check_in','') <= occupancy_day < s.get('check_out','')]
+        occupied_rooms = len({s['room_id'] for s in active_stays})
+        beds = sum(int(r.get('capacity') or 0) + int(r.get('extra_cap') or 0) for r in stock)
         uniq_rooms = len({x["room_no"] for x in h_list if x["room_no"]})
         hotels.append({
             "name": h_name,
             "guests": len(h_list),
             "rooms": uniq_rooms,
-            "pct": pct(len(h_list), max(1, room_assigned)),
+            "assigned_people": sum(bool(x['room_no']) for x in h_list),
+            "pending_people": sum(not x['room_no'] for x in h_list),
+            "inventory_rooms":len(stock), "inventory_beds":beds,
+            "occupied_rooms":occupied_rooms, "occupied_beds":len(active_stays),
+            "available_beds":max(0,beds-len(active_stays)),
+            "occupancy_day":occupancy_day,
+            "pct": pct(occupied_rooms, len(stock)) if occupancy_day else None,
         })
 
     diet_summary = [
@@ -345,6 +364,7 @@ def build_project_dashboard(
             "trip_ready_pct": pct(trip_ready, total),
             "missing_trip_count": max(0, total - trip_ready),
             "room_assigned_count": room_assigned,
+            "hotel_assigned_count": sum(len(v) for v in hotel_guests.values()),
             "room_assigned_pct": pct(room_assigned, total),
             "unassigned_room_count": max(0, total - room_assigned),
             "transfer_assigned_count": transfer_assigned,

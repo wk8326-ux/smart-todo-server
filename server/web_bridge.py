@@ -47,8 +47,10 @@ from domains.dashboard_stats import build_project_dashboard
 from domains.module_specs import MODULE_SPECS, PEER_MODULES, build_module_sheet_rows, get_module_spec
 from store.session_store import SessionRevocationStore
 from agent_runtime import WorkdeskAgentDeps, run_workdesk_agent_sync, stream_workdesk_agent
+from business_service import BusinessService
+from business_policy import capabilities, require as require_business, room_action_permission
 
-APP_VERSION = "v1.6.2"
+APP_VERSION = "v1.7.0"
 DEFAULT_MAX_UPLOADS_MB = 512
 MAX_CONCURRENT_REQUESTS = 24
 SERVER_MODE_BLOCKED_TOOLS = frozenset({
@@ -193,6 +195,8 @@ def _err_payload(msg: str) -> dict[str, Any]:
 
 
 def _check_project_access(account: dict[str, Any], task_id: str) -> str | None:
+    if task_id and account.get('role') == 'admin' and not account.get('system_only'):
+        return None
     allowed = account.get("allowed_projects") or []
     if not task_id or task_id not in allowed:
         return "权限不足：当前账号无权访问此项目"
@@ -201,7 +205,21 @@ def _check_project_access(account: dict[str, Any], task_id: str) -> str | None:
 
 def _perm_level(account: dict[str, Any], subtab: str) -> str:
     perms = account.get("permissions") or {}
+    if subtab in {'master','trips','rooms','transfers','meals'}:
+        own = [action for action in capabilities(account,is_admin=account.get('role') == 'admin')['actions'] if action.startswith(subtab+'.')]
+        if perms.get(subtab) == 'edit' and own:
+            return 'edit'
+        return 'edit' if any(not action.endswith('.read') for action in own) else ('read' if own else 'none')
+    if account.get('role') == 'admin' and not account.get('system_only'):
+        return 'edit'
+    if perms.get('master') == 'edit' and subtab in {'master','trips','rooms','transfers','meals'}:
+        return 'edit'
     return str(perms.get(subtab) or "none").lower()
+
+
+def _business_admin_session(sess: dict[str, Any]) -> bool:
+    account = sess.get('account') or {}
+    return bool(sess.get('is_admin') and not account.get('system_only') and not account.get('allowed_hotels'))
 
 
 def _parse_json_arg(raw: Any) -> dict[str, Any]:
@@ -229,12 +247,43 @@ def authorize_lan_tool_call(
 
     task_id = str(arguments.get("task_id") or "").strip()
 
+    business_actions = {
+        'app_logistics_transfer_action': 'transfers.edit',
+        'app_save_hotels_config': 'rooms.inventory',
+        'app_sync_master_live': 'master.update', 'app_resolve_backfill': 'master.update',
+        'app_resolve_sync_alert': 'master.update', 'app_human_update_logistics': 'master.update',
+        'app_update_guest_attendance': 'master.update', 'app_sync_trips_from_master': 'master.update',
+        'app_select_flight_segment': 'master.update', 'app_refresh_cached_flight': 'master.update',
+        'app_apply_flight_templates': 'master.update', 'app_approve_logistics_blue': 'master.update',
+        'app_export_logistics_excel': 'exports.download',
+    }
+    if name == 'app_archive_logistics_guests':
+        business_actions[name] = 'master.remove'
+    action = business_actions.get(name)
+    if name == 'app_human_update_logistics':
+        kind = str(arguments.get('kind') or '')
+        if kind in {'guests', 'trips'}:
+            action = 'master.update' if 'master.update' in capabilities(account, is_admin=account.get('role') == 'admin')['actions'] else 'changes.propose'
+        else:
+            action = {'rooms':'rooms.inventory','transfers':'transfers.edit','meals':'meals.edit'}.get(kind)
+        if not action:
+            return '不支持的业务数据类型'
+    if name == 'app_logistics_room_action':
+        action = room_action_permission(str(arguments.get('action') or ''), _parse_json_arg(arguments.get('payload_json') or arguments.get('payload')))
+    if action:
+        try:
+            require_business(account, task_id, action, is_admin=account.get('role') == 'admin')
+        except PermissionError as exc:
+            return str(exc)
+        if name == 'app_human_update_logistics':
+            return None
+
     if name == "app_get_logistics_board":
         err = _check_project_access(account, task_id)
         if err:
             return err
-        perms = account.get("permissions") or {}
-        if not any(str(perms.get(k) or "none") != "none" for k in ("trips", "rooms", "transfers", "meals")):
+        actions = capabilities(account, is_admin=account.get('role') == 'admin')['actions']
+        if not any(k+'.read' in actions for k in ('master','trips','rooms','transfers','meals')):
             return "权限不足：当前账号未开放任何保障板块"
         return None
 
@@ -253,8 +302,6 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "transfers") != "edit":
-            return "权限不足：接送机板块当前为只读状态"
         return None
 
     if name == "app_logistics_report_action":
@@ -271,11 +318,13 @@ def authorize_lan_tool_call(
         return None
 
     if name == "app_logistics_room_action":
+        try:
+            require_business(account, task_id, room_action_permission(str(arguments.get('action') or ''), _parse_json_arg(arguments.get('payload_json') or arguments.get('payload'))), is_admin=account.get('role') == 'admin')
+        except PermissionError as exc:
+            return str(exc)
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "rooms") != "edit":
-            return "权限不足：住宿分房板块当前为只读状态"
         allowed_hotels = [str(x).strip() for x in (account.get("allowed_hotels") or []) if str(x).strip()]
         if allowed_hotels:
             action = str(arguments.get("action") or "").strip().lower()
@@ -334,8 +383,6 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "trips") != "edit":
-            return "权限不足：当前为只读状态，无法强制同步总表"
         if arguments.get("allow_mass_change") and account.get("allowed_hotels"):
             return "权限不足：仅全局管理员可确认大批量同步变动"
         return None
@@ -344,7 +391,7 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "trips") != "edit" or account.get("allowed_hotels"):
+        if account.get("allowed_hotels"):
             return "权限不足：仅总表/全局管理员可确认回写记录"
         return None
 
@@ -352,7 +399,7 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "trips") != "edit":
+        if 'master.update' not in capabilities(account, is_admin=account.get('role') == 'admin')['actions']:
             return "权限不足：航班信息板块当前为只读状态"
         return None
 
@@ -360,8 +407,6 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "trips") != "edit":
-            return "权限不足：航班与名单管理当前为只读状态"
         if account.get("allowed_hotels"):
             return "权限不足：仅全局管理员可归档清理总表外人员"
         return None
@@ -370,8 +415,6 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "rooms") != "edit":
-            return "权限不足：住宿分房板块当前为只读状态"
         # Hotel managers (rooms=edit) can edit their managed hotels (rooms/types/prices/dates),
         # while adding or deleting hotels is reserved for administrators.
         if storage is not None and hasattr(storage, "get_logistics_board"):
@@ -395,12 +438,12 @@ def authorize_lan_tool_call(
                     if not isinstance(item, dict):
                         continue
                     hid = str(item.get("id") or "").strip()
-                    if not hid or hid not in existing_ids:
+                    if (not hid or hid not in existing_ids) and not ('master.update' in capabilities(account, is_admin=account.get('role') == 'admin')['actions']):
                         return "权限不足：添加新酒店仅限系统管理员操作"
                     if allowed_set and hid not in allowed_set:
                         return "权限不足：无权修改非管辖酒店的配置"
                     submitted_ids.add(hid)
-                if not scope_ids.issubset(submitted_ids):
+                if not scope_ids.issubset(submitted_ids) and 'master.remove' not in capabilities(account, is_admin=account.get('role') == 'admin')['actions']:
                     return "权限不足：删除酒店仅限系统管理员操作"
             except Exception:
                 return "校验酒店配置权限失败，请重试"
@@ -418,8 +461,6 @@ def authorize_lan_tool_call(
         err = _check_project_access(account, task_id)
         if err:
             return err
-        if _perm_level(account, "trips") != "edit":
-            return "权限不足：航班信息板块当前为只读状态"
         return None
 
     # Everything else (ALL AI tools, settings, local path, file picker, quick tasks, todos, playbooks, etc.)
@@ -838,7 +879,7 @@ class LocalWebBridge:
                     )
             except Exception:
                 pass
-        if sess.get("is_admin"):
+        if _business_admin_session(sess):
             parts.append(
                 "当前用户权限：管理员（汇总表为最高权威源，5 模块全权可读写；"
                 "核实人员信息无歧义后可调用 upsert_master_guest_tool 直写汇总表并自动广播变更知会；"
@@ -1272,6 +1313,24 @@ class LocalWebBridge:
                     parsed = urlparse(self.path)
                     qs = parse_qs(parsed.query)
 
+                    export_route = parsed.path.startswith('/api/download/') or parsed.path == '/api/module/sheet/export'
+                    scoped_route = parsed.path in {'/api/module/sheet', '/api/module/sheet/export', '/api/download/master', '/api/project/dashboard'}
+                    if export_route or scoped_route:
+                        gate = self._resolve_session()
+                        if not gate['authenticated']:
+                            self._send_json({'error':'请先登录'}, status=401)
+                            return
+                        gate_pid = str((qs.get('project_id') or qs.get('task_id') or [''])[0])
+                        gate_mod = str((qs.get('module') or ['master'])[0])
+                        try:
+                            if export_route:
+                                require_business(gate.get('account') or {},gate_pid,'exports.download',is_admin=gate['is_admin'])
+                            if scoped_route and parsed.path != '/api/project/dashboard':
+                                require_business(gate.get('account') or {},gate_pid,gate_mod+'.read',is_admin=gate['is_admin'])
+                        except PermissionError as exc:
+                            self._send_json({'error':str(exc)},status=403)
+                            return
+
                     if parsed.path == "/api/health":
                         self._send_json({
                             "ok": True,
@@ -1375,7 +1434,7 @@ class LocalWebBridge:
                         owner_id, _ = bridge._session_owner(sess_ct)
                         sc_q = str((qs.get("scope") or [""])[0]).strip()
                         pid_q = str((qs.get("project_id") or [""])[0]).strip()
-                        if pid_q and not sess_ct["is_admin"]:
+                        if pid_q and not _business_admin_session(sess_ct):
                             err_p = _check_project_access(sess_ct["account"] or {}, pid_q)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1409,7 +1468,7 @@ class LocalWebBridge:
                         if thr is None:
                             self._send_json({"error": "会话不存在或无权访问"}, status=HTTPStatus.NOT_FOUND)
                             return
-                        if thr.get("scope") == "project" and thr.get("project_id") and not sess_cm["is_admin"]:
+                        if thr.get("scope") == "project" and thr.get("project_id") and not _business_admin_session(sess_cm):
                             err_p = _check_project_access(sess_cm["account"] or {}, str(thr["project_id"]))
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1427,7 +1486,7 @@ class LocalWebBridge:
                             self._send_json({"error": "协同存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
                             return
                         pid_c = str((qs.get("project_id") or [""])[0]).strip()
-                        if pid_c and not sess_cr["is_admin"]:
+                        if pid_c and not _business_admin_session(sess_cr):
                             err_p = _check_project_access(sess_cr["account"] or {}, pid_c)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1436,10 +1495,26 @@ class LocalWebBridge:
                             project_id=pid_c,
                             status=str((qs.get("status") or [""])[0]).strip(),
                         )
-                        if not sess_cr["is_admin"] and not pid_c:
+                        if not _business_admin_session(sess_cr) and not pid_c:
                             allowed = set((sess_cr["account"] or {}).get("allowed_projects") or [])
                             reqs = [r for r in reqs if r.get("project_id") in allowed]
+                        if pid_c and bridge.storage is not None and hasattr(bridge.storage, 'logistics'):
+                            try:
+                                plans = BusinessService(bridge.storage).feed(pid_c, account=sess_cr.get('account') or {}, is_admin=sess_cr['is_admin'])
+                                reqs = sorted(plans + reqs, key=lambda r: r.get('created_at', 0), reverse=True)
+                            except PermissionError:
+                                reqs = []
+                        if (sess_cr.get('account') or {}).get('allowed_hotels'):
+                            reqs = [r for r in reqs if r.get('impact_level') == 'PLAN']
                         self._send_json({"ok": True, "requests": reqs}, status=200)
+                        return
+
+                    if parsed.path == '/api/business/capabilities':
+                        sess_b = self._resolve_session()
+                        if not sess_b['authenticated']:
+                            self._send_json({'error':'请先登录'}, status=401)
+                            return
+                        self._send_json({'ok':True, **capabilities(sess_b.get('account') or {}, is_admin=sess_b['is_admin'])}, status=200)
                         return
 
                     if parsed.path == "/api/project/dashboard":
@@ -1452,7 +1527,7 @@ class LocalWebBridge:
                             self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
                             return
                         acc_d = sess_db.get("account") or {}
-                        if not sess_db["is_admin"]:
+                        if not _business_admin_session(sess_db):
                             err_p = _check_project_access(acc_d, pid_d)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1485,7 +1560,7 @@ class LocalWebBridge:
                                 except Exception as exc_b:
                                     board_d = None
                                     board_err = str(exc_b)
-                        if not sess_db["is_admin"] and isinstance(board_d, dict):
+                        if not _business_admin_session(sess_db) and isinstance(board_d, dict):
                             board_d = _filter_logistics_board_for_account(board_d, acc_d)
                         pending_cr = 0
                         if bridge._chat_store is not None:
@@ -1517,7 +1592,7 @@ class LocalWebBridge:
                             self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
                             return
                         acc_m = sess_ms.get("account") or {}
-                        if not sess_ms["is_admin"]:
+                        if not _business_admin_session(sess_ms):
                             err_p = _check_project_access(acc_m, pid_m)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1537,7 +1612,7 @@ class LocalWebBridge:
                                 board_data = bridge.storage.get_logistics_board(pid_m)
                             except Exception:
                                 board_data = None
-                        if not sess_ms["is_admin"] and isinstance(board_data, dict):
+                        if not _business_admin_session(sess_ms) and isinstance(board_data, dict):
                             board_data = _filter_logistics_board_for_account(board_data, acc_m)
                         spec = get_module_spec(mod_m)
                         extra_cols_m = [
@@ -1550,7 +1625,7 @@ class LocalWebBridge:
                         seen_c = set(base_req) | set(base_opt)
                         merged_opt = base_opt + [c for c in extra_cols_m if c not in seen_c]
                         rows = build_module_sheet_rows(board_data, mod_m)
-                        if not sess_ms["is_admin"] and acc_m.get("allowed_hotels") and mod_m == "rooms" and isinstance(board_data, dict):
+                        if not _business_admin_session(sess_ms) and acc_m.get("allowed_hotels") and mod_m == "rooms" and isinstance(board_data, dict):
                             allowed_hnames = {
                                 str(h.get("name") or "").strip()
                                 for h in (board_data.get("hotels_config") or board_data.get("hotels") or [])
@@ -1593,7 +1668,7 @@ class LocalWebBridge:
                             self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
                             return
                         acc_e = sess_ex.get("account") or {}
-                        if not sess_ex["is_admin"]:
+                        if not _business_admin_session(sess_ex):
                             err_p = _check_project_access(acc_e, pid_e)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -1602,7 +1677,7 @@ class LocalWebBridge:
                                 self._send_json({"error": "权限不足"}, status=HTTPStatus.FORBIDDEN)
                                 return
                         board_e = bridge.storage.get_logistics_board(pid_e) if (bridge.storage and hasattr(bridge.storage, "get_logistics_board")) else {}
-                        if not sess_ex["is_admin"] and isinstance(board_e, dict):
+                        if not _business_admin_session(sess_ex) and isinstance(board_e, dict):
                             board_e = _filter_logistics_board_for_account(board_e, acc_e)
                         spec_e = get_module_spec(mod_e)
                         cols_e = list(spec_e["required_columns"]) + list(spec_e["optional_columns"])
@@ -1676,6 +1751,7 @@ class LocalWebBridge:
                             "lan_urls": bridge.get_lan_urls() if sess["is_local"] else [],
                             "port": bridge.port,
                             "account": sess["account"],
+                            "capabilities": capabilities(sess.get('account') or {}, is_admin=sess['is_admin']) if sess['authenticated'] else {},
                         })
                         return
 
@@ -1684,7 +1760,7 @@ class LocalWebBridge:
                         if not sess_file["authenticated"]:
                             self._send_json({"error": "请先登录"}, status=401)
                             return
-                        if not sess_file["is_admin"] or bridge.storage is None:
+                        if not _business_admin_session(sess_file) or bridge.storage is None:
                             self._send_json({"error": "权限不足，请使用授权板块的导出入口"}, status=403)
                             return
                         try:
@@ -1712,9 +1788,9 @@ class LocalWebBridge:
                             idx = int((qs.get("index") or ["0"])[0])
                         except Exception:
                             idx = 0
-                        if not sess["is_admin"]:
+                        if not _business_admin_session(sess):
                             err = _check_project_access(sess["account"], task_id)
-                            if err or sess["account"].get("allowed_hotels") or any(_perm_level(sess["account"], sub) == "none" for sub in ("overview", "trips", "rooms", "transfers")):
+                            if err or sess["account"].get("allowed_hotels") or _perm_level(sess["account"], 'master') == 'none':
                                 self._send_json({"error": err or "无权下载总表"}, status=HTTPStatus.FORBIDDEN)
                                 return
                         if bridge.storage is None:
@@ -1749,7 +1825,7 @@ class LocalWebBridge:
                             return
                         task_id = str((qs.get("task_id") or [""])[0]).strip()
                         kind = str((qs.get("kind") or "all")[0]).strip().lower()
-                        if not sess["is_admin"]:
+                        if not _business_admin_session(sess):
                             err = _check_project_access(sess["account"], task_id)
                             if err or _export_access_error(sess["account"], kind):
                                 self._send_json({"error": err or "无权导出该板块数据"}, status=HTTPStatus.FORBIDDEN)
@@ -1759,7 +1835,7 @@ class LocalWebBridge:
                             return
                         try:
                             exp_allowed = None
-                            if not sess["is_admin"] and kind == "rooms":
+                            if not _business_admin_session(sess) and kind == "rooms":
                                 ah = [str(x).strip() for x in ((sess["account"] or {}).get("allowed_hotels") or []) if str(x).strip()]
                                 if ah:
                                     exp_allowed = ah
@@ -1940,7 +2016,7 @@ class LocalWebBridge:
                             return
                         scope_v = str(req_t.get("scope") or "ephemeral").strip()
                         pid_v = str(req_t.get("project_id") or "").strip()
-                        if scope_v == "project" and pid_v and not sess_ct["is_admin"]:
+                        if scope_v == "project" and pid_v and not _business_admin_session(sess_ct):
                             err_p = _check_project_access(sess_ct["account"] or {}, pid_v)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -2037,7 +2113,7 @@ class LocalWebBridge:
                         if thr is None:
                             sc_v = str(req_s.get("scope") or "ephemeral").strip()
                             pid_v = str(req_s.get("project_id") or "").strip()
-                            if sc_v == "project" and pid_v and not sess_cs["is_admin"]:
+                            if sc_v == "project" and pid_v and not _business_admin_session(sess_cs):
                                 err_p = _check_project_access(sess_cs["account"] or {}, pid_v)
                                 if err_p:
                                     self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -2052,7 +2128,7 @@ class LocalWebBridge:
                             )
                             thr_id = thr["thread_id"]
                         else:
-                            if thr.get("scope") == "project" and thr.get("project_id") and not sess_cs["is_admin"]:
+                            if thr.get("scope") == "project" and thr.get("project_id") and not _business_admin_session(sess_cs):
                                 err_p = _check_project_access(sess_cs["account"] or {}, str(thr["project_id"]))
                                 if err_p:
                                     self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -2299,7 +2375,7 @@ class LocalWebBridge:
                         if not pid_c:
                             self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
                             return
-                        if not sess_cr["is_admin"]:
+                        if not _business_admin_session(sess_cr):
                             err_p = _check_project_access(sess_cr["account"] or {}, pid_c)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
@@ -2311,7 +2387,7 @@ class LocalWebBridge:
                             proposer_name=owner_name,
                             target_entity=str(req_c.get("target_entity") or "未指定对象"),
                             summary=str(req_c.get("summary") or ""),
-                            impact_level=str(req_c.get("impact_level") or "L1"),
+                            impact_level="L1",  # Free text is a comment, never proof of applied business data.
                             affected_modules=req_c.get("affected_modules") if isinstance(req_c.get("affected_modules"), list) else ["trips"],
                             thread_id=str(req_c.get("thread_id") or ""),
                         )
@@ -2338,13 +2414,16 @@ class LocalWebBridge:
                         rid = str(req_dc.get("req_id") or "").strip()
                         mod = str(req_dc.get("module") or "").strip()
                         dec = str(req_dc.get("decision") or "approved").strip()
+                        if dec not in {'approved', 'rejected', 'acknowledged'}:
+                            self._send_json({'error':'无效跟进状态'}, status=400)
+                            return
                         note = str(req_dc.get("note") or "").strip()
                         existing_cr = bridge._chat_store.get_change_request(rid)
                         if not existing_cr:
                             self._send_json({"error": "协同提案不存在"}, status=HTTPStatus.NOT_FOUND)
                             return
                         pid_c = str(existing_cr.get("project_id") or "")
-                        if not sess_cd["is_admin"]:
+                        if not _business_admin_session(sess_cd):
                             acc_c = sess_cd["account"] or {}
                             err_p = _check_project_access(acc_c, pid_c)
                             if err_p:
@@ -2375,86 +2454,41 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "request": updated}, status=200)
                         return
 
-                    if parsed.path == "/api/master/guest/upsert":
-                        sess_mg = self._resolve_session()
-                        if not sess_mg["authenticated"]:
-                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                    if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/followup', '/api/master/guest/remove', '/api/master/guest/upsert'}:
+                        sess_b = self._resolve_session()
+                        if not sess_b['authenticated']:
+                            self._send_json({'error':'请先登录'}, status=401)
                             return
-                        if bridge.storage is None or not hasattr(bridge.storage, "logistics"):
-                            self._send_json({"error": "保障台账存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                        body_b = self._read_json_body()
+                        if body_b is None or bridge.storage is None or not hasattr(bridge.storage, 'logistics'):
+                            self._send_json({'error':'请求或业务存储无效'}, status=400)
                             return
-                        req_mg = self._read_json_body()
-                        if req_mg is None:
-                            self._send_json({"error": "请求 JSON 格式无效"}, status=HTTPStatus.BAD_REQUEST)
-                            return
-                        pid_mg = str(req_mg.get("project_id") or "").strip()
-                        guest_payload = req_mg.get("guest") if isinstance(req_mg.get("guest"), dict) else req_mg
-                        if not pid_mg:
-                            self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
-                            return
-                        if not sess_mg["is_admin"]:
-                            acc_mg = sess_mg["account"] or {}
-                            err_p = _check_project_access(acc_mg, pid_mg)
-                            if err_p:
-                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
-                                return
-                            if _perm_level(acc_mg, "master") != "edit":
-                                self._send_json({"error": "权限不足：仅管理员或汇总表可编辑负责人可直接修改汇总表"}, status=HTTPStatus.FORBIDDEN)
-                                return
-                        owner_id, owner_name = bridge._session_owner(sess_mg)
+                        pid_b = str(body_b.get('project_id') or '').strip()
+                        actor_b = {'account':sess_b.get('account') or {}, 'is_admin':sess_b['is_admin']}
+                        service_b = BusinessService(bridge.storage)
                         try:
-                            res_mg = bridge.storage.logistics.upsert_master_guest(
-                                pid_mg,
-                                guest_payload,
-                                actor=f"汇总表权威维护({owner_name})",
-                            )
-                            board_mg = bridge.storage.get_logistics_board(pid_mg)
-                        except ValueError as ve:
-                            self._send_json({"error": str(ve)}, status=HTTPStatus.BAD_REQUEST)
-                            return
-                        except Exception as exc:
-                            self._send_json({"error": f"保存失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-                            return
-                        bridge._record_audit(
-                            action="master.guest.upsert",
-                            status="ok",
-                            actor_id=owner_id,
-                            actor_name=owner_name,
-                            task_id=pid_mg,
-                            detail={"guest_id": res_mg.get("guest_id"), "created": res_mg.get("created"), "name": guest_payload.get("name")},
-                        )
-                        # Broadcast authoritative change notice to downstream collaboration feed
-                        if bridge._chat_store is not None:
-                            try:
-                                g_name = str(guest_payload.get("name") or "").strip()
-                                g_dept = str(guest_payload.get("dept") or "").strip()
-                                is_new_g = bool(res_mg.get("created"))
-                                has_trip_f = any(str(guest_payload.get(k) or "").strip() for k in ("arr_date", "arr_flight", "arr_time", "dep_date", "dep_flight", "dep_time"))
-                                has_diet_f = bool(str(guest_payload.get("diet_note") or "").strip())
-                                notify_mods = ["trips", "transfers", "rooms", "meals"] if is_new_g else (
-                                    ["trips", "transfers", "rooms"] + (["meals"] if has_diet_f else [])
-                                    if has_trip_f else (["meals"] if has_diet_f else ["trips", "rooms"])
-                                )
-                                verb = "新增人员" if is_new_g else "更新人员信息"
-                                note_parts = [f"汇总表已{verb}「{g_name}」"]
-                                if g_dept:
-                                    note_parts.append(f"部门：{g_dept}")
-                                if str(guest_payload.get("arr_flight") or "").strip():
-                                    note_parts.append(f"去程：{guest_payload.get('arr_date') or ''} {guest_payload.get('arr_flight') or ''} {guest_payload.get('arr_time') or ''}".strip())
-                                if str(guest_payload.get("dep_flight") or "").strip():
-                                    note_parts.append(f"返程：{guest_payload.get('dep_date') or ''} {guest_payload.get('dep_flight') or ''} {guest_payload.get('dep_time') or ''}".strip())
-                                bridge._chat_store.create_change_request(
-                                    project_id=pid_mg,
-                                    proposer_id=owner_id,
-                                    proposer_name=f"{owner_name}（汇总表变更）",
-                                    target_entity=f"{g_name}{f'（{g_dept}）' if g_dept else ''}",
-                                    summary="；".join(note_parts) + "。请相关模块负责人跟进处理。",
-                                    impact_level="NOTIFY",
-                                    affected_modules=notify_mods,
-                                )
-                            except Exception:
-                                pass
-                        self._send_json({"ok": True, **res_mg, "logistics_board": board_mg}, status=200)
+                            if parsed.path == '/api/business/followup':
+                                plan_b = service_b.followup(pid_b, str(body_b.get('plan_id') or ''), str(body_b.get('module') or ''), str(body_b.get('state') or ''), **actor_b)
+                            elif parsed.path in {'/api/business/execute', '/api/business/review'}:
+                                plan_b = service_b.execute(pid_b, str(body_b.get('plan_id') or ''), human_review=parsed.path.endswith('/review'), reject=body_b.get('decision')=='rejected', **actor_b)
+                            else:
+                                direct_b = parsed.path.startswith('/api/master/')
+                                kind_b = ('master_remove' if parsed.path.endswith('/remove') else 'master_upsert') if direct_b else str(body_b.get('kind') or '')
+                                input_b = ({'guest':body_b.get('guest') or {}} if kind_b=='master_upsert' else {'guest_ids':body_b.get('guest_ids') or [body_b.get('guest_id')]}) if direct_b else body_b.get('data') or {}
+                                plan_b = service_b.prepare(pid_b, kind_b, input_b, notification_mode=body_b.get('notification_mode','notify'), **actor_b)
+                                if direct_b:
+                                    plan_b = service_b.execute(pid_b, plan_b['id'], **actor_b)
+                            bridge._record_audit(action='business.'+parsed.path.rsplit('/',1)[-1], status=plan_b['status'], actor_id=str(actor_b['account'].get('id') or 'local_admin'), task_id=pid_b, detail={'plan_id':plan_b['id'],'kind':plan_b['kind']})
+                            response_b = {'ok':True, 'plan':plan_b, 'needs_review':plan_b.get('requires_review',False) and plan_b['status']=='pending'}
+                            if plan_b['status']=='applied':
+                                response_b['logistics_board'] = _filter_logistics_board_for_account(bridge.storage.get_logistics_board(pid_b), actor_b['account']) if not _business_admin_session(sess_b) else bridge.storage.get_logistics_board(pid_b)
+                                if plan_b.get('results'):
+                                    response_b.update({k:v for k,v in plan_b['results'][0].items() if k in {'guest_id','created','archived'}})
+                            self._send_json(response_b, status=200)
+                        except PermissionError as exc:
+                            self._send_json({'error':str(exc)}, status=403)
+                        except (ValueError, TypeError, KeyError) as exc:
+                            self._send_json({'error':str(exc)}, status=400)
                         return
 
                     if parsed.path == "/api/module/sheet/import_preview":
@@ -2476,7 +2510,7 @@ class LocalWebBridge:
                         if not pid_ip or not b64_ip:
                             self._send_json({"error": "缺少项目 ID 或文件内容"}, status=HTTPStatus.BAD_REQUEST)
                             return
-                        if not sess_ip["is_admin"]:
+                        if not _business_admin_session(sess_ip):
                             acc_ip = sess_ip["account"] or {}
                             err_p = _check_project_access(acc_ip, pid_ip)
                             if err_p:
@@ -2517,7 +2551,7 @@ class LocalWebBridge:
                         if not pid_ic or not isinstance(rows_ic, list) or not rows_ic:
                             self._send_json({"error": "缺少待导入的有效行数据"}, status=HTTPStatus.BAD_REQUEST)
                             return
-                        if not sess_ic["is_admin"]:
+                        if not _business_admin_session(sess_ic):
                             acc_ic = sess_ic["account"] or {}
                             err_p = _check_project_access(acc_ic, pid_ic)
                             if err_p:
@@ -2528,18 +2562,19 @@ class LocalWebBridge:
                                 return
                         owner_id, owner_name = bridge._session_owner(sess_ic)
                         try:
-                            res_ic = bridge.storage.logistics.commit_sheet_import(
-                                pid_ic,
-                                mod_ic,
-                                rows_ic,
-                                actor=f"表格导入({owner_name})",
-                            )
+                            service_ic = BusinessService(bridge.storage)
+                            plan_ic = service_ic.prepare(pid_ic, 'master_upsert', {'rows': rows_ic}, account=sess_ic.get('account') or {}, is_admin=sess_ic['is_admin'], notification_mode=req_ic.get('notification_mode','notify'))
+                            if 'master.update' in capabilities(sess_ic.get('account') or {}, is_admin=sess_ic['is_admin'])['actions']:
+                                plan_ic = service_ic.execute(pid_ic, plan_ic['id'], account=sess_ic.get('account') or {}, is_admin=sess_ic['is_admin'])
+                            res_ic = {'ok':True, 'plan':plan_ic, 'needs_review':plan_ic['status']=='pending', 'added':sum(bool(x.get('created')) for x in plan_ic.get('results',[])), 'updated':sum(not x.get('created',False) for x in plan_ic.get('results',[]))}
                             board_ic = bridge.storage.get_logistics_board(pid_ic)
-                        except ValueError as ve:
-                            self._send_json({"error": str(ve)}, status=HTTPStatus.BAD_REQUEST)
+                            if not _business_admin_session(sess_ic):
+                                board_ic = _filter_logistics_board_for_account(board_ic, sess_ic.get('account') or {})
+                        except (ValueError, PermissionError) as ve:
+                            self._send_json({'error':str(ve)}, status=HTTPStatus.BAD_REQUEST)
                             return
                         except Exception as exc:
-                            self._send_json({"error": f"导入写入失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                            self._send_json({'error':f'导入失败：{exc}'}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                             return
                         bridge._record_audit(
                             action="sheet.import.commit",
@@ -2624,12 +2659,12 @@ class LocalWebBridge:
                         qs = parse_qs(parsed.query)
                         tid = str((qs.get("task_id") or [""])[0]).strip()
                         name_up = clean_name(str((qs.get("filename") or ["file.bin"])[0]))
-                        if not sess_up["is_admin"]:
+                        if not _business_admin_session(sess_up):
                             # Replacing the master reveals all rows, so hotel/partial accounts cannot upload it.
                             acc = sess_up["account"] or {}
-                            if (parsed.path != "/api/upload/master" or _check_project_access(acc, tid)
-                                    or acc.get("allowed_hotels") or _perm_level(acc, "trips") != "edit"
-                                    or any(_perm_level(acc, p) == "none" for p in ("overview", "rooms", "transfers"))):
+                            allowed_actions = capabilities(acc,is_admin=sess_up['is_admin'])['actions']
+                            if (parsed.path not in {"/api/upload/master", "/api/upload/table"} or _check_project_access(acc, tid)
+                                    or acc.get("allowed_hotels") or 'master.update' not in allowed_actions):
                                 self._send_json({"error": "权限不足，当前账号不可上传此文件"}, status=403)
                                 return
                         if not bridge._upload_slots.acquire(blocking=False):
@@ -2717,8 +2752,9 @@ class LocalWebBridge:
                         self._send_json(_err_payload(f"服务器模式已禁用本机桌面操作（{name}）"), status=HTTPStatus.FORBIDDEN)
                         return
 
-                    if not sess["is_admin"]:
-                        deny_msg = authorize_lan_tool_call(name, arguments, sess["account"], storage=bridge.storage)
+                    business_tool = name in {'app_get_logistics_board','app_export_logistics_excel','app_logistics_transfer_action','app_logistics_room_action','app_save_hotels_config','app_sync_master_live','app_resolve_backfill','app_resolve_sync_alert','app_archive_logistics_guests','app_human_update_logistics','app_update_guest_attendance','app_sync_trips_from_master','app_select_flight_segment','app_refresh_cached_flight','app_apply_flight_templates','app_approve_logistics_blue'}
+                    if not sess["is_admin"] or business_tool:
+                        deny_msg = authorize_lan_tool_call(name, arguments, acc_info or {"role":"admin"}, storage=bridge.storage)
                         if deny_msg:
                             bridge._record_audit(
                                 action=f"tool.{name}",
@@ -2749,6 +2785,42 @@ class LocalWebBridge:
                                 except Exception:
                                     pass
 
+                    if name in {'app_update_guest_attendance', 'app_archive_logistics_guests'} or (name == 'app_human_update_logistics' and arguments.get('kind') in {'guests','trips'}):
+                        # Adapt legacy human controls into the same versioned business service.
+                        try:
+                            svc_legacy = BusinessService(bridge.storage)
+                            if name == 'app_archive_logistics_guests':
+                                kind_legacy, input_legacy = 'master_remove', {'guest_ids':arguments.get('guest_ids') or []}
+                            else:
+                                kind_legacy = 'master_upsert'
+                                rows_legacy = []
+                                with bridge.storage.logistics._connect(tid_arg) as conn_legacy:
+                                    raw_items = arguments.get('items') or [arguments]
+                                    for raw in raw_items:
+                                        g_legacy = conn_legacy.execute('SELECT * FROM guests WHERE guest_id=?', (str(raw.get('guest_id') or ''),)).fetchone()
+                                        if not g_legacy:
+                                            raise ValueError('人员不存在，请刷新名单')
+                                        patch_legacy = {'guest_id':g_legacy['guest_id'],'name':g_legacy['name']}
+                                        if name == 'app_update_guest_attendance':
+                                            patch_legacy['attendance_status'] = raw.get('attendance_status')
+                                        elif arguments.get('kind') == 'trips':
+                                            prefix = 'dep' if raw.get('direction') == 'departure' else 'arr'
+                                            for source, target_col in {'trip_date':'date','transport_no':'flight','trip_time':'time','route':'route','remark':'remark'}.items():
+                                                if source in raw: patch_legacy[prefix+'_'+target_col] = raw[source]
+                                        else:
+                                            patch_legacy.update({k:v for k,v in raw.items() if k not in {'status','review_state','updated_at'}})
+                                        rows_legacy.append(patch_legacy)
+                                input_legacy = {'rows':rows_legacy}
+                            actor_legacy = {'account':sess.get('account') or {},'is_admin':sess['is_admin']}
+                            p_legacy = svc_legacy.prepare(tid_arg, kind_legacy, input_legacy, **actor_legacy)
+                            p_legacy = svc_legacy.execute(tid_arg, p_legacy['id'], **actor_legacy)
+                            payload_legacy = {'plan':p_legacy,'needs_review':p_legacy['status']=='pending'}
+                            payload_legacy['logistics_board'] = _filter_logistics_board_for_account(bridge.storage.get_logistics_board(tid_arg), sess.get('account') or {})
+                            self._send_json({'isError':False,'content':[{'type':'text','text':'待人工确认' if payload_legacy['needs_review'] else '已执行并同步'}],'structuredContent':payload_legacy})
+                        except (ValueError,PermissionError,TypeError) as exc:
+                            self._send_json(_err_payload(str(exc)))
+                        return
+
                     t0 = time.monotonic()
                     result = invoke_registered_tool(bridge.tool_registry, name, arguments)
                     dur_ms = int((time.monotonic() - t0) * 1000)
@@ -2764,7 +2836,7 @@ class LocalWebBridge:
                             detail=arguments,
                             duration_ms=dur_ms,
                         )
-                    if not sess["is_admin"]:
+                    if not _business_admin_session(sess):
                         result = filter_lan_tool_result(name, result, sess["account"])
                     self._send_json(result, status=200)
 

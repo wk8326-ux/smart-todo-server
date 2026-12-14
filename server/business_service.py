@@ -1,0 +1,496 @@
+"""Versioned business plans: deterministic validation, human review and atomic execution.
+
+Plans/events live in the project business database, so audit and writes commit together.
+No model-supplied `approved` flag is accepted. Only the human HTTP review route can
+call execute(human_review=True), and it must have the relevant reviewer capability.
+"""
+from __future__ import annotations
+from datetime import date, timedelta
+import hashlib
+import json
+import secrets
+import time
+import re
+from typing import Any
+
+from business_policy import capabilities, require
+from domains.logistics import _iter_iso_dates, _normalize_slots, _now_iso
+
+
+class BusinessService:
+    def __init__(self, storage: Any):
+        self.storage = storage
+        self.store = storage.logistics
+
+    @staticmethod
+    def _tables(conn):
+        conn.execute('CREATE TABLE IF NOT EXISTS business_plans (id TEXT PRIMARY KEY, owner TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL)')
+
+    @staticmethod
+    def _revision(conn) -> str:
+        snapshot = {}
+        for table in ('guests', 'trips', 'rooms', 'room_stays', 'transfers', 'meals'):
+            snapshot[table] = [dict(r) for r in conn.execute(f'SELECT * FROM {table} ORDER BY 1')]
+        snapshot['meta'] = [dict(r) for r in conn.execute("SELECT * FROM meta WHERE key NOT IN ('room_undo_stack') ORDER BY key")]
+        return hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def _actor(self, account, is_admin):
+        # Re-resolve real accounts at every call; revoked/disabled users cannot use old plans.
+        aid = str(account.get('id') or '')
+        if aid and hasattr(self.storage, 'get_lan_account_by_id'):
+            fresh = self.storage.get_lan_account_by_id(aid)
+            if fresh is None or not fresh.get('enabled', True):
+                raise PermissionError('账号已停用或不存在')
+            return fresh, str(fresh.get('role') or '') == 'admin'
+        return account, is_admin
+
+    def _read_plan(self, conn, plan_id):
+        self._tables(conn)
+        row = conn.execute('SELECT payload FROM business_plans WHERE id = ?', (plan_id,)).fetchone()
+        if row is None:
+            raise ValueError('变更计划不存在')
+        return json.loads(row[0])
+
+    def _save(self, conn, plan):
+        self._tables(conn)
+        conn.execute('INSERT INTO business_plans VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',
+                     (plan['id'], plan['owner'], json.dumps(plan, ensure_ascii=False), plan['created_at']))
+
+    @staticmethod
+    def _public(plan):
+        # Review previews intentionally omit phone/ID and arbitrary attached file contents.
+        def redact(value):
+            if isinstance(value, dict):
+                return {k: redact(v) for k,v in value.items()}
+            if isinstance(value, list):
+                return [redact(v) for v in value]
+            if isinstance(value, str):
+                value = re.sub(r'(?<!\d)(\d{3})\d{11}(\d{3}[\dXx])(?!\d)', r'\1***********\2', value)
+                return re.sub(r'(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)', r'\1****\2', value)
+            return value
+        return redact({k: v for k, v in plan.items() if k not in {'operations', 'revision'}})
+
+    def prepare(self, project_id: str, kind: str, data: dict, *, account: dict,
+                is_admin: bool = False, notification_mode: str = 'notify', origin: str = 'human') -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        if hasattr(self.storage, 'get_task') and not self.storage.get_task(project_id):
+            raise ValueError('项目不存在')
+        if notification_mode not in {'notify', 'silent'}:
+            raise ValueError('通知选项必须为 notify 或 silent')
+        if kind not in {'master_upsert', 'master_remove', 'room_assign', 'transfer_action', 'meal_update'}:
+            raise ValueError('不支持的业务操作')
+        if account.get('allowed_hotels') and kind in {'transfer_action','meal_update'}:
+            raise PermissionError('单酒店账号不具备全局车次或餐次调配范围')
+        mod = 'master' if kind.startswith('master_') else ('rooms' if kind == 'room_assign' else ('transfers' if kind == 'transfer_action' else 'meals'))
+        action = {'master_upsert': 'master.update', 'master_remove': 'master.remove', 'room_assign': 'rooms.assign', 'transfer_action': 'transfers.edit', 'meal_update': 'meals.edit'}[kind]
+        caps = set(capabilities(account, is_admin=is_admin)['actions'])
+        proposal = mod == 'master' and not ({'master.create','master.update'} & caps) if kind == 'master_upsert' else mod == 'master' and action not in caps
+        # An explicit deny is never converted into a proposal/approval bypass.
+        if kind != 'master_upsert' and (account.get('action_permissions') or {}).get(action) is False:
+            require(account, project_id, action, is_admin=is_admin)
+        require(account, project_id, 'changes.propose' if proposal else ('master.create' if kind == 'master_upsert' and 'master.update' not in caps else action), is_admin=is_admin)
+        with self.store.transaction(project_id) as conn:
+            guests = {r['guest_id']: dict(r) for r in conn.execute("SELECT * FROM guests WHERE status='active'")}
+            scoped_ids = set(guests)
+            if account.get('allowed_hotels'):
+                hotels = set(account['allowed_hotels'])
+                scoped_ids = {g['guest_id'] for g in guests.values() if g.get('assigned_hotel_id') in hotels}
+                scoped_ids.update(r['guest_id'] for r in conn.execute('SELECT s.guest_id,r.hotel_id FROM room_stays s JOIN rooms r ON r.room_id=s.room_id') if r['hotel_id'] in hotels)
+            operations, diffs, reasons, issues = [], [], [], []
+            if kind == 'master_upsert':
+                rows = data.get('rows') or [data.get('guest', data)]
+                if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
+                    raise ValueError('每批仅支持 1–200 行人员数据')
+                for row in rows:
+                    if not isinstance(row, dict) or not str(row.get('name') or '').strip():
+                        raise ValueError('人员姓名必填')
+                    gid = str(row.get('guest_id') or '')
+                    old = guests.get(gid)
+                    if gid and old is None:
+                        raise ValueError('人员不在当前有效名单中，请刷新后重试')
+                    if not gid:
+                        matches = [g for g in guests.values() if g['name'] == row['name'] and (not row.get('dept') or g['dept'] == row['dept'])]
+                        if len(matches) > 1:
+                            raise ValueError('存在同名人员，请指定人员 ID')
+                        if matches:
+                            old = matches[0]
+                            row = {**row, 'guest_id': old['guest_id']}
+                    if old:
+                        if old['guest_id'] not in scoped_ids:
+                            raise PermissionError('该人员不在授权酒店范围')
+                        require(account, project_id, 'changes.propose' if proposal else 'master.update', is_admin=is_admin)
+                    if not old:
+                        require(account, project_id, 'changes.propose' if proposal else 'master.create', is_admin=is_admin)
+                    allowed = {'guest_id', 'name', 'dept', 'gender', 'mobile', 'id_card', 'is_staff', 'vip_level', 'diet_note', 'inviter', 'inviter_phone', 'attendance_status', 'source_note', 'extra_fields'} | {f'{p}_{s}' for p in ('arr','dep') for s in ('date','flight','time','route','remark')}
+                    if set(row) - allowed:
+                        raise ValueError('含有不支持的总表字段')
+                    changes = []
+                    for key, val in row.items():
+                        if key == 'guest_id':
+                            continue
+                        previous = (old or {}).get(key, '')
+                        if key.startswith(('arr_', 'dep_')) and old:
+                            prefix, suffix = key.split('_', 1)
+                            tr = conn.execute('SELECT * FROM trips WHERE guest_id=? AND direction=?', (old['guest_id'], 'departure' if prefix == 'dep' else 'arrival')).fetchone()
+                            col = {'date':'trip_date','flight':'transport_no','time':'trip_time','route':'route','remark':'remark'}[suffix]
+                            previous = tr[col] if tr else ''
+                        if str(previous) != str(val):
+                            changes.append({'field': key, 'before': '***' if key in {'mobile','id_card','inviter_phone'} else previous,
+                                            'after': '***' if key in {'mobile','id_card','inviter_phone'} else val})
+                    if changes:
+                        diffs.append({'guest_id': row.get('guest_id',''), 'name': row['name'], 'changes': changes})
+                        operations.append({'kind': kind, 'data': row})
+                if len(rows) > 20:
+                    reasons.append('大批量总表变更')
+                if any(r.get('attendance_status') == 'cancelled' for r in rows):
+                    reasons.append('取消参会并释放关联安排')
+            elif kind == 'master_remove':
+                gids = data.get('guest_ids') or [data.get('guest_id')]
+                if not isinstance(gids, list) or not 1 <= len(gids) <= 100 or len(set(gids)) != len(gids):
+                    raise ValueError('请选择 1–100 位不重复人员')
+                for gid in gids:
+                    if gid not in guests:
+                        raise ValueError('人员不在当前有效名单中')
+                    if gid not in scoped_ids:
+                        raise PermissionError('该人员不在授权酒店范围')
+                    g = guests[gid]
+                    counts = {t: conn.execute(f'SELECT COUNT(*) FROM {t} WHERE guest_id=?', (gid,)).fetchone()[0] for t in ('trips','room_stays')}
+                    diffs.append({'guest_id':gid,'name':g['name'],'changes':[{'field':'在册状态','before':'在册','after':'已移出'}], 'impact':counts})
+                    operations.append({'kind': kind, 'data': {'guest_id':gid}})
+                reasons.append('移出人员并释放行程、住宿、接送及餐食')
+            elif kind == 'room_assign':
+                operations, diffs, reasons, issues = self._plan_rooms(conn, {**data, '_project_id': project_id}, account, is_admin)
+            elif kind == 'transfer_action':
+                if data.get('action') not in {'save_block_plan','set_guest_override','batch_guest_override'}:
+                    raise ValueError('Agent 仅可操作派车方案及人员安排；车队删除等须人工维护')
+                operations = [{'kind': kind, 'data': data}]
+                reasons.append('派车方案需人工核对车辆容量、时间及司机安排')
+                diffs = [{'name':'接送安排', 'changes':[{'field':data['action'], 'before':'当前方案','after':data.get('payload',{})}]}]
+            else:
+                mid = str(data.get('meal_id') or '')
+                meal = conn.execute('SELECT * FROM meals WHERE meal_id=?', (mid,)).fetchone()
+                gids = data.get('guest_ids') or []
+                if not meal or not isinstance(gids, list) or not gids or any(g not in guests for g in gids):
+                    raise ValueError('餐次或人员无效')
+                if any(guests[g].get('attendance_status') == 'cancelled' for g in gids):
+                    raise ValueError('已取消参会人员不可分配餐食')
+                if meal['meal_date']:
+                    trips = [dict(r) for r in conn.execute('SELECT * FROM trips')]
+                    windows, _ = self.store._compute_guest_trip_windows(list(guests.values()),trips,[])
+                    for gid in gids:
+                        w = windows[gid]
+                        if not w.get('has_trip_dates') or not w['check_in'] <= meal['meal_date'] <= w['check_out']:
+                            raise ValueError('餐次日期不在明确参会行程范围内')
+                for other in conn.execute('SELECT * FROM meals WHERE meal_date=? AND meal_slot=? AND meal_id!=?',(meal['meal_date'],meal['meal_slot'],mid)):
+                    if set(gids) & {s.get('guest_id') for s in _normalize_slots(other['slots_json'])}:
+                        raise ValueError('同餐次人员已安排在另一桌，请先调整原安排')
+                slots = _normalize_slots(meal['slots_json'])
+                merged = slots + [{'type':'guest','guest_id':g} for g in dict.fromkeys(gids) if not any(s.get('guest_id') == g for s in slots)]
+                if len(merged) > int(meal['capacity'] or 10):
+                    raise ValueError('该桌容量不足')
+                operations = [{'kind':kind, 'data':{'meal_id':mid,'slots':merged}}]
+                diffs = [{'name':str(meal['table_no'] or mid),'changes':[{'field':'增加席位','before':len(slots),'after':len(merged)}]}]
+            if kind == 'master_upsert' and operations and all(not op['data'].get('guest_id') for op in operations):
+                action = 'master.create'
+            if proposal:
+                reasons.append('总表负责人确认后生效')
+            if issues:
+                reasons.extend(issues)
+            plan = {'id': 'bp_'+secrets.token_hex(10), 'project_id':project_id,
+                    'owner':str(account.get('id') or 'local_admin'), 'proposer_name':str(account.get('display_name') or account.get('username') or '本机管理员'),
+                    'kind':kind,'module':mod,'action':action,'status':'pending','requires_review':bool(reasons),
+                    'review_reasons':reasons,'issues':issues,'diffs':diffs,'operations':operations,
+                    'revision':self._revision(conn),'notification_mode':notification_mode,'origin':origin,
+                    'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
+            self._save(conn, plan)
+        return self._public(plan)
+
+    def _plan_rooms(self, conn, data, account, is_admin):
+        guests = {g['guest_id']:dict(g) for g in conn.execute("SELECT * FROM guests WHERE status='active' AND attendance_status!='cancelled'")}
+        rooms = [dict(r) for r in conn.execute('SELECT * FROM rooms ORDER BY hotel_id, room_no')]
+        trips = [dict(r) for r in conn.execute('SELECT * FROM trips')]
+        stays = [dict(r) for r in conn.execute("SELECT * FROM room_stays WHERE status!='cancelled'")]
+        windows, _ = self.store._compute_guest_trip_windows(list(guests.values()), trips, stays)
+        gids = data.get('guest_ids') or list(guests)
+        if not isinstance(gids, list) or not 1 <= len(gids) <= 200 or len(set(gids)) != len(gids):
+            raise ValueError('请选择 1–200 位不重复人员')
+        allowed_hotels = set(account.get('allowed_hotels') or [])
+        operations, diffs, reasons, issues = [], [], [], []
+        if len(gids) > 20:
+            reasons.append('大批量住宿安排')
+        virtual = list(stays)
+        requested_pairs = data.get('cohabit_groups') or []
+        hotel_config = {h['id']:h for h in self.store._load_meta_json(conn, 'hotels_config', [])}
+        pair_index = {}
+        for group in requested_pairs:
+            if not isinstance(group, list) or len(group) != 2 or len(set(group)) != 2 or any(g not in gids for g in group):
+                raise ValueError('同住组合必须明确指定两位本批人员')
+            require(account, str(data.get('_project_id') or ''), 'changes.propose', is_admin=is_admin)
+            reasons.append('夫妻/家属同住需人工确认具体人员及日期')
+            for gid in group:
+                pair_index[gid] = group
+        assigned_pair_rooms = {}
+        for gid in gids:
+            if gid not in guests:
+                raise ValueError('名单中存在无效人员')
+            g = guests[gid]
+            if not g.get('gender'):
+                reasons.append(f"{g['name']} 性别信息缺失，需人工核对同住安排")
+            w = windows[gid]
+            ci = str(data.get('check_in') or w['check_in'])
+            co = str(data.get('check_out') or w['check_out'])
+            try:
+                span = (date.fromisoformat(co)-date.fromisoformat(ci)).days
+            except (ValueError, TypeError):
+                raise ValueError('入住、退房日期无效')
+            if not 1 <= span <= 90:
+                raise ValueError('住宿期应为 1–90 晚')
+            travel_dates = {t['direction']: t.get('trip_date') for t in trips if t['guest_id'] == gid}
+            if not ((data.get('check_in') or travel_dates.get('arrival')) and (data.get('check_out') or travel_dates.get('departure'))):
+                issues.append(f"{g['name']} 缺少明确住宿日期")
+                continue
+            hid = str((data.get('hotel_by_guest') or {}).get(gid) or data.get('staff_hotel_id' if g['is_staff'] else 'client_hotel_id') or data.get('hotel_id') or g.get('assigned_hotel_id') or '')
+            if allowed_hotels and hid not in allowed_hotels:
+                raise PermissionError('超出授权酒店范围，请指定本账号可调配的酒店')
+            room_type = str((data.get('room_type_by_guest') or {}).get(gid) or data.get('room_type') or '')
+            existing = [s for s in stays if s['guest_id'] == gid]
+            if any(s['room_id'] not in {r['room_id'] for r in rooms if not allowed_hotels or r['hotel_id'] in allowed_hotels} for s in existing):
+                raise PermissionError('人员在其他酒店有住宿段，需跨酒店负责人处理')
+            if existing:
+                require(account, str(data.get('_project_id') or ''), 'rooms.move', is_admin=is_admin)
+                reasons.append(f"调整 {g['name']} 已有住宿安排")
+            pair = pair_index.get(gid)
+            pair_key = '|'.join(sorted(pair)) if pair else ''
+            candidates = [r for r in rooms if not int(r.get('locked') or 0) and r.get('room_no') and (not hid or r['hotel_id']==hid) and (not room_type or room_type in {r['room_type'], r.get('room_type_id')}) and (not allowed_hotels or r['hotel_id'] in allowed_hotels)]
+            if pair_key in assigned_pair_rooms:
+                candidates = [r for r in candidates if r['room_id'] == assigned_pair_rooms[pair_key]]
+            chosen = None
+            for rm in candidates:
+                h = hotel_config.get(rm['hotel_id'], {})
+                if (h.get('active_from') and ci < h['active_from']) or (h.get('active_to') and co > (date.fromisoformat(h['active_to']) + timedelta(days=1)).isoformat()):
+                    continue
+                if set(_iter_iso_dates(ci,co)) & self.store._get_closed_days_for_room(conn,rm['room_id']):
+                    continue
+                cap = int(rm['capacity'] or 2)+int(rm.get('extra_cap') or 0)
+                occupied = [s for s in virtual if s['guest_id'] != gid and s['room_id']==rm['room_id'] and s['check_in']<co and ci<s['check_out']]
+                ph = sum(s['type']=='placeholder' for s in _normalize_slots(rm['slots_json']))
+                if any(sum(s['check_in']<=day<s['check_out'] for s in occupied)+ph+1 > cap for day in _iter_iso_dates(ci,co)):
+                    continue
+                if pair and cap < 2:
+                    continue
+                if any((guests.get(s['guest_id']) or {}).get('gender') and g['gender'] and guests[s['guest_id']]['gender'] != g['gender'] and (not pair or s['guest_id'] not in pair) for s in occupied):
+                    continue
+                if pair and any(s['guest_id'] not in pair for s in occupied):
+                    continue
+                chosen = rm
+                break
+            if chosen is None:
+                issues.append(f"{g['name']} 无全住宿期可用的授权房间（{ci} 至 {co}）")
+                continue
+            rid = chosen['room_id']
+            if pair_key:
+                assigned_pair_rooms[pair_key] = rid
+            virtual = [s for s in virtual if s['guest_id'] != gid]
+            virtual.append({'guest_id':gid,'room_id':rid,'check_in':ci,'check_out':co})
+            operations.append({'kind':'room_assign','data':{'guest_id':gid,'room_id':rid,'hotel_id':chosen['hotel_id'],'check_in':ci,'check_out':co,'pair':pair or []}})
+            diffs.append({'guest_id':gid,'name':g['name'],'changes':[{'field':'住宿安排','before':[{'room_id':s['room_id'],'check_in':s['check_in'],'check_out':s['check_out']} for s in existing], 'after':{'hotel':chosen['hotel_name'],'room':chosen['room_no'],'check_in':ci,'check_out':co}}]})
+        # An unresolved batch never commits a misleading partial plan.
+        return operations, diffs, list(dict.fromkeys(reasons)), issues
+
+    def execute(self, project_id: str, plan_id: str, *, account: dict, is_admin=False,
+                human_review=False, reject=False) -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        with self.store.transaction(project_id) as conn:
+            plan = self._read_plan(conn, plan_id)
+            if not human_review and plan['requires_review'] and plan['status'] == 'pending':
+                if str(account.get('id') or 'local_admin') != plan['owner']:
+                    raise PermissionError('只能执行自己的计划')
+                require(account, project_id, 'changes.propose' if plan['module'] == 'master' and plan['action'] not in capabilities(account, is_admin=is_admin)['actions'] else plan['action'], is_admin=is_admin)
+                return {**self._public(plan), 'needs_review': True}
+            require(account, project_id, plan['action'], is_admin=is_admin)
+            if plan['kind'] == 'room_assign' and any('已有住宿安排' in reason for reason in plan['review_reasons']):
+                require(account, project_id, 'rooms.move', is_admin=is_admin)
+            if human_review and plan['module'] == 'master':
+                require(account, project_id, 'master.approve', is_admin=is_admin)
+            if any(op['data'].get('pair') for op in plan['operations']):
+                require(account, project_id, 'rooms.exception', is_admin=is_admin)
+            if any(op['kind'] == 'master_upsert' and not op['data'].get('guest_id') for op in plan['operations']):
+                require(account, project_id, 'master.create', is_admin=is_admin)
+            if not human_review and str(account.get('id') or 'local_admin') != plan['owner']:
+                raise PermissionError('只能执行自己的计划')
+            if plan['status'] in {'applied','rejected'}:
+                return self._public(plan)
+            if reject:
+                if not human_review:
+                    raise PermissionError('仅人工审核可驳回')
+                plan['status']='rejected'
+            else:
+                if plan['issues']:
+                    raise ValueError('存在未解决问题，请修改条件后重新规划：'+'；'.join(plan['issues'][:4]))
+                if plan['requires_review'] and not human_review:
+                    return {**self._public(plan), 'needs_review':True}
+                if self._revision(conn) != plan['revision']:
+                    raise ValueError('业务数据已变化，此计划已过期，请重新预检')
+                results=[]
+                before_guard = self.store._room_guard_state(conn)
+                # Authorize pairing only via the trusted human review endpoint.
+                for op in plan['operations']:
+                    d=op['data']
+                    if op['kind']=='room_assign' and d.get('pair'):
+                        key=self.store._mixed_pair_key(d['room_id'],d['pair'])
+                        aps=self.store._load_meta_json(conn,'mixed_gender_approvals',{})
+                        aps[key]={'guest_ids':sorted(d['pair']),'room_id':d['room_id'],'check_in':d['check_in'],'check_out':d['check_out'],'approved_by':account.get('id','local_admin'),'approved_at':_now_iso(),'note':'人工审核同住计划'}
+                        self.store._save_meta_json(conn,'mixed_gender_approvals',aps)
+                for op in plan['operations']:
+                    d=op['data']
+                    if op['kind']=='master_upsert':
+                        old = conn.execute('SELECT * FROM guests WHERE guest_id=?',(d.get('guest_id',''),)).fetchone()
+                        old_trips=[dict(r) for r in conn.execute('SELECT * FROM trips WHERE guest_id=?',(d.get('guest_id',''),))]
+                        r=self.store.upsert_master_guest(project_id,d,actor=plan['proposer_name'])
+                        authority=self.store._load_meta_json(conn,'online_master_authority',{})
+                        authority[r['guest_id']]='active'
+                        self.store._save_meta_json(conn,'online_master_authority',authority)
+                        r['effects']=self._sync_trip_effects(conn,project_id,r['guest_id'],old_trips,d)
+                        if d.get('attendance_status') == 'cancelled':
+                            self._clear_meal_slots(conn, r['guest_id'])
+                    elif op['kind']=='master_remove':
+                        gid=d['guest_id']
+                        authority=self.store._load_meta_json(conn,'online_master_authority',{})
+                        authority[gid]='archived'
+                        self.store._save_meta_json(conn,'online_master_authority',authority)
+                        # Preserve protected historical stays, clear current allocations.
+                        released=self.store._release_guest_unsealed_assignments_conn(conn,gid,_now_iso())
+                        self._clear_meal_slots(conn, gid)
+                        conn.execute("UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
+                        conn.execute("UPDATE trips SET status='cancelled', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
+                        r={'guest_id':gid,'archived':True,'released_transfers':released[0],'released_rooms':released[1]}
+                    elif op['kind']=='room_assign':
+                        require(account,project_id,'rooms.assign',is_admin=is_admin)
+                        if account.get('allowed_hotels') and d['hotel_id'] not in account['allowed_hotels']:
+                            raise PermissionError('酒店权限已变化')
+                        # Exact planned interval; do not let legacy movement infer different dates.
+                        for s in conn.execute('SELECT * FROM room_stays WHERE guest_id=?',(d['guest_id'],)).fetchall():
+                            if set(_iter_iso_dates(s['check_in'],s['check_out'])) & self.store._get_closed_days_for_room(conn,s['room_id']):
+                                raise ValueError('存在封账住宿，不可自动移动')
+                            conn.execute('DELETE FROM room_stays WHERE stay_id=?',(s['stay_id'],))
+                            self.store._sync_room_slots_from_stays(conn,s['room_id'],_now_iso())
+                        r=self.store.room_action(project_id,'place_guest_stay',{k:v for k,v in d.items() if k not in {'pair','hotel_id'}})
+                        conn.execute('UPDATE guests SET assigned_hotel_id=?, updated_at=? WHERE guest_id=?',(d['hotel_id'],_now_iso(),d['guest_id']))
+                    elif op['kind']=='transfer_action':
+                        r=self.store.transfer_action(project_id,d['action'],d.get('payload') or {})
+                    else:
+                        conn.execute('UPDATE meals SET slots_json=?,updated_at=? WHERE meal_id=?',(json.dumps(d['slots']),_now_iso(),d['meal_id']))
+                        r={'meal_id':d['meal_id'],'count':len(d['slots'])}
+                    results.append(r)
+                after_guard = self.store._room_guard_state(conn)
+                if any(k not in before_guard or value[0] > before_guard[k][0] for k,value in after_guard.items()):
+                    raise ValueError('变更未保存：会产生新的容量、重复分房或同住冲突，请调整安排后重新预检')
+                plan['results']=results
+                plan['status']='applied'
+            plan['reviewed_by']=str(account.get('id') or 'local_admin') if human_review else ''
+            plan['updated_at']=int(time.time())
+            plan['followups']={m:'pending' for m in ('trips','transfers','rooms','meals')} if plan['notification_mode']=='notify' and plan['status']=='applied' else {}
+            self._save(conn,plan)
+            return self._public(plan)
+
+    @staticmethod
+    def _clear_meal_slots(conn, gid):
+        for meal in conn.execute('SELECT meal_id,slots_json FROM meals').fetchall():
+            slots = [s for s in _normalize_slots(meal['slots_json']) if s.get('guest_id') != gid]
+            conn.execute('UPDATE meals SET slots_json=?,updated_at=? WHERE meal_id=?',
+                         (json.dumps(slots), _now_iso(), meal['meal_id']))
+
+    def _sync_trip_effects(self,conn,pid,gid,old_trips,patch):
+        effects=[]
+        for prefix,direction,edge in [('arr','arrival','check_in'),('dep','departure','check_out')]:
+            changed_fields = {'date':'trip_date','flight':'transport_no','time':'trip_time','route':'route'}
+            old_trip = next((t for t in old_trips if t['direction'] == direction), {})
+            if not any(f'{prefix}_{key}' in patch and str(patch[f'{prefix}_{key}'] or '') != str(old_trip.get(column) or '') for key,column in changed_fields.items()):
+                continue
+            old=next((t.get('trip_date') for t in old_trips if t['direction']==direction),'')
+            new=patch.get(f'{prefix}_date', old)
+            for s in (conn.execute('SELECT * FROM room_stays WHERE guest_id=?',(gid,)).fetchall() if old and new and old != new else []):
+                if s[edge]!=old:
+                    effects.append('人工特殊住宿期保持，需核对新行程')
+                    continue
+                ci=new if edge=='check_in' else s['check_in']
+                co=new if edge=='check_out' else s['check_out']
+                # Savepoint preserves authoritative trip changes when resources cannot fit.
+                conn.execute('SAVEPOINT trip_stay')
+                try:
+                    self.store.room_action(pid,'update_stay_dates',{'stay_id':s['stay_id'],'check_in':ci,'check_out':co})
+                    effects.append('住宿日期已按行程同步')
+                    conn.execute('RELEASE trip_stay')
+                except ValueError as exc:
+                    conn.execute('ROLLBACK TO trip_stay')
+                    conn.execute('RELEASE trip_stay')
+                    message = '行程已更新，住宿需处理：'+str(exc)
+                    effects.append(message)
+                    alerts = self.store._load_meta_json(conn,'master_sync_alerts',[])
+                    guest = conn.execute('SELECT name,dept FROM guests WHERE guest_id=?',(gid,)).fetchone()
+                    alerts.append({'id':'effect_'+secrets.token_hex(6),'kind':'resource_conflict','guest_id':gid,'direction':direction,'name':guest['name'],'dept':guest['dept'],'old_val':old,'new_val':new,'summary':message,'created_at':_now_iso(),'resolved':False})
+                    self.store._save_meta_json(conn,'master_sync_alerts',alerts[-200:])
+            # Vehicle overrides tied to an old trip block are no longer valid.
+            overrides=self.store._load_meta_json(conn,'transfer_guest_overrides',{})
+            if isinstance(overrides,dict):
+                self.store._save_meta_json(conn,'transfer_guest_overrides',{k:v for k,v in overrides.items() if not k.endswith('::'+gid)})
+            # Legacy fixed vehicle seats cannot silently survive a travel change.
+            for vehicle in conn.execute('SELECT transfer_id,slots_json FROM transfers').fetchall():
+                slots = [s for s in _normalize_slots(vehicle['slots_json']) if s.get('guest_id') != gid]
+                conn.execute('UPDATE transfers SET slots_json=?,updated_at=? WHERE transfer_id=?',
+                             (json.dumps(slots), _now_iso(), vehicle['transfer_id']))
+            actual = {r['direction']:r['trip_date'] for r in conn.execute('SELECT * FROM trips WHERE guest_id=?',(gid,))}
+            for meal in conn.execute('SELECT * FROM meals').fetchall():
+                day = meal['meal_date']
+                if day and ((actual.get('arrival') and day < actual['arrival']) or (actual.get('departure') and day > actual['departure'])):
+                    slots = [s for s in _normalize_slots(meal['slots_json']) if s.get('guest_id') != gid]
+                    conn.execute('UPDATE meals SET slots_json=?,updated_at=? WHERE meal_id=?',(json.dumps(slots),_now_iso(),meal['meal_id']))
+            effects.append('已清理旧接送安排及行程外餐位；新增餐次和具体车次仍需安排')
+        return effects
+
+    def feed(self, project_id, *, account, is_admin=False):
+        account,is_admin=self._actor(account,is_admin)
+        if not (is_admin and not account.get('system_only')) and project_id not in (account.get('allowed_projects') or []):
+            raise PermissionError('无权访问此项目')
+        caps=set(capabilities(account,is_admin=is_admin)['actions'])
+        with self.store._connect(project_id) as conn:
+            self._tables(conn)
+            plans=[json.loads(r[0]) for r in conn.execute('SELECT payload FROM business_plans ORDER BY created_at DESC LIMIT 200')]
+        out=[]
+        for p in plans:
+            # Hotel accounts cannot see unrelated master or cross-hotel records.
+            if account.get('allowed_hotels') and (p['module']!='rooms' or any(op['data'].get('hotel_id') not in account['allowed_hotels'] for op in p['operations'])):
+                continue
+            if p['notification_mode']=='silent' and p['status']!='pending':
+                continue
+            if p['status']=='pending' and not p['requires_review']:
+                continue
+            can_review = p['action'] in caps and (p['module'] != 'master' or 'master.approve' in caps) and (not any(op['data'].get('pair') for op in p['operations']) or 'rooms.exception' in caps)
+            if p['kind'] == 'room_assign' and any('已有住宿安排' in reason for reason in p['review_reasons']):
+                can_review = can_review and 'rooms.move' in caps
+            if p['owner']!=str(account.get('id') or 'local_admin') and not can_review and p['module']+'.read' not in caps and not (p['status']=='applied' and p['module']=='master' and any(m+'.read' in caps for m in ('trips','rooms','transfers','meals'))):
+                continue
+            q=self._public(p)
+            q.update({'req_id':p['id'],'impact_level':'PLAN','target_entity':f"{len(p['diffs'])} 项业务变更",'summary':'；'.join(p['review_reasons']) or '数据已同步',
+                      'can_review':can_review, 'can_execute':not p['issues'],'approvals':[{'module':m,'status':'approved' if s=='completed' else s,'approver':''} for m,s in p.get('followups',{}).items()]})
+            out.append(q)
+        return out
+
+    def followup(self,project_id,plan_id,module,state,*,account,is_admin=False):
+        account,is_admin=self._actor(account,is_admin)
+        if state not in {'acknowledged','completed'} or module not in {'trips','transfers','rooms','meals'}:
+            raise ValueError('无效跟进动作')
+        require(account,project_id,'collaboration.complete',is_admin=is_admin)
+        if not is_admin and (account.get('permissions') or {}).get(module)!='edit' and 'master.approve' not in capabilities(account,is_admin=is_admin)['actions']:
+            raise PermissionError('仅该模块负责人可处理')
+        with self.store.transaction(project_id) as conn:
+            p=self._read_plan(conn,plan_id)
+            if p['status']!='applied' or module not in p.get('followups',{}):
+                raise ValueError('该变更未生效或没有该模块跟进任务')
+            if account.get('allowed_hotels') and (p['module']!='rooms' or any(o['data'].get('hotel_id') not in account['allowed_hotels'] for o in p['operations'])):
+                raise PermissionError('超出酒店范围')
+            if p['followups'][module]!='completed':
+                p['followups'][module]=state
+            p.setdefault('followup_actors',{})[module]={'id':account.get('id','local_admin'),'at':int(time.time()),'state':state}
+            self._save(conn,p)
+            return self._public(p)

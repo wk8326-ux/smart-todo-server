@@ -9,6 +9,7 @@ tmp/
 .tmp/
 __pycache__/
 .pytest_cache/
+.playwright-cli/
 *.pyc
 *.log
 *.zip

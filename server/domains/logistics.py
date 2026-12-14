@@ -1414,6 +1414,7 @@ class LogisticsStore:
         self.base_dir = Path(data_dir) / "logistics"
         self._init_lock = threading.Lock()
         self._initialized_dbs: set[str] = set()
+        self._transaction_state = threading.local()
 
     def db_path(self, task_id: str) -> Path:
         safe_id = validate_safe_id(task_id, "task_id")
@@ -1467,6 +1468,10 @@ class LogisticsStore:
 
     @contextmanager
     def _connect(self, task_id: str) -> Iterator[sqlite3.Connection]:
+        active = getattr(self._transaction_state, "active", None)
+        if active and active[0] == task_id:
+            yield active[1]
+            return
         self.base_dir.mkdir(parents=True, exist_ok=True)
         p = self.db_path(task_id)
         db_key = str(p.resolve())
@@ -1489,6 +1494,23 @@ class LogisticsStore:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def transaction(self, task_id: str) -> Iterator[sqlite3.Connection]:
+        """Serialize read/check/write across processes, reusing the connection in nested domain calls."""
+        active = getattr(self._transaction_state, "active", None)
+        if active:
+            if active[0] != task_id:
+                raise ValueError("不可在同一事务跨项目写入")
+            yield active[1]
+            return
+        with self._connect(task_id) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._transaction_state.active = (task_id, conn)
+            try:
+                yield conn
+            finally:
+                self._transaction_state.active = None
 
     def backup_db(
         self,
@@ -2326,17 +2348,32 @@ class LogisticsStore:
         for st_row in conn.execute("SELECT * FROM room_stays WHERE guest_id = ?", (guest_id,)).fetchall():
             rm_closed = self._get_closed_days_for_room(conn, st_row["room_id"])
             days = _iter_iso_dates(st_row["check_in"], st_row["check_out"])
-            kept_closed = [d for d in days if d in rm_closed]
+            try:
+                checked_days = set(json.loads(st_row['checked_in_days_json'] or '[]'))
+            except (ValueError, TypeError):
+                checked_days = set()
+            kept_closed = [d for d in days if d in rm_closed or (d in checked_days and d < date.today().isoformat())]
             affected_rids.add(st_row["room_id"])
             if not kept_closed:
                 conn.execute("DELETE FROM room_stays WHERE stay_id = ?", (st_row["stay_id"],))
             else:
-                new_in = kept_closed[0]
-                new_out = _add_days_iso(kept_closed[-1], 1)
+                blocks = []
+                for day in kept_closed:
+                    if not blocks or _add_days_iso(blocks[-1][-1], 1) != day:
+                        blocks.append([day])
+                    else:
+                        blocks[-1].append(day)
+                new_in = blocks[0][0]
+                new_out = _add_days_iso(blocks[0][-1], 1)
                 conn.execute(
-                    "UPDATE room_stays SET check_in = ?, check_out = ?, updated_at = ? WHERE stay_id = ?",
-                    (new_in, new_out, now, st_row["stay_id"]),
+                    "UPDATE room_stays SET check_in = ?, check_out = ?, checked_in_days_json=?, updated_at = ? WHERE stay_id = ?",
+                    (new_in, new_out, json.dumps(sorted(checked_days & set(blocks[0]))), now, st_row["stay_id"]),
                 )
+                for block in blocks[1:]:
+                    retained = dict(st_row)
+                    retained.update(stay_id=st_row['stay_id']+'_'+uuid.uuid4().hex[:6], check_in=block[0], check_out=_add_days_iso(block[-1],1), checked_in_days_json=json.dumps(sorted(checked_days & set(block))),updated_at=now)
+                    columns = list(retained)
+                    conn.execute('INSERT INTO room_stays ('+','.join(columns)+') VALUES ('+','.join('?' for _ in columns)+')', [retained[k] for k in columns])
         for rid_u in affected_rids:
             self._sync_room_slots_from_stays(conn, rid_u, now)
             released_rooms += 1
@@ -2507,6 +2544,9 @@ class LogisticsStore:
             for pr in parsed_rows:
                 cand_gid = existing_by_idcard.get(pr["idv"]) if len(pr["idv"]) >= 10 else None
                 preview_gids.add(cand_gid or pr["gid"])
+            online_authority_pre = self._load_meta_json(pre_conn, 'online_master_authority', {})
+            preview_gids.difference_update(g for g,state in online_authority_pre.items() if state == 'archived')
+            preview_gids.update(g for g,state in online_authority_pre.items() if state == 'active' and g in cur_confirmed_ids)
             would_remove = len([g for g in cur_confirmed_ids if g not in preview_gids])
             would_add = len([g for g in preview_gids if g not in cur_confirmed_ids])
             diff_count = abs(len(preview_gids) - len(cur_confirmed_ids))
@@ -2551,6 +2591,7 @@ class LogisticsStore:
                         merged_ec.append(cs)
                 self._save_meta_json(conn, "master_extra_columns", merged_ec)
 
+            online_authority = self._load_meta_json(conn, 'online_master_authority', {})
             for pr in parsed_rows:
                 nm = pr["nm"]
                 dp = pr["dp"]
@@ -2574,6 +2615,10 @@ class LogisticsStore:
                         gid = cur["guest_id"]
                 if cur is None:
                     cur = conn.execute("SELECT guest_id, review_state, status, id_card, extra_fields_json FROM guests WHERE guest_id = ?", (gid,)).fetchone()
+                if online_authority.get(gid) == 'archived':
+                    # A stale uploaded workbook must never resurrect an explicit removal.
+                    skipped_locked += 1
+                    continue
                 if cur is None:
                     conn.execute(
                         """
@@ -2645,6 +2690,9 @@ class LogisticsStore:
             ).fetchall()
             for g_row in all_active_rows:
                 gid_cur = str(g_row["guest_id"])
+                if online_authority.get(gid_cur) == 'active':
+                    # Online CRUD is authoritative even if the original upload lacks this row.
+                    continue
                 rm_alert_id = f"msa_rm_{gid_cur}"
                 if gid_cur in master_guest_id_set:
                     if rm_alert_id in alerts_by_id and not alerts_by_id[rm_alert_id].get("resolved"):
@@ -2790,7 +2838,23 @@ class LogisticsStore:
     # ------------------------------------------------------------------
     # Unified Upsert (Respects Human Yellow Lock & Marks AGY Blue)
     # ------------------------------------------------------------------
-    def upsert_items(
+    def upsert_items(self, task_id, kind, items, *, actor='agent'):
+        with self.transaction(task_id) as conn:
+            before = self._room_guard_state(conn) if kind == 'rooms' else {}
+            result = self._upsert_items_unchecked(task_id, kind, items, actor=actor)
+            if kind == 'rooms':
+                after = self._room_guard_state(conn)
+                if any(k not in before or v[0] > before[k][0] for k,v in after.items()):
+                    raise ValueError('房间变更未保存：会产生容量或同住冲突')
+            if kind in {'meals','transfers'}:
+                for row in conn.execute('SELECT capacity, slots_json FROM '+kind):
+                    slots = _normalize_slots(row['slots_json'])
+                    gids = [s['guest_id'] for s in slots if s.get('guest_id')]
+                    if len(slots) > int(row['capacity']) or len(gids) != len(set(gids)):
+                        raise ValueError('安排未保存：容量不足或人员重复')
+            return result
+
+    def _upsert_items_unchecked(
         self,
         task_id: str,
         kind: str,
@@ -3508,6 +3572,8 @@ class LogisticsStore:
                 if gid not in by_key and len(by_name.get(nm, [])) == 1:
                     gid = by_name[nm][0]
                 if gid not in by_key:
+                    continue
+                if self._load_meta_json(conn, 'online_master_authority', {}).get(gid) == 'archived':
                     continue
                 rk_raw = str(r.get(remark_h, "")).strip() if remark_h else ""
 
@@ -4307,7 +4373,16 @@ class LogisticsStore:
             self._save_meta_json(conn, "master_backfill_queue", bf_q)
         return {"resolved": True, "item_id": iid}
 
-    def save_hotels_config(
+    def save_hotels_config(self, task_id, hotels_config, *, sync_rooms=True):
+        with self.transaction(task_id) as conn:
+            before = self._room_guard_state(conn)
+            result = self._save_hotels_config_unchecked(task_id, hotels_config, sync_rooms=sync_rooms)
+            after = self._room_guard_state(conn)
+            if any(k not in before or value[0] > before[k][0] for k, value in after.items()):
+                raise ValueError('酒店配置未保存：修改会造成房间容量或同住冲突')
+            return result
+
+    def _save_hotels_config_unchecked(
         self,
         task_id: str,
         hotels_config: list[dict[str, Any]],
@@ -4877,7 +4952,9 @@ class LogisticsStore:
                     genders.discard("")
                     if len(genders) > 1:
                         pair_key = LogisticsStore._mixed_pair_key(rid, [s["guest_id"] for s in active])
-                        if not (mixed_approvals and pair_key in mixed_approvals):
+                        approval = (mixed_approvals or {}).get(pair_key) or {}
+                        in_scope = approval and (not approval.get('check_in') or approval['check_in'] <= day) and (not approval.get('check_out') or day < approval['check_out'])
+                        if not in_scope:
                             conflicts.append({
                                 "conflict_id": f"{rid}_{day}_gender",
                                 "kind": "mixed_gender",
@@ -5267,6 +5344,42 @@ class LogisticsStore:
         }
 
     def room_action(self, task_id: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """All entry points share an atomic before/after capacity and overlap guard."""
+        with self.transaction(task_id) as conn:
+            before = self._room_guard_state(conn)
+            result = self._room_action_unchecked(task_id, action, payload)
+            after = self._room_guard_state(conn)
+            introduced = [x for k, x in after.items() if k not in before or x[0] > before[k][0]]
+            if introduced:
+                raise ValueError("分房未保存：" + introduced[0][1])
+            return result
+
+    def _room_guard_state(self, conn: sqlite3.Connection) -> dict[str, tuple[int, str]]:
+        rooms = [dict(r) for r in conn.execute("SELECT * FROM rooms")]
+        stays = [dict(r) for r in conn.execute("SELECT * FROM room_stays WHERE status != 'cancelled'")]
+        guests = [dict(r) for r in conn.execute("SELECT * FROM guests")]
+        days = sorted({d for s in stays for d in _iter_iso_dates(s['check_in'], s['check_out'], max_days=366)})
+        approvals = self._load_meta_json(conn, "mixed_gender_approvals", {})
+        conflicts = self._scan_stay_conflicts(rooms, stays, guests, days, mixed_approvals=approvals)
+        out = {}
+        for c in conflicts:
+            if c.get("kind") in {"overcap", "double_booked", "mixed_gender"}:
+                key = str(c['conflict_id'])
+                out[key] = (int(c.get('count') or 1), f"{c.get('room_no', '')} {c.get('day', '')} {c['kind']}")
+        # Legacy slot-only rooms must also obey capacity (placeholders reserve beds).
+        for rm in rooms:
+            slots = _normalize_slots(rm['slots_json'])
+            cap = int(rm['capacity'] or 2) + int(rm['extra_cap'] or 0)
+            if len(slots) > cap and not any(s['room_id'] == rm['room_id'] for s in stays):
+                out[f"slots_{rm['room_id']}"] = (len(slots), f"房间 {rm['room_no']} 超出容量")
+            ph = sum(s['type'] == 'placeholder' for s in slots)
+            for day in days:
+                used = sum(s['room_id'] == rm['room_id'] and s['check_in'] <= day < s['check_out'] for s in stays) + ph
+                if used > cap:
+                    out[f"capacity_{rm['room_id']}_{day}"] = (used, f"房间 {rm['room_no']} 在 {day} 已满（{used}/{cap}）")
+        return out
+
+    def _room_action_unchecked(self, task_id: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Atomic interactive room actions for the v2 accommodation canvas."""
         act = str(action or "").strip().lower()
         data = payload or {}
@@ -6587,7 +6700,7 @@ class LogisticsStore:
                 co = str(data.get("check_out") or w["check_out"]).strip()
                 closed_set = self._get_closed_days_for_room(conn, rid)
                 return self._move_guest_stay_from_day(
-                    conn, gid, rid, from_day, ci, co, closed_set, now, check_cap=bool(data.get("check_cap", False))
+                    conn, gid, rid, from_day, ci, co, closed_set, now, check_cap=True, check_lock=True
                 )
 
             if act == "update_stay_dates":
@@ -6760,6 +6873,14 @@ class LogisticsStore:
                     if len(set(gids)) < 2:
                         raise ValueError("当前房间不足两位同住人，无需确认")
                     sorted_gids = sorted(set(gids))
+                    pair_stays = conn.execute(
+                        f"SELECT check_in,check_out FROM room_stays WHERE room_id=? AND guest_id IN ({','.join('?' for _ in sorted_gids)})",
+                        (rid, *sorted_gids),
+                    ).fetchall()
+                    scoped_in = max((s['check_in'] for s in pair_stays), default='')
+                    scoped_out = min((s['check_out'] for s in pair_stays), default='')
+                    if not scoped_in or scoped_in >= scoped_out:
+                        raise ValueError('没有共同住宿日期，无法批准同住例外')
                     g_rows = conn.execute(
                         f"SELECT guest_id, name FROM guests WHERE guest_id IN ({','.join('?' for _ in sorted_gids)})",
                         tuple(sorted_gids),
@@ -6776,6 +6897,8 @@ class LogisticsStore:
                         "hotel_name": rm["hotel_name"] or "",
                         "guest_ids": sorted_gids,
                         "guest_names": [gname_map.get(g, g) for g in sorted_gids],
+                        "check_in": scoped_in,
+                        "check_out": scoped_out,
                         "note": note,
                         "approved_at": now,
                     }
@@ -7925,8 +8048,11 @@ class LogisticsStore:
         m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s_clean)
         if m:
             y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if 2000 <= y <= 2100 and 1 <= mo <= 12 and 1 <= d <= 31:
-                return f"{y:04d}-{mo:02d}-{d:02d}", ""
+            if 2000 <= y <= 2100:
+                try:
+                    return date(y, mo, d).isoformat(), ''
+                except ValueError:
+                    pass
         m2 = re.match(r"^(\d{1,2})-(\d{1,2})$", s_clean)
         if m2:
             mo, d = int(m2.group(1)), int(m2.group(2))
@@ -7979,6 +8105,25 @@ class LogisticsStore:
         return cleaned, ""
 
     def upsert_master_guest(
+        self, task_id: str, payload: dict[str, Any], *, actor: str = "汇总表权威维护"
+    ) -> dict[str, Any]:
+        """Partial updates never clear fields that the caller did not supply."""
+        with self.transaction(task_id) as conn:
+            incoming = dict(payload)
+            gid = str(incoming.get('guest_id') or _make_guest_id(incoming.get('name', ''), incoming.get('dept', '')))
+            old = conn.execute('SELECT * FROM guests WHERE guest_id = ?', (gid,)).fetchone()
+            merged = dict(old) if old else {}
+            if old:
+                merged['guest_id'] = gid
+                for tr in conn.execute('SELECT * FROM trips WHERE guest_id = ?', (gid,)):
+                    prefix = 'dep' if tr['direction'] == 'departure' else 'arr'
+                    for key, column in {'date': 'trip_date', 'flight': 'transport_no', 'time': 'trip_time', 'route': 'route', 'remark': 'remark'}.items():
+                        merged[f'{prefix}_{key}'] = tr[column]
+            merged.update(incoming)
+            result = self._upsert_master_guest(task_id, merged, actor=actor)
+            return result
+
+    def _upsert_master_guest(
         self,
         task_id: str,
         payload: dict[str, Any],
@@ -8235,63 +8380,9 @@ class LogisticsStore:
     @staticmethod
     def _parse_uploaded_tabular(file_bytes: bytes, filename: str) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
         """Parse .xlsx/.xlsm/.csv bytes into (headers, [(excel_row_num, row_dict), ...])."""
-        import csv
-        import io
-
-        fname = str(filename or "").lower()
-        if fname.endswith(".csv"):
-            text = ""
-            for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
-                try:
-                    text = file_bytes.decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            if not text:
-                raise ValueError("无法识别 CSV 编码，请保存为 UTF-8 或 Excel (.xlsx) 后重试")
-            reader = list(csv.reader(io.StringIO(text)))
-            if not reader:
-                raise ValueError("表格为空")
-            headers = [str(c or "").strip() for c in reader[0]]
-            out_rows: list[tuple[int, dict[str, Any]]] = []
-            for idx, r in enumerate(reader[1:], start=2):
-                if not any(str(x or "").strip() for x in r):
-                    continue
-                d = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
-                out_rows.append((idx, d))
-            return [h for h in headers if h], out_rows
-
-        if not (fname.endswith(".xlsx") or fname.endswith(".xlsm")):
-            raise ValueError("仅支持 .xlsx、.xlsm 或 .csv 格式表格")
-
-        import openpyxl
-
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
-        try:
-            ws = wb.active
-            if ws is None:
-                raise ValueError("工作簿中没有有效工作表")
-            raw_rows = list(ws.iter_rows(values_only=True))
-        finally:
-            wb.close()
-
-        if not raw_rows:
-            raise ValueError("表格为空")
-        # Auto-locate header row within first 5 rows (must contain 姓名/名字)
-        header_idx = 0
-        for r_i, rr in enumerate(raw_rows[:5]):
-            vals = [re.sub(r"\s+", " ", str(c or "")).strip() for c in rr]
-            if any(("姓名" in v or v in {"名字", "嘉宾姓名", "人员姓名"}) for v in vals):
-                header_idx = r_i
-                break
-        headers = [re.sub(r"\s+", " ", str(c or "")).strip() for c in raw_rows[header_idx]]
-        out_rows = []
-        for idx, rr in enumerate(raw_rows[header_idx + 1 :], start=header_idx + 2):
-            if not any(c is not None and str(c).strip() != "" for c in rr):
-                continue
-            d = {headers[i]: (rr[i] if i < len(rr) else "") for i in range(len(headers)) if headers[i]}
-            out_rows.append((idx, d))
-        return [h for h in headers if h], out_rows
+        from tabular_reader import read_tables
+        headers, records = read_tables(file_bytes, filename, max_rows=2000, strict_formulas=True, all_sheets=False)
+        return headers, [(int(r['__row__']), {k:v for k,v in r.items() if not k.startswith('__')}) for r in records]
 
     def preview_sheet_import(
         self,
@@ -8314,7 +8405,7 @@ class LogisticsStore:
             "gender": ("性别",),
             "mobile": ("手机号", "手机", "联系电话", "电话"),
             "id_card": ("身份证号", "身份证", "证件号"),
-            "is_staff": ("是否员工", "人员类型", "员工/嘉宾", "类型"),
+            "is_staff": ("是否工作人员", "是否员工", "人员类型", "员工/嘉宾", "类型"),
             "vip_level": ("身份/职级", "VIP等级", "VIP", "身份", "职级", "职务"),
             "inviter": ("邀请人", "对接人"),
             "inviter_phone": ("邀请人电话", "对接人电话"),

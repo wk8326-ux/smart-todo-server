@@ -228,7 +228,7 @@ export function renderDashboardSubView(project) {
             <div class="tr-card-head">
               <div>
                 <h3 class="tr-card-title">人员画像与部门分布</h3>
-                <p class="tr-card-sub">身份构成、性别比例与机构人数 Top 8</p>
+                <p class="tr-card-sub">按总表“是否工作人员”区分客户与工作人员</p>
               </div>
               <button type="button" class="tr-link-btn" data-action="set-project-subtab" data-id="${esc(pid)}" data-subtab="master">汇总表 →</button>
             </div>
@@ -248,10 +248,10 @@ export function renderDashboardSubView(project) {
                     ${demo.top_depts.map((d) => `
                       <div class="tr-barlist-row">
                         <div class="tr-barlist-track">
-                          <div class="tr-barlist-fill" style="width:${clampPct(Math.round((safeNum(d.count) / maxDept) * 100), 6)}%"></div>
+                          <div class="tr-dept-stack" style="width:${clampPct(Math.round((safeNum(d.count) / maxDept) * 100), 6)}%"><span class="tr-dept-client" style="width:${safeNum(d.count) ? safeNum(d.clients)/safeNum(d.count)*100 : 0}%"></span><span class="tr-dept-staff" style="width:${safeNum(d.count) ? safeNum(d.staff)/safeNum(d.count)*100 : 0}%"></span></div>
                           <span class="tr-barlist-name">${esc(d.name)}</span>
                         </div>
-                        <span class="tr-barlist-val">${safeNum(d.count)} <span class="tr-muted">(${clampPct(d.pct)}%)</span></span>
+                        <span class="tr-barlist-val">${safeNum(d.count)} <span class="tr-muted">客户 ${safeNum(d.clients)} · 工作人员 ${safeNum(d.staff)}</span></span>
                       </div>
                     `).join('')}
                   </div>
@@ -267,22 +267,14 @@ export function renderDashboardSubView(project) {
             <div class="tr-card-head">
               <div>
                 <h3 class="tr-card-title">各酒店房态占用</h3>
-                <p class="tr-card-sub">已分配入住人数与房间数分布</p>
+                <p class="tr-card-sub">分店、分房与库存分别统计；当晚占用按所示日期，账面余床含锁房及预留，实际可分配须通过规则校验</p>
               </div>
               <button type="button" class="tr-link-btn" data-action="set-project-subtab" data-id="${esc(pid)}" data-subtab="rooms">分房看板 →</button>
             </div>
             ${hotels.length === 0 ? '<div class="tr-empty">尚未分配酒店房态</div>' : `
-              <div class="tr-hotel-list tabular">
-                ${hotels.map((h) => `
-                  <div class="tr-hotel-row">
-                    <div class="tr-hotel-top">
-                      <strong>${esc(h.name)}</strong>
-                      <span class="tr-muted">${safeNum(h.guests)} 人${safeNum(h.rooms) > 0 ? ` · ${safeNum(h.rooms)} 间` : ''} (${clampPct(h.pct)}%)</span>
-                    </div>
-                    <div class="tr-prog-track"><div class="tr-prog-fill" style="width:${clampPct(h.pct, 4)}%"></div></div>
-                  </div>
-                `).join('')}
-              </div>
+              <div style="overflow-x:auto"><table class="tr-hotel-table tabular"><thead><tr><th>酒店</th><th>分店人数</th><th>已分房 / 待分房</th><th>房间 / 床位库存</th><th>当晚占用 / 账面余床</th></tr></thead><tbody>
+                ${hotels.map((h) => `<tr><td><strong>${esc(h.name)}</strong><div class="tr-muted">${esc(h.occupancy_day || '暂无住宿日期')}</div></td><td>${safeNum(h.guests)}</td><td>${safeNum(h.assigned_people)} / ${safeNum(h.pending_people)}</td><td>${safeNum(h.inventory_rooms)} 间 / ${safeNum(h.inventory_beds)} 床</td><td>${h.pct == null || !h.inventory_rooms ? '待核实' : `${clampPct(h.pct)}% · 余 ${safeNum(h.available_beds)} 床`}</td></tr>`).join('')}
+              </tbody></table></div>
             `}
           </div>
 

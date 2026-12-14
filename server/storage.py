@@ -674,10 +674,11 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
     @staticmethod
     def _default_lan_permissions() -> dict[str, str]:
         return {
-            "overview": "read",
-            "trips": "read",
-            "rooms": "read",
-            "transfers": "edit",
+            "overview": "none",
+            "master": "none",
+            "trips": "none",
+            "rooms": "none",
+            "transfers": "none",
             "meals": "none",
         }
 
@@ -742,6 +743,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             "username": str(acc.get("username") or "").strip(),
             "display_name": str(acc.get("display_name") or acc.get("username") or "").strip(),
             "role": role_val,
+            "system_only": bool(acc.get("system_only", False)),
+            "action_permissions": {k: v for k, v in (acc.get("action_permissions") if isinstance(acc.get("action_permissions"), dict) else {}).items() if isinstance(v, bool)},
             "enabled": bool(acc.get("enabled", True)),
             "has_password": bool(acc.get("password_hash")),
             "allowed_projects": [str(x).strip() for x in (acc.get("allowed_projects") or []) if str(x).strip()],
@@ -832,6 +835,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                         "username": uname,
                         "display_name": str(raw_a.get("display_name") or uname).strip(),
                         "role": role_val,
+                        "system_only": bool(raw_a.get("system_only", old.get("system_only", False))),
+                        "action_permissions": {k: v for k, v in (raw_a.get("action_permissions", old.get("action_permissions", {})) if isinstance(raw_a.get("action_permissions", old.get("action_permissions", {})), dict) else {}).items() if isinstance(v, bool)},
                         "password_hash": pw_hash,
                         "enabled": bool(raw_a.get("enabled", True)),
                         "allowed_projects": [str(x).strip() for x in (raw_a.get("allowed_projects") or []) if str(x).strip()],

@@ -828,7 +828,7 @@ def test_v1145_v1146_ssot_master_sync_reconcile_and_backfill(tmp_path: Path) -> 
     # RBAC checks
     acct_ro = {"name": "ro", "allowed_projects": [tid], "allowed_hotels": [], "permissions": {"trips": "read"}}
     acct_hotel = {"name": "h1_mgr", "allowed_projects": [tid], "allowed_hotels": ["h1"], "permissions": {"trips": "edit", "rooms": "edit"}}
-    acct_full = {"name": "full", "allowed_projects": [tid], "allowed_hotels": [], "permissions": {"trips": "edit"}}
+    acct_full = {"name": "full", "allowed_projects": [tid], "allowed_hotels": [], "permissions": {"master": "edit", "trips": "edit"}}
     assert authorize_lan_tool_call("app_resolve_backfill", {"task_id": tid, "item_id": "x"}, acct_ro) is not None
     assert authorize_lan_tool_call("app_resolve_backfill", {"task_id": tid, "item_id": "x"}, acct_hotel) is not None
     assert authorize_lan_tool_call("app_resolve_backfill", {"task_id": tid, "item_id": "x"}, acct_full) is None

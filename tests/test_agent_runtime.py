@@ -24,6 +24,12 @@ from web_bridge import LocalWebBridge
 def _seed_project(storage: WorkdeskStorage) -> str:
     task = storage.create_task(title="年度峰会")
     pid = task["id"]
+    storage.save_lan_access_config(enabled=True, accounts=[
+        {'id':'admin1','username':'admin','role':'admin','password':'test-pass-1234'},
+        {'id':'acc_ok','username':'ok_user','role':'admin','password':'test-pass-1234'},
+        {'id':'acc_h1','username':'hotel1','password':'test-pass-1234','allowed_projects':[pid],'allowed_hotels':['虹桥酒店'],'permissions':{'rooms':'read'},'ai_access':'read'},
+        {'id':'acc_ro','username':'ro_user','password':'test-pass-1234','allowed_projects':[pid],'permissions':{'rooms':'edit'},'ai_access':'read'},
+    ])
     with storage.logistics._connect(pid) as conn:
         conn.execute(
             "INSERT INTO guests (guest_id, name, dept, gender, mobile, is_staff, vip_level, diet_note, status, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -471,6 +477,7 @@ def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
         st = WorkdeskStorage(Path(td) / "data")
         cs = ChatStore(Path(td) / "data" / "chat.db")
         pid = _seed_project(st)
+        st.save_lan_access_config(enabled=True, accounts=[{'id':'admin1','username':'admin','role':'admin','password':'test-pass-1234'}])
         _seed_reference_table(st, pid)
         thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
 
@@ -528,7 +535,7 @@ def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
         )
         assert ev_ok["type"] == "done"
         # LLM output never receives raw mobile or id_card
-        assert "138****8888" in ev_ok["text"]
+        assert "applied" in ev_ok["text"]
         assert "13899998888" not in ev_ok["text"]
         assert "110101199405011234" not in ev_ok["text"]
 
@@ -542,13 +549,11 @@ def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
         assert glf["mobile"] == "13899998888"
         assert glf["id_card"] == "110101199405011234"
 
-        # Collaboration feed received a NOTIFY broadcast for downstream modules (not master)
-        reqs = cs.list_change_requests(project_id=pid)
-        assert len(reqs) == 1
-        assert reqs[0]["impact_level"] == "NOTIFY"
-        assert reqs[0]["status"] == "pending"
-        assert set(reqs[0]["affected_modules"]) == {"trips", "transfers", "rooms", "meals"}
-        assert any(tc.get("kind") == "master_upsert" for tc in ev_ok.get("tool_calls") or [])
+        from business_service import BusinessService
+        reqs = BusinessService(st).feed(pid, account={'id':'admin1'}, is_admin=True)
+        assert len(reqs) == 1 and reqs[0]['status'] == 'applied'
+        assert set(reqs[0]['followups']) == {'trips','transfers','rooms','meals'}
+        assert any(tc.get('kind') == 'business_plan' for tc in ev_ok.get('tool_calls') or [])
 
 
 def test_remove_master_guest_tool_archives_and_broadcasts():
@@ -557,6 +562,7 @@ def test_remove_master_guest_tool_archives_and_broadcasts():
         st = WorkdeskStorage(Path(td) / "data")
         cs = ChatStore(Path(td) / "data" / "chat.db")
         pid = _seed_project(st)
+        st.save_lan_access_config(enabled=True, accounts=[{'id':'admin1','username':'admin','role':'admin','password':'test-pass-1234'}])
         thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
 
         # 1. Admin runtime instructions must explicitly state direct write execution (not misleading 'propose')
@@ -572,7 +578,7 @@ def test_remove_master_guest_tool_archives_and_broadcasts():
             ai_access="propose",
         )
         instr = _build_runtime_instructions(admin_deps, effort="balanced", project_context="")
-        assert "汇总表全权直写执行" in instr
+        assert "高危移出/复杂变更须人工核对" in instr
         assert "AI 权限：propose" not in instr
 
         # 2. Non-admin without master edit is blocked
@@ -611,10 +617,13 @@ def test_remove_master_guest_tool_archives_and_broadcasts():
             model_override=_make_tool_calling_model("remove_master_guest_tool", {"name": "李敏", "reason": "行程取消"}),
         )
         assert ev_rm["type"] == "done"
-        assert any(tc.get("kind") == "master_remove" for tc in ev_rm.get("tool_calls") or [])
-        board_after = st.get_logistics_board(pid)
-        assert not any(g["name"] == "李敏" for g in board_after["guests"])
-        reqs = cs.list_change_requests(project_id=pid)
-        assert len(reqs) == 1
-        assert reqs[0]["impact_level"] == "NOTIFY"
-        assert "李敏" in reqs[0]["target_entity"]
+        assert any(tc.get('kind') == 'business_plan' for tc in ev_rm.get('tool_calls') or [])
+        # The model can propose deletion but cannot silently approve its own plan.
+        assert any(g['name'] == '李敏' for g in st.get_logistics_board(pid)['guests'])
+        from business_service import BusinessService
+        svc = BusinessService(st)
+        plans = svc.feed(pid, account={'id':'admin1'}, is_admin=True)
+        assert len(plans) == 1 and plans[0]['status'] == 'pending'
+        done = svc.execute(pid, plans[0]['id'], account={'id':'admin1'}, is_admin=True, human_review=True)
+        assert done['status'] == 'applied'
+        assert not any(g['name'] == '李敏' for g in st.get_logistics_board(pid)['guests'])
