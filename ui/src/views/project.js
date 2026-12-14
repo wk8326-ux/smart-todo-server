@@ -211,6 +211,7 @@ export function renderProjectView() {
   }
 
   const lanGuest = isLanGuest();
+  const board = state.logisticsBoards?.[project.id] || null;
   const rawSub = state.projectSubTab?.[project.id] || 'master';
   const activeSubTab = rawSub === 'overview' ? 'master' : rawSub;
   const modLabel = MODULE_LABELS[activeSubTab] || (activeSubTab === 'collab' ? '审批流' : '汇总表维护');

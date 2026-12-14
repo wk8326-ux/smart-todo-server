@@ -1,6 +1,15 @@
 import { icon } from '../icons.js';
 import { esc, state } from '../state.js';
 
+function safeNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function clampPct(v, min = 0) {
+  return Math.max(min, Math.min(100, safeNum(v)));
+}
+
 function renderTremorBarChart(peaks) {
   if (!Array.isArray(peaks) || peaks.length === 0) {
     return '<div class="tr-empty">暂无抵达时刻数据（录入航班或车次时间后自动生成波峰图）</div>';
@@ -56,7 +65,7 @@ function renderCategoryBar(segments) {
     <div class="tr-cat-wrap">
       <div class="tr-cat-bar">
         ${valid.map((s, i) => `
-          <div class="tr-cat-seg ${palette[i % palette.length]}" style="width:${Math.max(4, Number(s.pct || 0))}%" title="${esc(s.label)}: ${s.count}人 (${s.pct}%)"></div>
+          <div class="tr-cat-seg ${palette[i % palette.length]}" style="width:${clampPct(s.pct, 4)}%" title="${esc(s.label)}: ${safeNum(s.count)}人 (${clampPct(s.pct)}%)"></div>
         `).join('')}
       </div>
       <div class="tr-cat-legend tabular">
@@ -64,8 +73,8 @@ function renderCategoryBar(segments) {
           <span class="tr-cat-item">
             <i class="tr-dot ${palette[i % palette.length]}"></i>
             <span>${esc(s.label)}</span>
-            <strong>${s.count}</strong>
-            <span class="tr-muted">(${s.pct}%)</span>
+            <strong>${safeNum(s.count)}</strong>
+            <span class="tr-muted">(${clampPct(s.pct)}%)</span>
           </span>
         `).join('')}
       </div>
@@ -160,28 +169,28 @@ export function renderDashboardSubView(project) {
         <div class="tr-card tr-kpi-card">
           <div class="tr-kpi-top">
             <span class="tr-kpi-lbl">总接待人数</span>
-            ${kpi.vip_count > 0 ? `<span class="tr-pill is-accent">VIP ${kpi.vip_count}</span>` : ''}
+            ${safeNum(kpi.vip_count) > 0 ? `<span class="tr-pill is-accent">VIP ${safeNum(kpi.vip_count)}</span>` : ''}
           </div>
-          <div class="tr-kpi-val">${kpi.total_guests}</div>
-          <div class="tr-kpi-sub">客户/嘉宾 ${kpi.client_count} · 工作人员 ${kpi.staff_count}</div>
+          <div class="tr-kpi-val">${safeNum(kpi.total_guests)}</div>
+          <div class="tr-kpi-sub">客户/嘉宾 ${safeNum(kpi.client_count)} · 工作人员 ${safeNum(kpi.staff_count)}</div>
         </div>
 
         <div class="tr-card tr-kpi-card">
           <div class="tr-kpi-top">
             <span class="tr-kpi-lbl">航班就绪率</span>
-            <span class="tr-pill ${kpi.missing_trip_count > 0 ? 'is-warn' : 'is-ok'}">${kpi.missing_trip_count > 0 ? `待补 ${kpi.missing_trip_count}` : '已齐备'}</span>
+            <span class="tr-pill ${safeNum(kpi.missing_trip_count) > 0 ? 'is-warn' : 'is-ok'}">${safeNum(kpi.missing_trip_count) > 0 ? `待补 ${safeNum(kpi.missing_trip_count)}` : '已齐备'}</span>
           </div>
-          <div class="tr-kpi-val">${kpi.trip_ready_pct}%</div>
-          <div class="tr-prog-track"><div class="tr-prog-fill" style="width:${kpi.trip_ready_pct}%"></div></div>
+          <div class="tr-kpi-val">${clampPct(kpi.trip_ready_pct)}%</div>
+          <div class="tr-prog-track"><div class="tr-prog-fill" style="width:${clampPct(kpi.trip_ready_pct)}%"></div></div>
         </div>
 
         <div class="tr-card tr-kpi-card">
           <div class="tr-kpi-top">
             <span class="tr-kpi-lbl">住宿分房率</span>
-            <span class="tr-pill ${kpi.unassigned_room_count > 0 ? 'is-warn' : 'is-ok'}">${kpi.unassigned_room_count > 0 ? `待分 ${kpi.unassigned_room_count}` : '已分完'}</span>
+            <span class="tr-pill ${safeNum(kpi.unassigned_room_count) > 0 ? 'is-warn' : 'is-ok'}">${safeNum(kpi.unassigned_room_count) > 0 ? `待分 ${safeNum(kpi.unassigned_room_count)}` : '已分完'}</span>
           </div>
-          <div class="tr-kpi-val">${kpi.room_assigned_pct}%</div>
-          <div class="tr-prog-track"><div class="tr-prog-fill is-ok" style="width:${kpi.room_assigned_pct}%"></div></div>
+          <div class="tr-kpi-val">${clampPct(kpi.room_assigned_pct)}%</div>
+          <div class="tr-prog-track"><div class="tr-prog-fill is-ok" style="width:${clampPct(kpi.room_assigned_pct)}%"></div></div>
         </div>
 
         <div class="tr-card tr-kpi-card">
@@ -189,8 +198,8 @@ export function renderDashboardSubView(project) {
             <span class="tr-kpi-lbl">协同与预警</span>
             <button type="button" class="tr-link-btn" data-action="open-collab-drawer" data-id="${esc(pid)}">去审批 →</button>
           </div>
-          <div class="tr-kpi-val ${kpi.pending_collab_count + kpi.conflicts_count > 0 ? 'is-accent-txt' : ''}">${kpi.pending_collab_count + kpi.conflicts_count}</div>
-          <div class="tr-kpi-sub">待审批 ${kpi.pending_collab_count} · 冲突 ${kpi.conflicts_count} · 忌口 ${kpi.diet_special_count}</div>
+          <div class="tr-kpi-val ${safeNum(kpi.pending_collab_count) + safeNum(kpi.conflicts_count) > 0 ? 'is-accent-txt' : ''}">${safeNum(kpi.pending_collab_count) + safeNum(kpi.conflicts_count)}</div>
+          <div class="tr-kpi-sub">待审批 ${safeNum(kpi.pending_collab_count)} · 冲突 ${safeNum(kpi.conflicts_count)} · 忌口 ${safeNum(kpi.diet_special_count)}</div>
         </div>
       </section>
 
@@ -232,10 +241,10 @@ export function renderDashboardSubView(project) {
                     ${demo.top_depts.map((d) => `
                       <div class="tr-barlist-row">
                         <div class="tr-barlist-track">
-                          <div class="tr-barlist-fill" style="width:${Math.max(6, Math.round((d.count / maxDept) * 100))}%"></div>
+                          <div class="tr-barlist-fill" style="width:${clampPct(Math.round((safeNum(d.count) / maxDept) * 100), 6)}%"></div>
                           <span class="tr-barlist-name">${esc(d.name)}</span>
                         </div>
-                        <span class="tr-barlist-val">${d.count} <span class="tr-muted">(${d.pct}%)</span></span>
+                        <span class="tr-barlist-val">${safeNum(d.count)} <span class="tr-muted">(${clampPct(d.pct)}%)</span></span>
                       </div>
                     `).join('')}
                   </div>
@@ -261,9 +270,9 @@ export function renderDashboardSubView(project) {
                   <div class="tr-hotel-row">
                     <div class="tr-hotel-top">
                       <strong>${esc(h.name)}</strong>
-                      <span class="tr-muted">${h.guests} 人${h.rooms > 0 ? ` · ${h.rooms} 间` : ''} (${h.pct}%)</span>
+                      <span class="tr-muted">${safeNum(h.guests)} 人${safeNum(h.rooms) > 0 ? ` · ${safeNum(h.rooms)} 间` : ''} (${clampPct(h.pct)}%)</span>
                     </div>
-                    <div class="tr-prog-track"><div class="tr-prog-fill" style="width:${Math.max(4, h.pct)}%"></div></div>
+                    <div class="tr-prog-track"><div class="tr-prog-fill" style="width:${clampPct(h.pct, 4)}%"></div></div>
                   </div>
                 `).join('')}
               </div>
@@ -283,7 +292,7 @@ export function renderDashboardSubView(project) {
                 ${diets.map((dt) => `
                   <span class="tr-diet-pill" title="${esc((dt.guests || []).join('、'))}">
                     <strong>${esc(dt.note)}</strong>
-                    <span class="tabular">${dt.count}人</span>
+                    <span class="tabular">${safeNum(dt.count)}人</span>
                   </span>
                 `).join('')}
               </div>
@@ -331,7 +340,7 @@ export function renderDashboardSubView(project) {
                       <strong>${esc(tr.bus)}</strong>
                       <span class="tr-muted">${esc(tr.date || '')}</span>
                     </div>
-                    <span class="tr-pill is-ok tabular">${tr.count} 人</span>
+                    <span class="tr-pill is-ok tabular">${safeNum(tr.count)} 人</span>
                   </div>
                   <div class="tr-guest-pills">
                     ${(tr.guests || []).map((g) => `
@@ -365,7 +374,7 @@ export function renderDashboardSubView(project) {
                     <div class="tr-cluster-meta">
                       <span>${esc(fg.date || '')} ${esc(fg.time || '')}</span>
                     </div>
-                    <span class="tr-pill tabular">${fg.count} 人</span>
+                    <span class="tr-pill tabular">${safeNum(fg.count)} 人</span>
                   </div>
                   <div class="tr-guest-pills">
                     ${(fg.guests || []).map((g) => `

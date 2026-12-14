@@ -5,11 +5,13 @@ collaborator sessions survive restarts without ever reviving revoked tokens.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
+from typing import Iterator
 
 
 class SessionRevocationStore:
@@ -20,11 +22,19 @@ class SessionRevocationStore:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)

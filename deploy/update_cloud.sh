@@ -23,10 +23,17 @@ rollback() {
 systemctl stop zywoo-workdesk
 trap rollback ERR
 [ -d "$RELEASE/server" ] && cp -a "$RELEASE/server/." "$APP/server/"
-[ -d "$RELEASE/dist" ] && cp -a "$RELEASE/dist/." "$APP/dist/"
+if [ -d "$RELEASE/dist" ]; then
+    rm -rf "$APP/dist/assets"
+    cp -a "$RELEASE/dist/." "$APP/dist/"
+fi
 [ -d "$RELEASE/docs" ] && cp -a "$RELEASE/docs/." "$APP/docs/"
 [ -f "$RELEASE/README.md" ] && cp "$RELEASE/README.md" "$APP/"
 [ -f "$RELEASE/DEPLOY_README.md" ] && cp "$RELEASE/DEPLOY_README.md" "$APP/"
+if [ -f "$RELEASE/requirements.lock" ]; then
+    cp "$RELEASE/requirements.lock" "$APP/requirements.lock"
+    "$APP/.venv/bin/pip" install -q -r "$APP/requirements.lock"
+fi
 chown -R root:workdesk "$APP/server" "$APP/dist" "$APP/docs"
 find "$APP/server" "$APP/dist" "$APP/docs" -type d -exec chmod 750 {} +
 find "$APP/server" "$APP/dist" "$APP/docs" -type f -exec chmod 640 {} +
