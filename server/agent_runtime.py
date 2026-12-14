@@ -507,6 +507,12 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
 
 _WORKDESK_AGENT = _build_agent()
 
+_EPHEMERAL_AGENT: Agent[WorkdeskAgentDeps, str] = Agent(
+    deps_type=WorkdeskAgentDeps,
+    instructions="你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。",
+    retries=1,
+)
+
 
 def _usage_to_dict(usage: RunUsage | None) -> dict[str, int]:
     if usage is None:
@@ -585,7 +591,12 @@ def _create_openai_model(base_url: str, api_key: str, model_name: str, timeout: 
         api_key=api_key,
         http_client=http_client,
     )
-    return OpenAIChatModel(model_name, provider=provider)
+    base_prof = provider.model_profile(model_name)
+    merged_prof = dict(base_prof) if isinstance(base_prof, dict) else {}
+    # SiliconFlow and many OpenAI-compatible gateways repeat cumulative usage on every SSE chunk;
+    # setting this flag replaces (not adds) usage per chunk and remains exact for standard OpenAI/DeepSeek.
+    merged_prof["openai_chat_streaming_repeats_usage_totals"] = True
+    return OpenAIChatModel(model_name, provider=provider, profile=merged_prof)
 
 
 async def _compact_if_needed(
@@ -752,11 +763,16 @@ def stream_workdesk_agent(
                         ev_q.put({"type": "tool_done", "tool": tname})
 
             chunks: list[str] = []
-            async with _WORKDESK_AGENT.run_stream(
+            active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
+            run_instructions = instructions if deps.project_id else (
+                "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
+                + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
+            )
+            async with active_agent.run_stream(
                 user_prompt,
                 deps=deps,
                 model=model,
-                instructions=instructions,
+                instructions=run_instructions,
                 message_history=msg_history,
                 usage_limits=limits,
                 event_stream_handler=_on_event,

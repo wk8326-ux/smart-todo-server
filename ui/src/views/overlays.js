@@ -1334,6 +1334,16 @@ function renderAccountSettingsTab() {
             </label>
           </div>
 
+          <div class="lan-draft-sec">
+            <div class="lan-perm-row">
+              <span class="lan-perm-name">账号角色</span>
+              <div class="lan-perm-seg">
+                <button type="button" class="lan-seg-btn ${(draft.role || 'member') !== 'admin' ? 'is-active' : ''}" data-action="lan-set-draft-role" data-val="member">协作者</button>
+                <button type="button" class="lan-seg-btn ${draft.role === 'admin' ? 'is-active' : ''}" data-action="lan-set-draft-role" data-val="admin">管理员</button>
+              </div>
+            </div>
+          </div>
+
           ${draft.role === 'admin' ? '<p class="meta-caption">管理员可管理全部项目、板块、AI 全部权限及账号管理。</p>' : `
           <div class="lan-draft-sec">
             <div class="lan-draft-lbl">可见长期项目（仅勾选的项目对TA可见）</div>
@@ -1435,6 +1445,7 @@ function renderAccountSettingsTab() {
                 <div class="lan-acc-title-row">
                   <strong>${esc(a.display_name || a.username)}</strong>
                   <span class="meta-caption mono">@${esc(a.username)}</span>
+                  ${a.role === 'admin' ? '<span class="api-status-pill is-ok">管理员</span>' : ''}
                   ${a.enabled === false ? '<span class="lan-lock-pill">已停用</span>' : ''}
                   ${isWarn ? '<span class="lan-lock-pill" style="color:var(--warn,#f59e0b);border-color:rgba(245,158,11,0.45);">今日用量已达关注值</span>' : ''}
                 </div>

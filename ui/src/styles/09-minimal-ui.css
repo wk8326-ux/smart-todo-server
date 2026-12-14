@@ -859,16 +859,35 @@
 }
 
 .rm2-hotel-tab.rm2-hotel-card {
+  height: auto !important;
+  min-height: 76px;
   min-width: 148px;
-  padding: 11px 14px;
+  width: auto;
+  max-width: 210px;
+  padding: 10px 14px 12px;
   border: none !important;
   border-radius: var(--radius-md);
   background: var(--bg-card);
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: stretch;
+  justify-content: center;
+  gap: 5px;
+  overflow: visible;
   transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.rm2-hotel-tab.rm2-hotel-card .rm2-hotel-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  min-height: 18px;
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .rm2-hotel-tab.rm2-hotel-card:hover {
@@ -958,8 +977,223 @@
   background: var(--text-1);
 }
 
+/* Dark/Light Consistent Form Controls (Fix white-on-grey inputs in collab/drawers/modals) */
+.collab-input,
+.collab-textarea,
+.collab-select,
+.input-sm,
+.form-input,
+.form-textarea,
+.rm2-input,
+.lg-select,
+.tf-input {
+  background: var(--bg-input) !important;
+  color: var(--text-1) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-sm);
+}
+
+.collab-input::placeholder,
+.collab-textarea::placeholder,
+.form-input::placeholder,
+.form-textarea::placeholder,
+.rm2-input::placeholder,
+.tf-input::placeholder {
+  color: var(--text-3);
+}
+
+.collab-input:focus,
+.collab-textarea:focus,
+.collab-select:focus,
+.form-input:focus,
+.form-textarea:focus,
+.rm2-input:focus,
+.tf-input:focus {
+  border-color: var(--accent) !important;
+  background: var(--bg-surface) !important;
+}
+
+.collab-select option,
+.rm2-input option,
+.lg-select option {
+  background: var(--bg-popover);
+  color: var(--text-1);
+}
+
+/* Master Full-Columns Scroll & Sticky Name/Ops */
+.master-table-wrap {
+  overflow-x: auto;
+}
+
+.master-full-table {
+  min-width: max-content;
+}
+
+.master-sticky-name {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--bg-card);
+}
+
+.master-sticky-ops {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--bg-card);
+}
+
+.master-table tbody tr:hover .master-sticky-name,
+.master-table tbody tr:hover .master-sticky-ops {
+  background: var(--bg-surface);
+}
+
+.master-table tbody tr.is-cancelled-row td {
+  opacity: 0.6;
+}
+
+/* Master Column Visibility Menu */
+.master-col-menu {
+  width: 290px;
+  padding: 8px;
+}
+
+.master-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.master-col-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.master-col-opt {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.master-col-opt.is-checked {
+  color: var(--text-1);
+}
+.master-col-chk {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+/* Master Authoritative Edit Modal */
+.me-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.me-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.me-field > span {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.me-field .rm2-input {
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12.5px;
+}
+.me-sec-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+/* Strict Sheet Import Modal */
+.si-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.si-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.si-kpi {
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.si-kpi strong {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.si-kpi.is-err {
+  background: var(--danger-bg);
+}
+.si-kpi.is-err strong {
+  color: var(--danger-text);
+}
+.si-box {
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.si-box.is-err {
+  background: var(--danger-bg);
+}
+.si-box-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.si-box.is-err .si-box-title {
+  color: var(--danger-text);
+}
+.si-list {
+  max-height: 160px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.si-row {
+  line-height: 1.45;
+}
+
 /* Responsive Alignment */
 @media (max-width: 900px) {
+  .me-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .tr-kpi-grid,
   .tf-kpi-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));

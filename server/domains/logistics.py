@@ -3530,14 +3530,12 @@ class LogisticsStore:
                         ),
                     )
                     if cur is not None:
-                        had_prev = bool(old_d or old_n)
-                        real_changed = (
-                            (old_d != new_d)
-                            or (old_n.upper() != new_n.upper())
-                            or (bool(new_t) and old_t != new_t)
-                        )
+                        date_changed = bool(old_d) and bool(new_d) and (old_d != new_d)
+                        flight_changed = bool(old_n) and (old_n.upper() != new_n.upper())
+                        time_changed = bool(old_t) and bool(new_t) and (old_t != new_t)
+                        real_changed = date_changed or flight_changed or time_changed
                         sa_id = f"msa_chg_{trp_id}"
-                        if had_prev and real_changed:
+                        if real_changed:
                             dir_lbl = "返程" if direction == "departure" else "去程"
                             sa_list = self._load_meta_json(conn, "master_sync_alerts", [])
                             if not isinstance(sa_list, list):
@@ -7827,3 +7825,608 @@ class LogisticsStore:
             exported.append(str(p))
 
         return exported
+
+    # === v1.6.3 Authoritative Master Guest Upsert & Strict-Validated Sheet Import ===
+
+    @staticmethod
+    def _norm_import_gender(val: Any) -> tuple[str, str]:
+        s = str(val or "").strip()
+        if not s or s in {"-", "—", "/"}:
+            return "", ""
+        if s in {"男", "M", "m", "male", "Male", "先生"}:
+            return "男", ""
+        if s in {"女", "F", "f", "female", "Female", "女士"}:
+            return "女", ""
+        return "", f"性别值无效「{s}」（仅允许 男 / 女 / 留空）"
+
+    @staticmethod
+    def _norm_import_date(val: Any, col_label: str) -> tuple[str, str]:
+        if val is None:
+            return "", ""
+        if hasattr(val, "strftime"):
+            try:
+                return val.strftime("%Y-%m-%d"), ""
+            except Exception:
+                pass
+        s = str(val).strip()
+        if not s or s in {"-", "—", "/", "待定"}:
+            return "", ""
+        s_clean = s.split(" ")[0].replace("/", "-").replace(".", "-").replace("年", "-").replace("月", "-").replace("日", "")
+        m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s_clean)
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 2000 <= y <= 2100 and 1 <= mo <= 12 and 1 <= d <= 31:
+                return f"{y:04d}-{mo:02d}-{d:02d}", ""
+        m2 = re.match(r"^(\d{1,2})-(\d{1,2})$", s_clean)
+        if m2:
+            mo, d = int(m2.group(1)), int(m2.group(2))
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                yr = datetime.now().year
+                return f"{yr:04d}-{mo:02d}-{d:02d}", ""
+        return "", f"{col_label}格式无效「{s}」（应为 YYYY-MM-DD，如 2026-12-24）"
+
+    @staticmethod
+    def _norm_import_attendance(val: Any) -> tuple[str, str]:
+        s = str(val or "").strip()
+        if not s or s in {"-", "—"}:
+            return "", ""
+        sl = s.lower()
+        if sl in {"confirmed", "active", "normal", "正常", "正常出席", "确认", "已确认", "成行", "有效"}:
+            return "confirmed", ""
+        if sl in {"cancelled", "canceled", "未成行", "取消", "已取消", "不参加", "退团"}:
+            return "cancelled", ""
+        return "", f"出席状态无效「{s}」（仅允许 正常出席 / 未成行）"
+
+    @staticmethod
+    def _norm_import_staff(val: Any) -> tuple[int | None, str]:
+        if val is None:
+            return None, ""
+        s = str(val).strip()
+        if not s or s in {"-", "—"}:
+            return None, ""
+        sl = s.lower()
+        if sl in {"1", "true", "yes", "是", "员工", "工作人员", "内部", "内部员工"}:
+            return 1, ""
+        if sl in {"0", "false", "no", "否", "客户", "嘉宾", "外部", "外部嘉宾"}:
+            return 0, ""
+        return None, f"人员类型无效「{s}」（仅允许 员工 / 嘉宾 / 是 / 否）"
+
+    @staticmethod
+    def _norm_import_mobile(val: Any) -> tuple[str, str]:
+        if val is None:
+            return "", ""
+        if isinstance(val, float) and val.is_integer():
+            s = str(int(val))
+        else:
+            s = str(val).strip()
+        if not s or s in {"-", "—", "待补", "/"}:
+            return "", ""
+        if re.search(r"[\u4e00-\u9fff]", s):
+            return "", f"手机号格式异常「{s}」（不能包含汉字）"
+        cleaned = re.sub(r"[\s\-()（）]+", "", s)
+        if not re.match(r"^\+?\d{7,15}$", cleaned):
+            return "", f"手机号格式异常「{s}」（应为 7~15 位数字）"
+        return cleaned, ""
+
+    def upsert_master_guest(
+        self,
+        task_id: str,
+        payload: dict[str, Any],
+        *,
+        actor: str = "汇总表权威维护",
+    ) -> dict[str, Any]:
+        """Authoritative single-guest upsert from Master table: writes guests + arrival/departure trips directly."""
+        if not isinstance(payload, dict):
+            raise ValueError("参数无效")
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("姓名不能为空")
+        dept = str(payload.get("dept") or "").strip()
+        gender, g_err = self._norm_import_gender(payload.get("gender"))
+        if g_err:
+            raise ValueError(g_err)
+        mobile, m_err = self._norm_import_mobile(payload.get("mobile"))
+        if m_err:
+            raise ValueError(m_err)
+        id_card = str(payload.get("id_card") or "").strip()
+        vip_level = str(payload.get("vip_level") or "").strip()
+        diet_note = str(payload.get("diet_note") or "").strip()
+        inviter = str(payload.get("inviter") or "").strip()
+        inviter_phone = str(payload.get("inviter_phone") or "").strip()
+        source_note = str(payload.get("source_note") or "").strip()
+
+        staff_val, st_err = self._norm_import_staff(payload.get("is_staff"))
+        if st_err:
+            raise ValueError(st_err)
+        att_val, att_err = self._norm_import_attendance(payload.get("attendance_status"))
+        if att_err:
+            raise ValueError(att_err)
+        attendance_status = att_val or "confirmed"
+
+        arr_date, ad_err = self._norm_import_date(payload.get("arr_date"), "去程日期")
+        if ad_err:
+            raise ValueError(ad_err)
+        dep_date, dd_err = self._norm_import_date(payload.get("dep_date"), "返程日期")
+        if dd_err:
+            raise ValueError(dd_err)
+        arr_flight = str(payload.get("arr_flight") or "").strip().upper()
+        arr_time = str(payload.get("arr_time") or "").strip()
+        arr_route = str(payload.get("arr_route") or "").strip()
+        arr_remark = str(payload.get("arr_remark") or "").strip()
+        dep_flight = str(payload.get("dep_flight") or "").strip().upper()
+        dep_time = str(payload.get("dep_time") or "").strip()
+        dep_route = str(payload.get("dep_route") or "").strip()
+        dep_remark = str(payload.get("dep_remark") or "").strip()
+
+        now = _now_iso()
+        req_gid = str(payload.get("guest_id") or "").strip()
+
+        with self._connect(task_id) as conn:
+            existing = None
+            if req_gid:
+                existing = conn.execute("SELECT * FROM guests WHERE guest_id = ?", (req_gid,)).fetchone()
+            gid = req_gid if existing else (req_gid or _make_guest_id(name, dept))
+            is_new = existing is None
+            eff_staff = (staff_val if staff_val is not None else (int(existing["is_staff"] or 0) if existing else 0))
+            eff_note = source_note or (str(existing["source_note"] or "") if existing else actor)
+
+            conn.execute(
+                """
+                INSERT INTO guests(
+                    guest_id, name, dept, gender, mobile, id_card, is_staff, vip_level,
+                    diet_note, inviter, inviter_phone, status, attendance_status,
+                    review_state, source_note, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 'human_edited', ?, ?)
+                ON CONFLICT(guest_id) DO UPDATE SET
+                    name=excluded.name,
+                    dept=excluded.dept,
+                    gender=excluded.gender,
+                    mobile=excluded.mobile,
+                    id_card=excluded.id_card,
+                    is_staff=excluded.is_staff,
+                    vip_level=excluded.vip_level,
+                    diet_note=excluded.diet_note,
+                    inviter=excluded.inviter,
+                    inviter_phone=excluded.inviter_phone,
+                    attendance_status=excluded.attendance_status,
+                    review_state='human_edited',
+                    source_note=excluded.source_note,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    gid, name, dept, gender, mobile, id_card, eff_staff, vip_level,
+                    diet_note, inviter, inviter_phone, attendance_status, eff_note, now,
+                ),
+            )
+
+            # Upsert arrival / departure trips when any trip field was provided in payload
+            for direction, prefix, d_val, f_val, t_val, r_val, rk_val in (
+                ("arrival", "arr", arr_date, arr_flight, arr_time, arr_route, arr_remark),
+                ("departure", "dep", dep_date, dep_flight, dep_time, dep_route, dep_remark),
+            ):
+                has_keys = any(f"{prefix}_{k}" in payload for k in ("date", "flight", "time", "route", "remark"))
+                if not has_keys:
+                    continue
+                trp_id = f"trp_{prefix}_{gid}"
+                cur_t = conn.execute("SELECT * FROM trips WHERE guest_id = ? AND direction = ?", (gid, direction)).fetchone()
+                if not (d_val or f_val or t_val or r_val or rk_val):
+                    if cur_t is not None:
+                        conn.execute(
+                            """
+                            UPDATE trips SET transport_no='', trip_date='', trip_time='', eta='', route='', remark='',
+                                parse_status='empty', review_state='human_edited', source_note=?, updated_at=?
+                            WHERE trip_id=?
+                            """,
+                            (actor, now, cur_t["trip_id"]),
+                        )
+                else:
+                    eff_tid = cur_t["trip_id"] if cur_t else trp_id
+                    eta = f"{d_val} {t_val}".strip() if (d_val or t_val) else ""
+                    p_status = "clean" if f_val else "empty"
+                    legs_json = json.dumps([{"date": d_val, "code": f_val, "is_primary": True}], ensure_ascii=False) if f_val else "[]"
+                    conn.execute(
+                        """
+                        INSERT INTO trips(
+                            trip_id, guest_id, direction, transport_no, terminal, eta,
+                            trip_date, trip_time, route, remark, raw_text, parse_status,
+                            raw_hash, legs_json, status, review_state, source_note, updated_at
+                        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 'ontime', 'human_edited', ?, ?)
+                        ON CONFLICT(trip_id) DO UPDATE SET
+                            transport_no=excluded.transport_no,
+                            eta=excluded.eta,
+                            trip_date=excluded.trip_date,
+                            trip_time=excluded.trip_time,
+                            route=excluded.route,
+                            remark=excluded.remark,
+                            raw_text=excluded.raw_text,
+                            parse_status=excluded.parse_status,
+                            legs_json=excluded.legs_json,
+                            review_state='human_edited',
+                            source_note=excluded.source_note,
+                            updated_at=excluded.updated_at
+                        """,
+                        (
+                            eff_tid, gid, direction, f_val, eta,
+                            d_val, t_val, r_val, rk_val,
+                            f"{d_val} {f_val} {t_val}".strip(), p_status, legs_json, actor, now,
+                        ),
+                    )
+
+            # Clear stale sync alerts for this guest since master was authoritatively edited
+            sa_list = self._load_meta_json(conn, "master_sync_alerts", [])
+            if isinstance(sa_list, list) and sa_list:
+                changed_sa = False
+                for a in sa_list:
+                    if isinstance(a, dict) and str(a.get("guest_id") or "") == gid and not a.get("resolved"):
+                        a["resolved"] = True
+                        a["resolved_at"] = now
+                        a["resolve_note"] = actor
+                        changed_sa = True
+                if changed_sa:
+                    self._save_meta_json(conn, "master_sync_alerts", sa_list)
+
+            if attendance_status == "cancelled":
+                self._release_guest_unsealed_assignments_conn(conn, gid, now)
+
+        return {"ok": True, "guest_id": gid, "created": is_new}
+
+    @staticmethod
+    def _parse_uploaded_tabular(file_bytes: bytes, filename: str) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
+        """Parse .xlsx/.xlsm/.csv bytes into (headers, [(excel_row_num, row_dict), ...])."""
+        import csv
+        import io
+
+        fname = str(filename or "").lower()
+        if fname.endswith(".csv"):
+            text = ""
+            for enc in ("utf-8-sig", "utf-8", "gb18030", "gbk"):
+                try:
+                    text = file_bytes.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if not text:
+                raise ValueError("无法识别 CSV 编码，请保存为 UTF-8 或 Excel (.xlsx) 后重试")
+            reader = list(csv.reader(io.StringIO(text)))
+            if not reader:
+                raise ValueError("表格为空")
+            headers = [str(c or "").strip() for c in reader[0]]
+            out_rows: list[tuple[int, dict[str, Any]]] = []
+            for idx, r in enumerate(reader[1:], start=2):
+                if not any(str(x or "").strip() for x in r):
+                    continue
+                d = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
+                out_rows.append((idx, d))
+            return [h for h in headers if h], out_rows
+
+        if not (fname.endswith(".xlsx") or fname.endswith(".xlsm")):
+            raise ValueError("仅支持 .xlsx、.xlsm 或 .csv 格式表格")
+
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+        try:
+            ws = wb.active
+            if ws is None:
+                raise ValueError("工作簿中没有有效工作表")
+            raw_rows = list(ws.iter_rows(values_only=True))
+        finally:
+            wb.close()
+
+        if not raw_rows:
+            raise ValueError("表格为空")
+        # Auto-locate header row within first 5 rows (must contain 姓名/名字)
+        header_idx = 0
+        for r_i, rr in enumerate(raw_rows[:5]):
+            vals = [str(c or "").strip() for c in rr]
+            if any(v in {"姓名", "名字", "嘉宾姓名", "人员姓名"} for v in vals):
+                header_idx = r_i
+                break
+        headers = [str(c or "").strip() for c in raw_rows[header_idx]]
+        out_rows = []
+        for idx, rr in enumerate(raw_rows[header_idx + 1 :], start=header_idx + 2):
+            if not any(c is not None and str(c).strip() != "" for c in rr):
+                continue
+            d = {headers[i]: (rr[i] if i < len(rr) else "") for i in range(len(headers)) if headers[i]}
+            out_rows.append((idx, d))
+        return [h for h in headers if h], out_rows
+
+    def preview_sheet_import(
+        self,
+        task_id: str,
+        module: str,
+        file_bytes: bytes,
+        filename: str,
+    ) -> dict[str, Any]:
+        """Strictly validate an uploaded Excel/CSV against board schema and compute add/update diff preview."""
+        mod = str(module or "master").strip().lower()
+        headers, raw_rows = self._parse_uploaded_tabular(file_bytes, filename)
+        if not headers:
+            raise ValueError("未读取到有效表头")
+
+        # Canonical field -> accepted column aliases
+        alias_map: dict[str, tuple[str, ...]] = {
+            "guest_id": ("guest_id", "人员ID", "ID"),
+            "name": ("姓名", "名字", "嘉宾姓名", "人员姓名"),
+            "dept": ("部门", "单位", "部门/单位", "所属部门", "机构"),
+            "gender": ("性别",),
+            "mobile": ("手机号", "手机", "联系电话", "电话"),
+            "id_card": ("身份证号", "身份证", "证件号"),
+            "is_staff": ("是否员工", "人员类型", "员工/嘉宾", "类型"),
+            "vip_level": ("身份/职级", "VIP等级", "VIP", "身份", "职级", "职务"),
+            "inviter": ("邀请人", "对接人"),
+            "inviter_phone": ("邀请人电话", "对接人电话"),
+            "diet_note": ("饮食禁忌/备注", "饮食禁忌", "忌口", "特殊忌口", "餐食备注"),
+            "attendance_status": ("出席状态", "成行状态", "状态"),
+            "arr_date": ("去程日期", "抵达日期", "到达日期"),
+            "arr_flight": ("去程航班/车次", "去程航班", "抵达航班", "航班/车次", "去程车次"),
+            "arr_time": ("去程时间", "去程时刻", "抵达时间", "抵达/出发时间"),
+            "arr_route": ("去程航线", "去程路线"),
+            "arr_remark": ("去程备注",),
+            "dep_date": ("返程日期", "离程日期", "出发日期"),
+            "dep_flight": ("返程航班/车次", "返程航班", "返程车次"),
+            "dep_time": ("返程时间", "返程时刻", "离程时间"),
+            "dep_route": ("返程航线", "返程路线"),
+            "dep_remark": ("返程备注",),
+            "source_note": ("备注", "说明"),
+        }
+
+        header_to_field: dict[str, str] = {}
+        matched_fields: set[str] = set()
+        for h in headers:
+            h_clean = h.strip()
+            for fkey, aliases in alias_map.items():
+                if h_clean in aliases and fkey not in matched_fields:
+                    header_to_field[h_clean] = fkey
+                    matched_fields.add(fkey)
+                    break
+
+        if "name" not in matched_fields:
+            raise ValueError(f"表头缺少必填列「姓名」（当前表头：{', '.join(headers[:12])}）")
+
+        board = self.get_board(task_id)
+        existing_guests = board.get("guests") or []
+        by_gid = {str(g.get("guest_id") or ""): g for g in existing_guests if g.get("guest_id")}
+        by_name_dept: dict[tuple[str, str], dict[str, Any]] = {}
+        by_name_list: dict[str, list[dict[str, Any]]] = {}
+        for g in existing_guests:
+            nm_k = str(g.get("name") or "").strip()
+            dp_k = str(g.get("dept") or "").strip()
+            if nm_k:
+                by_name_dept[(nm_k, dp_k)] = g
+                by_name_list.setdefault(nm_k, []).append(g)
+
+        arr_by_gid: dict[str, dict[str, Any]] = {}
+        dep_by_gid: dict[str, dict[str, Any]] = {}
+        for tr in board.get("trips") or []:
+            gid_t = str(tr.get("guest_id") or "")
+            if not gid_t:
+                continue
+            if tr.get("direction") == "departure":
+                dep_by_gid[gid_t] = tr
+            else:
+                arr_by_gid[gid_t] = tr
+
+        field_cn = {
+            "name": "姓名", "dept": "部门", "gender": "性别", "mobile": "手机号",
+            "id_card": "身份证号", "is_staff": "人员类型", "vip_level": "身份/职级",
+            "inviter": "邀请人", "inviter_phone": "邀请人电话", "diet_note": "忌口",
+            "attendance_status": "出席状态", "source_note": "备注",
+            "arr_date": "去程日期", "arr_flight": "去程航班", "arr_time": "去程时间",
+            "dep_date": "返程日期", "dep_flight": "返程航班", "dep_time": "返程时间",
+        }
+
+        errors: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
+        to_add: list[dict[str, Any]] = []
+        to_update: list[dict[str, Any]] = []
+        unchanged = 0
+        normalized_rows: list[dict[str, Any]] = []
+
+        for row_num, raw_d in raw_rows:
+            mapped: dict[str, Any] = {}
+            for h_key, fkey in header_to_field.items():
+                mapped[fkey] = raw_d.get(h_key, "")
+
+            name = str(mapped.get("name") or "").strip()
+            if not name or self._is_summary_row_name(name):
+                continue
+            dept = str(mapped.get("dept") or "").strip()
+            row_errs: list[str] = []
+
+            clean: dict[str, Any] = {"name": name}
+            if "dept" in matched_fields:
+                clean["dept"] = dept
+            if "gender" in matched_fields:
+                gv, ge = self._norm_import_gender(mapped.get("gender"))
+                if ge:
+                    row_errs.append(ge)
+                else:
+                    clean["gender"] = gv
+            if "mobile" in matched_fields:
+                mv, me = self._norm_import_mobile(mapped.get("mobile"))
+                if me:
+                    row_errs.append(me)
+                else:
+                    clean["mobile"] = mv
+            if "id_card" in matched_fields:
+                clean["id_card"] = str(mapped.get("id_card") or "").strip()
+            if "is_staff" in matched_fields:
+                sv, se = self._norm_import_staff(mapped.get("is_staff"))
+                if se:
+                    row_errs.append(se)
+                elif sv is not None:
+                    clean["is_staff"] = sv
+            if "vip_level" in matched_fields:
+                clean["vip_level"] = str(mapped.get("vip_level") or "").strip()
+            if "inviter" in matched_fields:
+                clean["inviter"] = str(mapped.get("inviter") or "").strip()
+            if "inviter_phone" in matched_fields:
+                clean["inviter_phone"] = str(mapped.get("inviter_phone") or "").strip()
+            if "diet_note" in matched_fields:
+                clean["diet_note"] = str(mapped.get("diet_note") or "").strip()
+            if "source_note" in matched_fields:
+                clean["source_note"] = str(mapped.get("source_note") or "").strip()
+            if "attendance_status" in matched_fields:
+                av, ae = self._norm_import_attendance(mapped.get("attendance_status"))
+                if ae:
+                    row_errs.append(ae)
+                elif av:
+                    clean["attendance_status"] = av
+            if "arr_date" in matched_fields:
+                dv, de = self._norm_import_date(mapped.get("arr_date"), "去程日期")
+                if de:
+                    row_errs.append(de)
+                else:
+                    clean["arr_date"] = dv
+            if "arr_flight" in matched_fields:
+                clean["arr_flight"] = str(mapped.get("arr_flight") or "").strip().upper()
+            if "arr_time" in matched_fields:
+                clean["arr_time"] = str(mapped.get("arr_time") or "").strip()
+            if "arr_route" in matched_fields:
+                clean["arr_route"] = str(mapped.get("arr_route") or "").strip()
+            if "arr_remark" in matched_fields:
+                clean["arr_remark"] = str(mapped.get("arr_remark") or "").strip()
+            if "dep_date" in matched_fields:
+                dv, de = self._norm_import_date(mapped.get("dep_date"), "返程日期")
+                if de:
+                    row_errs.append(de)
+                else:
+                    clean["dep_date"] = dv
+            if "dep_flight" in matched_fields:
+                clean["dep_flight"] = str(mapped.get("dep_flight") or "").strip().upper()
+            if "dep_time" in matched_fields:
+                clean["dep_time"] = str(mapped.get("dep_time") or "").strip()
+            if "dep_route" in matched_fields:
+                clean["dep_route"] = str(mapped.get("dep_route") or "").strip()
+            if "dep_remark" in matched_fields:
+                clean["dep_remark"] = str(mapped.get("dep_remark") or "").strip()
+
+            # Match existing guest safely
+            matched_g = None
+            raw_gid = str(mapped.get("guest_id") or "").strip()
+            if raw_gid and raw_gid in by_gid:
+                matched_g = by_gid[raw_gid]
+            elif (name, dept) in by_name_dept:
+                matched_g = by_name_dept[(name, dept)]
+            elif name in by_name_list:
+                cands = by_name_list[name]
+                if len(cands) == 1 and not dept:
+                    matched_g = cands[0]
+                elif len(cands) > 1 and not dept:
+                    row_errs.append(f"系统内存在 {len(cands)} 位重名「{name}」，请填写「部门」列以精确匹配")
+
+            if row_errs:
+                errors.append({"row": row_num, "name": name, "dept": dept, "reasons": row_errs})
+                continue
+
+            if matched_g is None:
+                if not dept and mod == "master":
+                    warnings.append({"row": row_num, "name": name, "msg": "新增人员未填写部门"})
+                to_add.append({"row": row_num, "name": name, "dept": dept})
+                normalized_rows.append(clean)
+            else:
+                gid_m = str(matched_g["guest_id"])
+                clean["guest_id"] = gid_m
+                # Keep unmentioned existing fields intact so partial-column imports never wipe other columns
+                merged_payload = {
+                    "guest_id": gid_m,
+                    "name": clean.get("name", matched_g.get("name", "")),
+                    "dept": clean["dept"] if ("dept" in clean and clean["dept"]) else matched_g.get("dept", ""),
+                    "gender": clean["gender"] if "gender" in clean else matched_g.get("gender", ""),
+                    "mobile": clean["mobile"] if "mobile" in clean else matched_g.get("mobile", ""),
+                    "id_card": clean["id_card"] if "id_card" in clean else matched_g.get("id_card", ""),
+                    "is_staff": clean["is_staff"] if "is_staff" in clean else int(matched_g.get("is_staff") or 0),
+                    "vip_level": clean["vip_level"] if "vip_level" in clean else matched_g.get("vip_level", ""),
+                    "inviter": clean["inviter"] if "inviter" in clean else matched_g.get("inviter", ""),
+                    "inviter_phone": clean["inviter_phone"] if "inviter_phone" in clean else matched_g.get("inviter_phone", ""),
+                    "diet_note": clean["diet_note"] if "diet_note" in clean else matched_g.get("diet_note", ""),
+                    "attendance_status": clean["attendance_status"] if "attendance_status" in clean else (matched_g.get("attendance_status") or "confirmed"),
+                    "source_note": clean["source_note"] if "source_note" in clean else matched_g.get("source_note", ""),
+                }
+                cur_arr = arr_by_gid.get(gid_m) or {}
+                cur_dep = dep_by_gid.get(gid_m) or {}
+                if any(k in clean for k in ("arr_date", "arr_flight", "arr_time", "arr_route", "arr_remark")):
+                    merged_payload["arr_date"] = clean.get("arr_date", cur_arr.get("trip_date", ""))
+                    merged_payload["arr_flight"] = clean.get("arr_flight", cur_arr.get("transport_no", ""))
+                    merged_payload["arr_time"] = clean.get("arr_time", cur_arr.get("trip_time", ""))
+                    merged_payload["arr_route"] = clean.get("arr_route", cur_arr.get("route", ""))
+                    merged_payload["arr_remark"] = clean.get("arr_remark", cur_arr.get("remark", ""))
+                if any(k in clean for k in ("dep_date", "dep_flight", "dep_time", "dep_route", "dep_remark")):
+                    merged_payload["dep_date"] = clean.get("dep_date", cur_dep.get("trip_date", ""))
+                    merged_payload["dep_flight"] = clean.get("dep_flight", cur_dep.get("transport_no", ""))
+                    merged_payload["dep_time"] = clean.get("dep_time", cur_dep.get("trip_time", ""))
+                    merged_payload["dep_route"] = clean.get("dep_route", cur_dep.get("route", ""))
+                    merged_payload["dep_remark"] = clean.get("dep_remark", cur_dep.get("remark", ""))
+
+                diffs: list[str] = []
+                cur_flat = {
+                    "dept": str(matched_g.get("dept") or ""),
+                    "gender": str(matched_g.get("gender") or ""),
+                    "mobile": str(matched_g.get("mobile") or ""),
+                    "id_card": str(matched_g.get("id_card") or ""),
+                    "is_staff": int(matched_g.get("is_staff") or 0),
+                    "vip_level": str(matched_g.get("vip_level") or ""),
+                    "inviter": str(matched_g.get("inviter") or ""),
+                    "inviter_phone": str(matched_g.get("inviter_phone") or ""),
+                    "diet_note": str(matched_g.get("diet_note") or ""),
+                    "attendance_status": str(matched_g.get("attendance_status") or "confirmed"),
+                    "arr_date": str(cur_arr.get("trip_date") or ""),
+                    "arr_flight": str(cur_arr.get("transport_no") or "").upper(),
+                    "arr_time": str(cur_arr.get("trip_time") or ""),
+                    "dep_date": str(cur_dep.get("trip_date") or ""),
+                    "dep_flight": str(cur_dep.get("transport_no") or "").upper(),
+                    "dep_time": str(cur_dep.get("trip_time") or ""),
+                }
+                for fk in cur_flat:
+                    if fk in clean and str(merged_payload.get(fk, "")) != str(cur_flat[fk]):
+                        diffs.append(f"{field_cn.get(fk, fk)}: {cur_flat[fk] or '空'} → {merged_payload.get(fk) or '空'}")
+
+                if diffs:
+                    to_update.append({"row": row_num, "name": name, "dept": merged_payload["dept"], "changes": diffs})
+                    normalized_rows.append(merged_payload)
+                else:
+                    unchanged += 1
+
+        return {
+            "ok": True,
+            "module": mod,
+            "filename": filename,
+            "columns_detected": [field_cn.get(f, f) for f in matched_fields if f in field_cn],
+            "total_rows": len(raw_rows),
+            "to_add_count": len(to_add),
+            "to_update_count": len(to_update),
+            "unchanged_count": unchanged,
+            "error_count": len(errors),
+            "warning_count": len(warnings),
+            "to_add": to_add[:50],
+            "to_update": to_update[:50],
+            "errors": errors[:50],
+            "warnings": warnings[:30],
+            "can_commit": len(errors) == 0 and len(normalized_rows) > 0,
+            "normalized_rows": normalized_rows,
+        }
+
+    def commit_sheet_import(
+        self,
+        task_id: str,
+        module: str,
+        rows: list[dict[str, Any]],
+        *,
+        actor: str = "标准表格导入",
+    ) -> dict[str, Any]:
+        """Atomically backup and commit strictly-validated import rows into SQLite logistics board."""
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("没有可导入的有效数据行")
+        self.backup_db(task_id, "before_sheet_import")
+        added = 0
+        updated = 0
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            res = self.upsert_master_guest(task_id, r, actor=actor)
+            if res.get("created"):
+                added += 1
+            else:
+                updated += 1
+        return {"ok": True, "module": module, "added": added, "updated": updated}

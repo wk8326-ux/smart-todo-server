@@ -1,5 +1,5 @@
 import { renderFieldReportsModal, renderLogisticsSubView, renderReconcileModal } from './logistics.js';
-import { MODULE_LABELS, renderCollabSubView, renderMasterSubView } from './chat.js';
+import { MODULE_LABELS, renderCollabSubView, renderMasterEditModal, renderMasterSubView, renderSheetImportModal } from './chat.js';
 import { renderDashboardSubView } from './dashboard.js';
 
 const STAGE_INFO = {
@@ -277,8 +277,14 @@ export function renderProjectView() {
                 <button type="button" class="pop-item" data-action="open-sheet-drawer" data-id="${esc(project.id)}" data-module="${esc(activeSubTab)}">
                   ${icon('sheet')}<span>展开表单</span>
                 </button>
+                <button type="button" class="pop-item" data-action="sheet-export-standard" data-id="${esc(project.id)}" data-module="${esc(activeSubTab)}">
+                  ${icon('exportUp')}<span>导出标准表</span>
+                </button>
+                <button type="button" class="pop-item" data-action="open-sheet-import" data-id="${esc(project.id)}" data-module="${esc(activeSubTab)}">
+                  ${icon('paperclip')}<span>校验并导入</span>
+                </button>
                 <button type="button" class="pop-item" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="${esc(activeSubTab === 'master' ? 'all' : activeSubTab)}">
-                  ${icon('exportUp')}<span>导出表格</span>
+                  ${icon('external')}<span>导出原始全表</span>
                 </button>
               ` : ''}
             </div>
@@ -295,6 +301,8 @@ export function renderProjectView() {
             : renderLogisticsSubView(project, activeSubTab)}
       ${renderFieldReportsModal(project, board)}
       ${renderReconcileModal(project, board)}
+      ${renderMasterEditModal()}
+      ${renderSheetImportModal()}
     </div>
   `;
 }

@@ -90,9 +90,9 @@ export const state = {
     activeScope: 'ephemeral',
     activeProjectId: '',
     messagesByThread: {},
-    models: ['gpt-4o-mini', 'gpt-4.1', 'gemini-2.5-flash', 'gemini-2.5-pro', 'claude-3-7-sonnet'],
-    defaultModel: 'gpt-4o-mini',
-    selectedModel: 'gpt-4o-mini',
+    models: [],
+    defaultModel: '',
+    selectedModel: '',
     selectedEffort: 'balanced',
     apiConfigured: false,
     draftText: '',
@@ -132,6 +132,19 @@ export const state = {
   },
   masterSearch: {},
   masterFilter: {},
+  masterHiddenCols: (() => {
+    try {
+      const raw = localStorage.getItem('zywoo_master_hidden_cols_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  })(),
+  masterColMenuOpen: false,
+  masterEditModal: null,
+  sheetImportModal: null,
   tripsViewMode: {},
   mealsSlotFilter: {},
   mealsSearch: {},
@@ -981,6 +994,13 @@ export function getAllowedHotelIds() {
   return new Set(list.map((x) => String(x || '').trim()).filter(Boolean));
 }
 
+export function saveMasterHiddenCols(cols) {
+  state.masterHiddenCols = Array.isArray(cols) ? cols : [];
+  try {
+    localStorage.setItem('zywoo_master_hidden_cols_v1', JSON.stringify(state.masterHiddenCols));
+  } catch {}
+}
+
 export function syncChatConfigFromOptimizer() {
   const po = state.promptOptimizer || {};
   const configured = Boolean(String(po.base_url || '').trim() && po.has_api_key);
@@ -989,13 +1009,12 @@ export function syncChatConfigFromOptimizer() {
   const fastModel = String(po.fast_model || '').trim();
   if (mainModel) {
     state.chat.defaultModel = mainModel;
-    const prevModels = Array.isArray(state.chat.models) ? state.chat.models : [];
     const merged = [];
-    for (const m of [mainModel, fastModel, ...prevModels]) {
+    for (const m of [mainModel, fastModel]) {
       if (m && !merged.includes(m)) merged.push(m);
     }
     state.chat.models = merged;
-    if (!state.chat.selectedModel || !merged.includes(state.chat.selectedModel) || state.chat.selectedModel === 'gpt-4o-mini') {
+    if (!state.chat.selectedModel || !merged.includes(state.chat.selectedModel)) {
       state.chat.selectedModel = mainModel;
     }
   }

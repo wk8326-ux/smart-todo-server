@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -690,11 +690,18 @@ document.addEventListener('click', async (ev) => {
       state.roomClearMenuOpen = false;
       render();
     }
+    if (state.masterColMenuOpen && !ev.target?.closest?.('.master-col-wrap')) {
+      state.masterColMenuOpen = false;
+      render();
+    }
     return;
   }
   const action = target.getAttribute('data-action');
   if (action !== 'toggle-l1-more' && state.l1MoreOpen) {
     state.l1MoreOpen = false;
+  }
+  if (!['master-toggle-col-menu', 'master-toggle-col', 'master-reset-cols'].includes(action || '') && state.masterColMenuOpen) {
+    state.masterColMenuOpen = false;
   }
   if (action !== 'open-drawer' && ev.target?.closest?.('[data-stop-card-click]')) {
     // Allow button inside card head right without double-opening drawer
@@ -726,6 +733,231 @@ document.addEventListener('click', async (ev) => {
       else if (tgt === 'rooms') state.roomSearchByTask[tid] = '';
       else if (tgt === 'meals') state.mealsSearch[tid] = '';
       render();
+      break;
+    }
+
+    case 'master-toggle-col-menu': {
+      state.masterColMenuOpen = !state.masterColMenuOpen;
+      render();
+      break;
+    }
+
+    case 'master-toggle-col': {
+      const col = target.getAttribute('data-col') || '';
+      if (!col) break;
+      const cur = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
+      if (cur.has(col)) cur.delete(col);
+      else cur.add(col);
+      saveMasterHiddenCols(Array.from(cur));
+      render();
+      break;
+    }
+
+    case 'master-reset-cols': {
+      saveMasterHiddenCols([]);
+      render();
+      break;
+    }
+
+    case 'open-master-edit': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const gid = target.getAttribute('data-gid') || '';
+      if (!pid) break;
+      const board = state.logisticsBoards?.[pid] || null;
+      const g = gid ? (board?.guests || []).find((x) => x.guest_id === gid) : null;
+      const arrTr = gid ? (board?.trips || []).find((t) => t.guest_id === gid && t.direction !== 'departure') : null;
+      const depTr = gid ? (board?.trips || []).find((t) => t.guest_id === gid && t.direction === 'departure') : null;
+      state.masterEditModal = {
+        projectId: pid,
+        isNew: !g,
+        guest_id: g?.guest_id || '',
+        name: g?.name || '',
+        dept: g?.dept || g?.department || '',
+        gender: g?.gender || g?.sex || '',
+        mobile: g?.mobile || g?.phone || '',
+        id_card: g?.id_card || '',
+        is_staff: Number(g?.is_staff || 0) === 1 ? '1' : '0',
+        vip_level: g?.vip_level || '',
+        inviter: g?.inviter || '',
+        inviter_phone: g?.inviter_phone || '',
+        diet_note: g?.diet_note || '',
+        attendance_status: g?.attendance_status || 'confirmed',
+        source_note: g?.source_note || '',
+        arr_date: arrTr?.trip_date || '',
+        arr_flight: arrTr?.transport_no || '',
+        arr_time: arrTr?.trip_time || arrTr?.eta || '',
+        arr_route: arrTr?.route || '',
+        arr_remark: arrTr?.remark || '',
+        dep_date: depTr?.trip_date || '',
+        dep_flight: depTr?.transport_no || '',
+        dep_time: depTr?.trip_time || depTr?.eta || '',
+        dep_route: depTr?.route || '',
+        dep_remark: depTr?.remark || '',
+        saving: false,
+        error: '',
+      };
+      render();
+      break;
+    }
+
+    case 'close-master-edit': {
+      state.masterEditModal = null;
+      render();
+      break;
+    }
+
+    case 'save-master-edit': {
+      const mm = state.masterEditModal;
+      if (!mm || mm.saving) break;
+      document.querySelectorAll('[data-me-field]').forEach((el) => {
+        const k = el.getAttribute('data-me-field');
+        if (k && typeof el.value === 'string') mm[k] = el.value;
+      });
+      if (!String(mm.name || '').trim()) {
+        mm.error = '姓名不能为空';
+        render();
+        break;
+      }
+      mm.saving = true;
+      mm.error = '';
+      render();
+      try {
+        const resp = await fetch('/api/master/guest/upsert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            project_id: mm.projectId,
+            guest: {
+              guest_id: mm.guest_id || '',
+              name: String(mm.name || '').trim(),
+              dept: String(mm.dept || '').trim(),
+              gender: String(mm.gender || '').trim(),
+              mobile: String(mm.mobile || '').trim(),
+              id_card: String(mm.id_card || '').trim(),
+              is_staff: mm.is_staff === '1' ? 1 : 0,
+              vip_level: String(mm.vip_level || '').trim(),
+              inviter: String(mm.inviter || '').trim(),
+              inviter_phone: String(mm.inviter_phone || '').trim(),
+              diet_note: String(mm.diet_note || '').trim(),
+              attendance_status: mm.attendance_status || 'confirmed',
+              source_note: String(mm.source_note || '').trim(),
+              arr_date: String(mm.arr_date || '').trim(),
+              arr_flight: String(mm.arr_flight || '').trim(),
+              arr_time: String(mm.arr_time || '').trim(),
+              arr_route: String(mm.arr_route || '').trim(),
+              arr_remark: String(mm.arr_remark || '').trim(),
+              dep_date: String(mm.dep_date || '').trim(),
+              dep_flight: String(mm.dep_flight || '').trim(),
+              dep_time: String(mm.dep_time || '').trim(),
+              dep_route: String(mm.dep_route || '').trim(),
+              dep_remark: String(mm.dep_remark || '').trim(),
+            },
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          mm.saving = false;
+          mm.error = data.error || '保存失败';
+          render();
+          break;
+        }
+        if (data.logistics_board) {
+          state.logisticsBoards[mm.projectId] = data.logistics_board;
+        }
+        state.masterEditModal = null;
+        showToast(mm.isNew ? `已新增「${mm.name}」并同步全模块` : `已保存「${mm.name}」并同步全模块`, 'check');
+        render();
+      } catch (err) {
+        mm.saving = false;
+        mm.error = err?.message || '网络异常';
+        render();
+      }
+      break;
+    }
+
+    case 'sheet-export-standard': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mod = target.getAttribute('data-module') || 'master';
+      if (!pid) break;
+      const url = `/api/module/sheet/export?project_id=${encodeURIComponent(pid)}&module=${encodeURIComponent(mod)}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('正在下载标准 Excel 表格（修改后可直接导入回写）', 'check');
+      break;
+    }
+
+    case 'open-sheet-import': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mod = target.getAttribute('data-module') || 'master';
+      if (!pid) break;
+      state.sheetImportModal = {
+        projectId: pid,
+        module: mod,
+        loading: false,
+        committing: false,
+        preview: null,
+        error: '',
+      };
+      render();
+      break;
+    }
+
+    case 'close-sheet-import': {
+      state.sheetImportModal = null;
+      render();
+      break;
+    }
+
+    case 'sheet-import-pick-file': {
+      document.getElementById('sheetImportFileInput')?.click();
+      break;
+    }
+
+    case 'sheet-import-commit': {
+      const im = state.sheetImportModal;
+      if (!im || im.committing || !im.preview?.can_commit) break;
+      im.committing = true;
+      im.error = '';
+      render();
+      try {
+        const resp = await fetch('/api/module/sheet/import_commit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            project_id: im.projectId,
+            module: im.module,
+            rows: im.preview.normalized_rows || [],
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          im.committing = false;
+          im.error = data.error || '导入写入失败';
+          render();
+          break;
+        }
+        if (data.logistics_board) {
+          state.logisticsBoards[im.projectId] = data.logistics_board;
+        }
+        const addC = Number(data.added || 0);
+        const updC = Number(data.updated || 0);
+        state.sheetImportModal = null;
+        showToast(`导入成功：新增 ${addC} 人，更新 ${updC} 人（已自动备份并同步全模块）`, 'check');
+        if (state.sheetDrawer?.open && state.sheetDrawer.projectId === im.projectId) {
+          loadModuleSheet(im.projectId, state.sheetDrawer.module);
+        }
+        render();
+      } catch (err) {
+        im.committing = false;
+        im.error = err?.message || '网络异常';
+        render();
+      }
       break;
     }
     case 'toggle-mobile-nav':
@@ -1360,6 +1592,17 @@ document.addEventListener('click', async (ev) => {
       const k = target.getAttribute('data-key') || '';
       const v = target.getAttribute('data-val') || 'none';
       state.lanAccountDraft.permissions = { ...(state.lanAccountDraft.permissions || {}), [k]: v };
+      render();
+      break;
+    }
+
+    case 'lan-set-draft-role': {
+      if (!state.lanAccountDraft) return;
+      const v = target.getAttribute('data-val') === 'admin' ? 'admin' : 'member';
+      state.lanAccountDraft.role = v;
+      if (v === 'admin') {
+        state.lanAccountDraft.ai_access = 'propose';
+      }
       render();
       break;
     }
@@ -5586,7 +5829,16 @@ document.addEventListener('keydown', async (ev) => {
 
   if (ev.key === 'Escape') {
     hideTip();
-    if (state.l1MoreOpen) {
+    if (state.masterEditModal) {
+      state.masterEditModal = null;
+      render();
+    } else if (state.sheetImportModal) {
+      state.sheetImportModal = null;
+      render();
+    } else if (state.masterColMenuOpen) {
+      state.masterColMenuOpen = false;
+      render();
+    } else if (state.l1MoreOpen) {
       state.l1MoreOpen = false;
       render();
     } else if (state.themeMenuOpen) {
@@ -7176,10 +7428,14 @@ async function loadChatThreads() {
     const data = await resp.json();
     state.chat.loaded = true;
     state.chat.threads = Array.isArray(data.threads) ? data.threads : [];
-    if (Array.isArray(data.models) && data.models.length > 0) state.chat.models = data.models;
+    if (Array.isArray(data.models) && data.models.length > 0) {
+      state.chat.models = data.models;
+    }
     if (data.default_model) {
       state.chat.defaultModel = data.default_model;
-      if (!state.chat.selectedModel) state.chat.selectedModel = data.default_model;
+      if (!state.chat.selectedModel || (Array.isArray(data.models) && data.models.length > 0 && !data.models.includes(state.chat.selectedModel))) {
+        state.chat.selectedModel = data.default_model;
+      }
     }
     state.chat.apiConfigured = Boolean(data.api_configured);
     render();
@@ -7622,6 +7878,66 @@ document.addEventListener('input', (ev) => {
       state.transferSearch[pid] = el.value;
       render();
       restoreFocus(`input[data-field="transfer-search"][data-id="${pid}"]`);
+    }
+  }
+});
+
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  const mf = el?.getAttribute?.('data-me-field');
+  if (mf && state.masterEditModal) {
+    state.masterEditModal[mf] = el.value;
+  }
+});
+
+document.addEventListener('change', async (ev) => {
+  const el = ev.target;
+  const mf = el?.getAttribute?.('data-me-field');
+  if (mf && state.masterEditModal) {
+    state.masterEditModal[mf] = el.value;
+    return;
+  }
+  if (el?.id === 'sheetImportFileInput' && el.files?.length && state.sheetImportModal) {
+    const file = el.files[0];
+    const im = state.sheetImportModal;
+    im.loading = true;
+    im.error = '';
+    im.preview = null;
+    render();
+    try {
+      const dataB64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const s = String(reader.result || '');
+          const idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        reader.onerror = () => reject(new Error('读取本地文件失败'));
+        reader.readAsDataURL(file);
+      });
+      const resp = await fetch('/api/module/sheet/import_preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          project_id: im.projectId,
+          module: im.module,
+          filename: file.name,
+          data_b64: dataB64,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        im.error = data.error || '解析或校验表格失败';
+      } else {
+        im.preview = data;
+      }
+    } catch (err) {
+      im.error = err?.message || '上传解析失败';
+    } finally {
+      im.loading = false;
+      el.value = '';
+      render();
     }
   }
 });

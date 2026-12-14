@@ -331,6 +331,27 @@ export function renderChatView() {
   `;
 }
 
+export const MASTER_COLUMNS = [
+  { key: 'dept', label: '部门' },
+  { key: 'gender', label: '性别' },
+  { key: 'mobile', label: '手机号' },
+  { key: 'id_card', label: '身份证号' },
+  { key: 'is_staff', label: '人员类型' },
+  { key: 'vip_level', label: '身份/VIP' },
+  { key: 'inviter', label: '邀请人' },
+  { key: 'arr_date', label: '去程日期' },
+  { key: 'arr_flight', label: '去程航班' },
+  { key: 'arr_time', label: '去程时刻' },
+  { key: 'dep_date', label: '返程日期' },
+  { key: 'dep_flight', label: '返程航班' },
+  { key: 'dep_time', label: '返程时刻' },
+  { key: 'hotel', label: '酒店/房号' },
+  { key: 'diet', label: '忌口' },
+  { key: 'attendance', label: '出席状态' },
+  { key: 'score', label: '完整度' },
+  { key: 'note', label: '备注' },
+];
+
 export function renderMasterSubView(project) {
   const pid = project.id;
   const board = state.logisticsBoards?.[pid] || null;
@@ -338,37 +359,59 @@ export function renderMasterSubView(project) {
   const trips = Array.isArray(board?.trips) ? board.trips : [];
   const rooms = Array.isArray(board?.rooms) ? board.rooms : [];
   const conflicts = Array.isArray(board?.conflicts) ? board.conflicts : [];
+  const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
   const counts = board?.counts || { total: guests.length, missing_trip: 0, unassigned_room: 0, conflicts: 0 };
+  const canEditMaster = !isLanGuest() || getSubTabPerm('master') === 'edit';
 
-  const arrTripSet = new Set();
+  const arrTripByGuest = {};
+  const depTripByGuest = {};
   for (const tr of trips) {
-    if (tr && tr.direction !== 'departure' && tr.transport_no) arrTripSet.add(tr.guest_id);
+    if (!tr || !tr.guest_id) continue;
+    if (tr.direction === 'departure') depTripByGuest[tr.guest_id] = tr;
+    else arrTripByGuest[tr.guest_id] = tr;
+  }
+  const hotelNameById = {};
+  for (const h of (board?.hotels_config || board?.hotels || [])) {
+    if (h?.id && h?.name) hotelNameById[h.id] = h.name;
   }
   const roomByGuest = {};
   for (const rm of rooms) {
+    const lbl = [rm.hotel_name || rm.hotel || hotelNameById[rm.hotel_id] || '', rm.room_no || ''].filter(Boolean).join(' · ');
     for (const sl of (rm.slots || [])) {
       if (sl.type === 'guest' && sl.guest_id) {
-        roomByGuest[sl.guest_id] = rm.hotel || rm.room_no || '已分房';
+        roomByGuest[sl.guest_id] = lbl || '已分房';
       }
     }
   }
-  const conflictGuestSet = new Set();
+  const conflictDescByGuest = {};
   for (const c of conflicts) {
-    if (c && c.target_id) conflictGuestSet.add(c.target_id);
+    if (c && c.target_id) {
+      if (!conflictDescByGuest[c.target_id]) conflictDescByGuest[c.target_id] = [];
+      conflictDescByGuest[c.target_id].push(c.desc || c.message || '存在异常');
+    }
   }
 
   const enriched = guests.map((g) => {
     const gid = g.guest_id || '';
     const phone = String(g.mobile || g.phone || '').trim();
-    const arrF = String(g.arrival?.flight || g.arr_flight || '').trim();
-    const hasTrip = Boolean(arrF || arrTripSet.has(gid) || g.self_travel);
-    const hotelLbl = String(roomByGuest[gid] || g.hotel || g.hotel_name || '').trim();
+    const arrTr = arrTripByGuest[gid] || null;
+    const depTr = depTripByGuest[gid] || null;
+    const arrDate = String(arrTr?.trip_date || g.arrival?.date || g.arr_date || '').trim();
+    const arrF = String(arrTr?.transport_no || g.arrival?.flight || g.arr_flight || '').trim();
+    const arrTime = String(arrTr?.trip_time || arrTr?.eta || g.arrival?.time || g.arr_time || '').trim();
+    const depDate = String(depTr?.trip_date || g.departure?.date || g.dep_date || '').trim();
+    const depF = String(depTr?.transport_no || g.departure?.flight || g.dep_flight || '').trim();
+    const depTime = String(depTr?.trip_time || depTr?.eta || g.departure?.time || g.dep_time || '').trim();
+    const hasTrip = Boolean(arrF || g.self_travel);
+    const hotelLbl = String(roomByGuest[gid] || g.hotel || g.hotel_name || hotelNameById[g.assigned_hotel_id] || '').trim();
     const hasRoom = Boolean(hotelLbl);
     const hasPhone = Boolean(phone);
     const hasDept = Boolean(String(g.dept || g.department || '').trim());
-    const isVip = Boolean(g.is_vip || /vip|重要|领导|嘉宾/i.test(`${g.role || ''} ${g.title || ''} ${g.tags || ''} ${g.note || ''}`));
+    const vipText = String(g.vip_level || g.role || g.title || '').trim();
+    const isVip = Boolean(g.is_vip || /vip|重要|领导/i.test(`${vipText} ${g.tags || ''}`));
     const diet = String(g.diet_note || g.diet || '').trim();
-    const hasConflict = conflictGuestSet.has(gid);
+    const cfList = conflictDescByGuest[gid] || [];
+    const hasConflict = cfList.length > 0;
     const isCancelled = (g.attendance_status || 'confirmed') === 'cancelled';
 
     const missing = [];
@@ -377,7 +420,11 @@ export function renderMasterSubView(project) {
     if (!isCancelled && !hasTrip) missing.push('缺航班');
     if (!isCancelled && !hasRoom) missing.push('缺分房');
     const score = 4 - missing.length;
-    return { g, gid, phone, arrF, hasTrip, hotelLbl, hasRoom, hasPhone, isVip, diet, hasConflict, isCancelled, missing, score };
+    return {
+      g, gid, phone, arrDate, arrF, arrTime, depDate, depF, depTime,
+      hasTrip, hotelLbl, hasRoom, hasPhone, isVip, vipText, diet,
+      hasConflict, cfTip: cfList.join('；'), isCancelled, missing, score,
+    };
   });
 
   const activeList = enriched.filter((x) => !x.isCancelled);
@@ -399,18 +446,21 @@ export function renderMasterSubView(project) {
     if (filterKey === 'diet' && !x.diet) return false;
     if (filterKey === 'conflict' && !x.hasConflict) return false;
     if (q) {
-      const hay = `${x.g.name || ''} ${x.g.dept || x.g.department || ''} ${x.phone} ${x.g.role || ''} ${x.diet} ${x.g.note || ''}`.toLowerCase();
+      const hay = `${x.g.name || ''} ${x.g.dept || x.g.department || ''} ${x.phone} ${x.arrF} ${x.depF} ${x.hotelLbl} ${x.g.inviter || ''} ${x.vipText} ${x.diet} ${x.g.source_note || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  // Exception-first sorting: conflicts & missing fields bubble to top
   filtered.sort((a, b) => {
     if (a.hasConflict !== b.hasConflict) return a.hasConflict ? -1 : 1;
     if (a.score !== b.score) return a.score - b.score;
     return String(a.g.name || '').localeCompare(String(b.g.name || ''), 'zh-Hans-CN');
   });
+
+  const hiddenSet = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
+  const visibleCols = MASTER_COLUMNS.filter((c) => !hiddenSet.has(c.key));
+  const colMenuOpen = Boolean(state.masterColMenuOpen);
 
   const triageBtn = (key, label, cnt, warn = false) => `
     <button type="button" class="tag-tab ${filterKey === key ? 'is-active' : ''} ${warn && cnt > 0 ? 'is-warn' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
@@ -418,6 +468,40 @@ export function renderMasterSubView(project) {
     </button>
   `;
   const masterQ = String(state.masterSearch?.[pid] || '');
+
+  const renderCell = (colKey, x) => {
+    switch (colKey) {
+      case 'dept': return `<td class="lg-nowrap">${esc(x.g.dept || x.g.department || '—')}</td>`;
+      case 'gender': return `<td class="lg-nowrap">${esc(x.g.gender || x.g.sex || '—')}</td>`;
+      case 'mobile': return `<td class="tabular lg-nowrap">${x.phone ? esc(x.phone) : '<span class="mv-miss-txt">待补</span>'}</td>`;
+      case 'id_card': return `<td class="tabular lg-nowrap">${esc(x.g.id_card || '—')}</td>`;
+      case 'is_staff': return `<td class="lg-nowrap">${Number(x.g.is_staff || 0) === 1 ? '<span class="mv-tag">员工</span>' : '<span class="meta-caption">嘉宾</span>'}</td>`;
+      case 'vip_level': return `<td class="lg-nowrap">${x.vipText ? `<span class="mv-tag ${x.isVip ? 'is-vip' : ''}">${esc(x.vipText)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
+      case 'inviter': return `<td class="lg-nowrap">${esc(x.g.inviter || '—')}${x.g.inviter_phone ? ` <span class="meta-caption tabular">${esc(x.g.inviter_phone)}</span>` : ''}</td>`;
+      case 'arr_date': return `<td class="tabular lg-nowrap">${esc(x.arrDate || '—')}</td>`;
+      case 'arr_flight': return `<td class="tabular lg-nowrap">${x.arrF ? `<strong>${esc(x.arrF)}</strong>` : '<span class="mv-miss-txt">待补</span>'}</td>`;
+      case 'arr_time': return `<td class="tabular lg-nowrap">${esc(x.arrTime || '—')}</td>`;
+      case 'dep_date': return `<td class="tabular lg-nowrap">${esc(x.depDate || '—')}</td>`;
+      case 'dep_flight': return `<td class="tabular lg-nowrap">${x.depF ? `<strong>${esc(x.depF)}</strong>` : '<span class="meta-caption">—</span>'}</td>`;
+      case 'dep_time': return `<td class="tabular lg-nowrap">${esc(x.depTime || '—')}</td>`;
+      case 'hotel': return `<td class="lg-nowrap">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</td>`;
+      case 'diet': return `<td class="lg-nowrap">${x.diet ? `<span class="mv-tag is-diet">${esc(x.diet)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
+      case 'attendance': return `<td class="lg-nowrap">${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : '<span class="meta-caption">正常</span>'}</td>`;
+      case 'score': {
+        const pct = Math.round((x.score / 4) * 100);
+        return `
+          <td class="lg-nowrap">
+            <div class="mv-score-wrap">
+              <div class="mv-score-bar"><div class="mv-score-fill ${x.score === 4 ? 'is-ok' : 'is-warn'}" style="width:${pct}%"></div></div>
+              <span class="meta-caption tabular">${x.score}/4</span>
+            </div>
+          </td>
+        `;
+      }
+      case 'note': return `<td class="master-note-cell">${esc(x.g.source_note || x.g.note || x.g.remarks || '—')}</td>`;
+      default: return '<td>—</td>';
+    }
+  };
 
   return `
     <div class="master-view">
@@ -441,12 +525,47 @@ export function renderMasterSubView(project) {
               class="search-input"
               data-field="master-search"
               data-id="${esc(pid)}"
-              placeholder="搜姓名 / 部门 / 手机号…"
+              placeholder="搜姓名 / 部门 / 手机号 / 航班…"
               value="${esc(masterQ)}"
               aria-label="搜索汇总表"
             />
             ${masterQ ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="master" data-id="${esc(pid)}" aria-label="清空">${icon('close')}</button>` : ''}
           </div>
+          ${canEditMaster && syncAlerts.length > 0 ? `
+            <button type="button" class="lg-act-btn is-warn-soft" data-action="resolve-all-sync-alerts" data-id="${esc(pid)}" data-tip="确认并消除全部 ${syncAlerts.length} 条历史同步变动提醒">
+              ${icon('checkSm')}<span>消标 (${syncAlerts.length})</span>
+            </button>
+          ` : ''}
+          <div class="menu-wrap master-col-wrap">
+            <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列">
+              ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${MASTER_COLUMNS.length - hiddenSet.size}/${MASTER_COLUMNS.length})` : ''}</span>
+            </button>
+            <div class="popover-menu master-col-menu ${colMenuOpen ? 'is-open' : ''}" data-stop-prop="1">
+              <div class="master-col-head">
+                <span>选择展示字段</span>
+                ${hiddenSet.size > 0 ? `<button type="button" class="btn-ghost-xs" data-action="master-reset-cols">全部显示</button>` : ''}
+              </div>
+              <div class="master-col-grid">
+                ${MASTER_COLUMNS.map((c) => {
+                  const visible = !hiddenSet.has(c.key);
+                  return `
+                    <button type="button" class="pop-item master-col-opt ${visible ? 'is-checked' : ''}" data-action="master-toggle-col" data-col="${esc(c.key)}">
+                      <span class="master-col-chk">${visible ? icon('checkSm') : ''}</span>
+                      <span>${esc(c.label)}</span>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+          ${canEditMaster ? `
+            <button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master" data-tip="导出修改后严格校验导入回写">
+              ${icon('paperclip')}<span>导入</span>
+            </button>
+            <button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="" data-tip="直接在汇总表新增人员（权威落库）">
+              ${icon('plus')}<span>新增</span>
+            </button>
+          ` : ''}
         </div>
       </section>
 
@@ -455,70 +574,211 @@ export function renderMasterSubView(project) {
         ${filtered.length === 0 ? `
           <div class="collab-empty">
             <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无异常或匹配人员。'}</p>
-            <p class="collab-empty-sub">点击右上角「展开表单」可按字段规范导入或导出汇总表，也可以直接在项目会话中让 Agent 协助整理。</p>
+            <p class="collab-empty-sub">点击右上角「导入」上传标准表格，或点「新增」直接录入人员。</p>
           </div>
         ` : `
-          <table class="master-table">
+          <table class="master-table master-full-table">
             <thead>
               <tr>
-                <th>姓名 / 身份</th>
-                <th>部门</th>
-                <th>手机号</th>
-                <th>信息完整度</th>
-                <th>航班与住宿</th>
-                <th>忌口 / 备注</th>
-                <th style="text-align:right;">协同</th>
+                <th class="master-sticky-name">姓名</th>
+                ${visibleCols.map((c) => `<th class="lg-nowrap">${esc(c.label)}</th>`).join('')}
+                <th class="master-sticky-ops" style="text-align:right;">操作</th>
               </tr>
             </thead>
             <tbody>
-              ${filtered.slice(0, 200).map((x) => {
-                const pct = Math.round((x.score / 4) * 100);
-                return `
-                  <tr class="${x.hasConflict ? 'is-conflict-row' : ''}">
-                    <td>
-                      <div class="mv-name-cell">
-                        <strong>${esc(x.g.name || '')}</strong>
-                        ${x.g.sex || x.g.gender ? `<span class="meta-caption">${esc(x.g.sex || x.g.gender)}</span>` : ''}
-                        ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
-                        ${x.hasConflict ? '<span class="mv-tag is-err">冲突</span>' : ''}
-                      </div>
-                    </td>
-                    <td>${esc(x.g.dept || x.g.department || '—')}</td>
-                    <td class="tabular">${x.phone ? esc(x.phone) : '<span class="mv-miss-txt">待补</span>'}</td>
-                    <td>
-                      <div class="mv-score-wrap">
-                        <div class="mv-score-bar"><div class="mv-score-fill ${x.score === 4 ? 'is-ok' : 'is-warn'}" style="width:${pct}%"></div></div>
-                        <span class="meta-caption tabular">${x.score}/4</span>
-                        ${x.missing.length ? `<div class="mv-miss-tags">${x.missing.map((m) => `<span class="mv-miss-tag">${m}</span>`).join('')}</div>` : ''}
-                      </div>
-                    </td>
-                    <td>
-                      <div class="mv-status-pair">
-                        ${x.hasTrip ? `<span class="collab-badge is-ok">${esc(x.arrF || '已就绪')}</span>` : '<span class="collab-badge is-pending">待补航班</span>'}
-                        ${x.hasRoom ? `<span class="collab-badge is-ok">${esc(x.hotelLbl)}</span>` : '<span class="collab-badge is-pending">待分房</span>'}
-                      </div>
-                    </td>
-                    <td class="master-note-cell">
-                      ${x.diet ? `<span class="mv-tag is-diet">忌口：${esc(x.diet)}</span> ` : ''}
-                      <span>${esc(x.g.note || x.g.remarks || '')}</span>
-                    </td>
-                    <td style="text-align:right;">
+              ${filtered.slice(0, 300).map((x) => `
+                <tr class="${x.hasConflict ? 'is-conflict-row' : ''} ${x.isCancelled ? 'is-cancelled-row' : ''}">
+                  <td class="master-sticky-name lg-nowrap">
+                    <div class="mv-name-cell">
+                      <strong>${esc(x.g.name || '')}</strong>
+                      ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
+                      ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
+                    </div>
+                  </td>
+                  ${visibleCols.map((c) => renderCell(c.key, x)).join('')}
+                  <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
+                    ${canEditMaster ? `
                       <button
                         type="button"
                         class="btn-ghost-xs"
-                        data-action="master-propose-collab"
+                        data-action="open-master-edit"
                         data-id="${esc(pid)}"
-                        data-entity="${esc(`${x.g.name || ''}${x.g.dept ? `（${x.g.dept}）` : ''}`)}"
-                        data-tip="针对该人员发起跨模块变更提案"
-                      >发起变更</button>
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
+                        data-gid="${esc(x.gid)}"
+                        data-tip="权威编辑并直接同步至各模块"
+                      >编辑</button>
+                    ` : ''}
+                    <button
+                      type="button"
+                      class="btn-ghost-xs"
+                      data-action="master-propose-collab"
+                      data-id="${esc(pid)}"
+                      data-entity="${esc(`${x.g.name || ''}${x.g.dept ? `（${x.g.dept}）` : ''}`)}"
+                      data-tip="发起跨模块审批流提案"
+                    >协同</button>
+                  </td>
+                </tr>
+              `).join('')}
             </tbody>
           </table>
         `}
       </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderMasterEditModal() {
+  const mm = state.masterEditModal;
+  if (!mm) return '';
+  return `
+    <div class="modal-backdrop" data-action="close-master-edit"></div>
+    <div class="modal-card modal-card-wide" role="dialog" aria-label="${mm.isNew ? '新增人员' : '编辑人员'}">
+      <div class="modal-head">
+        <h3>${mm.isNew ? '汇总表 · 新增人员' : `汇总表 · 权威编辑 · ${esc(mm.name || '')}`}</h3>
+        <button type="button" class="icon-btn-sm" data-action="close-master-edit">${icon('close')}</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="meta-caption">汇总表为最高权威数据源，保存后将直接更新人员与去/返程航班并实时同步至接送机、住宿与餐食模块。</div>
+        ${mm.error ? `<div class="lan-login-err">${icon('alert')} <span>${esc(mm.error)}</span></div>` : ''}
+        <div class="me-grid">
+          <label class="me-field"><span>姓名 *</span><input type="text" class="rm2-input" data-me-field="name" value="${esc(mm.name || '')}" placeholder="必填" /></label>
+          <label class="me-field"><span>部门</span><input type="text" class="rm2-input" data-me-field="dept" value="${esc(mm.dept || '')}" placeholder="如：公益四部" /></label>
+          <label class="me-field">
+            <span>性别</span>
+            <select class="rm2-input" data-me-field="gender">
+              <option value="" ${!mm.gender ? 'selected' : ''}>未填</option>
+              <option value="男" ${mm.gender === '男' ? 'selected' : ''}>男</option>
+              <option value="女" ${mm.gender === '女' ? 'selected' : ''}>女</option>
+            </select>
+          </label>
+          <label class="me-field"><span>手机号</span><input type="text" class="rm2-input tabular" data-me-field="mobile" value="${esc(mm.mobile || '')}" placeholder="11 位手机号" /></label>
+          <label class="me-field"><span>身份证号</span><input type="text" class="rm2-input tabular" data-me-field="id_card" value="${esc(mm.id_card || '')}" placeholder="选填" /></label>
+          <label class="me-field">
+            <span>人员类型</span>
+            <select class="rm2-input" data-me-field="is_staff">
+              <option value="0" ${Number(mm.is_staff || 0) !== 1 ? 'selected' : ''}>客户 / 嘉宾</option>
+              <option value="1" ${Number(mm.is_staff || 0) === 1 ? 'selected' : ''}>内部员工</option>
+            </select>
+          </label>
+          <label class="me-field"><span>身份 / VIP 等级</span><input type="text" class="rm2-input" data-me-field="vip_level" value="${esc(mm.vip_level || '')}" placeholder="如：VIP / 嘉宾" /></label>
+          <label class="me-field"><span>邀请人</span><input type="text" class="rm2-input" data-me-field="inviter" value="${esc(mm.inviter || '')}" placeholder="选填" /></label>
+          <label class="me-field"><span>邀请人电话</span><input type="text" class="rm2-input tabular" data-me-field="inviter_phone" value="${esc(mm.inviter_phone || '')}" placeholder="选填" /></label>
+          <label class="me-field"><span>饮食禁忌 / 忌口</span><input type="text" class="rm2-input" data-me-field="diet_note" value="${esc(mm.diet_note || '')}" placeholder="如：清真 / 不吃海鲜" /></label>
+          <label class="me-field">
+            <span>出席状态</span>
+            <select class="rm2-input" data-me-field="attendance_status">
+              <option value="confirmed" ${mm.attendance_status !== 'cancelled' ? 'selected' : ''}>正常出席</option>
+              <option value="cancelled" ${mm.attendance_status === 'cancelled' ? 'selected' : ''}>未成行（自动释放未封账排房与派车）</option>
+            </select>
+          </label>
+          <label class="me-field"><span>备注</span><input type="text" class="rm2-input" data-me-field="source_note" value="${esc(mm.source_note || '')}" placeholder="选填" /></label>
+        </div>
+
+        <div class="me-sec-title">去程航班 / 车次</div>
+        <div class="me-grid">
+          <label class="me-field"><span>去程日期</span><input type="date" class="rm2-input tabular" data-me-field="arr_date" value="${esc(mm.arr_date || '')}" /></label>
+          <label class="me-field"><span>去程航班 / 车次号</span><input type="text" class="rm2-input tabular" data-me-field="arr_flight" value="${esc(mm.arr_flight || '')}" placeholder="如：CZ8949 或 自驾" /></label>
+          <label class="me-field"><span>去程时刻</span><input type="text" class="rm2-input tabular" data-me-field="arr_time" value="${esc(mm.arr_time || '')}" placeholder="如：07:00-11:35" /></label>
+          <label class="me-field"><span>去程航线</span><input type="text" class="rm2-input" data-me-field="arr_route" value="${esc(mm.arr_route || '')}" placeholder="如：北京大兴-黑河" /></label>
+        </div>
+
+        <div class="me-sec-title">返程航班 / 车次</div>
+        <div class="me-grid">
+          <label class="me-field"><span>返程日期</span><input type="date" class="rm2-input tabular" data-me-field="dep_date" value="${esc(mm.dep_date || '')}" /></label>
+          <label class="me-field"><span>返程航班 / 车次号</span><input type="text" class="rm2-input tabular" data-me-field="dep_flight" value="${esc(mm.dep_flight || '')}" placeholder="如：CZ6658" /></label>
+          <label class="me-field"><span>返程时刻</span><input type="text" class="rm2-input tabular" data-me-field="dep_time" value="${esc(mm.dep_time || '')}" placeholder="如：12:25-17:10" /></label>
+          <label class="me-field"><span>返程航线</span><input type="text" class="rm2-input" data-me-field="dep_route" value="${esc(mm.dep_route || '')}" placeholder="如：黑河-北京大兴" /></label>
+        </div>
+
+        <div class="modal-actions-row">
+          <button type="button" class="btn-secondary" data-action="close-master-edit">取消</button>
+          <button type="button" class="btn-primary" data-action="save-master-edit" ${mm.saving ? 'disabled' : ''}>
+            ${mm.saving ? icon('loader') : icon('check')}<span>${mm.saving ? '保存中…' : '保存并同步全模块'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSheetImportModal() {
+  const im = state.sheetImportModal;
+  if (!im) return '';
+  const modLabel = MODULE_LABELS[im.module] || '汇总表维护';
+  const pv = im.preview;
+  return `
+    <div class="modal-backdrop" data-action="close-sheet-import"></div>
+    <div class="modal-card modal-card-wide" role="dialog" aria-label="导入标准表格">
+      <div class="modal-head">
+        <h3>导入表格 · ${esc(modLabel)}</h3>
+        <button type="button" class="icon-btn-sm" data-action="close-sheet-import">${icon('close')}</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="meta-caption">推荐流程：先点「下载当前标准表 (.xlsx)」→ 在 Excel 中修改或新增行 → 上传文件做严格字段校验预览 → 确认无误后一键落库（写入前自动备份）。</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="ui-btn" data-action="sheet-export-standard" data-id="${esc(im.projectId)}" data-module="${esc(im.module)}">
+            ${icon('exportUp')}<span>下载当前标准表 (.xlsx)</span>
+          </button>
+          <button type="button" class="ui-btn" data-action="sheet-import-pick-file" ${im.loading ? 'disabled' : ''}>
+            ${im.loading ? icon('loader') : icon('paperclip')}<span>${im.loading ? '解析校验中…' : '选择 Excel / CSV 文件'}</span>
+          </button>
+          <input type="file" id="sheetImportFileInput" class="sr-only-input" accept=".xlsx,.xlsm,.csv" />
+        </div>
+
+        ${im.error ? `<div class="lan-login-err">${icon('alert')} <span>${esc(im.error)}</span></div>` : ''}
+
+        ${pv ? `
+          <div class="si-summary-strip tabular">
+            <span>文件：<strong>${esc(pv.filename || '')}</strong></span>
+            <span>识别列：${esc((pv.columns_detected || []).join('、'))}</span>
+          </div>
+          <div class="si-kpi-row tabular">
+            <div class="si-kpi"><span class="meta-caption">新增</span><strong>${pv.to_add_count || 0}</strong></div>
+            <div class="si-kpi"><span class="meta-caption">更新</span><strong>${pv.to_update_count || 0}</strong></div>
+            <div class="si-kpi"><span class="meta-caption">无变化</span><strong>${pv.unchanged_count || 0}</strong></div>
+            <div class="si-kpi ${pv.error_count > 0 ? 'is-err' : ''}"><span class="meta-caption">校验错误</span><strong>${pv.error_count || 0}</strong></div>
+          </div>
+
+          ${pv.errors?.length ? `
+            <div class="si-box is-err">
+              <div class="si-box-title">阻断性校验错误（请修正表格后重新上传，有错误时禁止入库）</div>
+              <div class="si-list">
+                ${pv.errors.map((e) => `<div class="si-row"><strong>第 ${e.row} 行 · ${esc(e.name)}</strong>：${esc((e.reasons || []).join('；'))}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${pv.to_add?.length ? `
+            <div class="si-box">
+              <div class="si-box-title">将新增人员（${pv.to_add_count} 人）</div>
+              <div class="si-list">
+                ${pv.to_add.map((a) => `<div class="si-row">第 ${a.row} 行：<strong>${esc(a.name)}</strong>${a.dept ? ` · ${esc(a.dept)}` : ''}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${pv.to_update?.length ? `
+            <div class="si-box">
+              <div class="si-box-title">将更新人员（${pv.to_update_count} 人）</div>
+              <div class="si-list">
+                ${pv.to_update.map((u) => `<div class="si-row">第 ${u.row} 行 · <strong>${esc(u.name)}</strong>：${esc((u.changes || []).join('；'))}</div>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${!pv.error_count && !pv.to_add_count && !pv.to_update_count ? `
+            <div class="meta-caption" style="padding:12px 0;text-align:center;">表格校验通过，但与系统当前数据完全一致，无需写入。</div>
+          ` : ''}
+        ` : ''}
+
+        <div class="modal-actions-row">
+          <button type="button" class="btn-secondary" data-action="close-sheet-import">关闭</button>
+          ${pv?.can_commit ? `
+            <button type="button" class="btn-primary" data-action="sheet-import-commit" ${im.committing ? 'disabled' : ''}>
+              ${im.committing ? icon('loader') : icon('check')}<span>${im.committing ? '正在写入…' : `确认导入（新增 ${pv.to_add_count} / 更新 ${pv.to_update_count}）`}</span>
+            </button>
+          ` : ''}
+        </div>
       </div>
     </div>
   `;
@@ -683,27 +943,18 @@ export function renderSheetDrawer() {
             <button
               type="button"
               class="btn-secondary btn-xs"
-              data-action="export-logistics-excel"
+              data-action="sheet-export-standard"
               data-id="${esc(sd.projectId)}"
-              data-kind="${esc(exportKind)}"
-            >${icon('sheet')} <span>导出 Excel</span></button>
+              data-module="${esc(sd.module)}"
+            >${icon('exportUp')} <span>导出标准表</span></button>
             ${data?.can_edit ? `
               <button
                 type="button"
                 class="btn-primary btn-xs"
-                data-action="sheet-trigger-import"
+                data-action="open-sheet-import"
                 data-id="${esc(sd.projectId)}"
                 data-module="${esc(sd.module)}"
-              >${icon('paperclip')} <span>导入覆盖</span></button>
-              <input
-                type="file"
-                id="sheetDrawerImportInput"
-                class="sr-only-input"
-                accept=".xlsx,.xlsm,.xls,.csv"
-                data-cloud-upload="${sd.module === 'master' ? 'master' : 'table'}"
-                data-task-id="${esc(sd.projectId)}"
-                data-role="${esc(sd.module)}"
-              />
+              >${icon('paperclip')} <span>校验并导入</span></button>
             ` : '<span class="lan-ro-pill">只读表单</span>'}
           </div>
         </div>

@@ -11,7 +11,11 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "label": "汇总表维护",
         "export_kind": "all",
         "required_columns": ["姓名", "部门"],
-        "optional_columns": ["性别", "手机号", "身份证号", "身份/职级", "备注"],
+        "optional_columns": [
+            "性别", "手机号", "身份证号", "人员类型", "身份/职级", "邀请人", "邀请人电话",
+            "去程日期", "去程航班/车次", "去程时间", "返程日期", "返程航班/车次", "返程时间",
+            "饮食禁忌/备注", "出席状态", "备注",
+        ],
         "system_prompt": (
             "你当前处于【汇总表维护】模块视角。负责核对人员总名单、部门归属、基础证照与状态变动。"
             "若仅修改手机号、备注、单位抬头等 L0 基础信息可直接更新；若涉及新增/删减人员或行程、住宿、餐食变更，"
@@ -181,14 +185,28 @@ def build_module_sheet_rows(board: dict[str, Any] | None, module: str) -> list[d
         gid = str(g.get("guest_id") or "").strip()
         dept = str(g.get("dept") or g.get("department") or "").strip()
         if mod == "master":
+            arr_tr = arr_trip_by_gid.get(gid) or {}
+            dep_tr = dep_trip_by_gid.get(gid) or {}
+            att = str(g.get("attendance_status") or "confirmed").strip().lower()
             rows.append({
                 "姓名": name,
                 "部门": dept,
                 "性别": str(g.get("gender") or g.get("sex") or ""),
                 "手机号": str(g.get("mobile") or g.get("phone") or ""),
                 "身份证号": str(g.get("id_card") or ""),
+                "人员类型": "员工" if int(g.get("is_staff") or 0) == 1 else "嘉宾",
                 "身份/职级": str(g.get("vip_level") or g.get("role") or g.get("title") or ""),
-                "备注": str(g.get("note") or g.get("remarks") or g.get("diet_note") or ""),
+                "邀请人": str(g.get("inviter") or ""),
+                "邀请人电话": str(g.get("inviter_phone") or ""),
+                "去程日期": str(arr_tr.get("trip_date") or ""),
+                "去程航班/车次": str(arr_tr.get("transport_no") or ""),
+                "去程时间": str(arr_tr.get("trip_time") or arr_tr.get("eta") or ""),
+                "返程日期": str(dep_tr.get("trip_date") or ""),
+                "返程航班/车次": str(dep_tr.get("transport_no") or ""),
+                "返程时间": str(dep_tr.get("trip_time") or dep_tr.get("eta") or ""),
+                "饮食禁忌/备注": str(g.get("diet_note") or g.get("diet") or ""),
+                "出席状态": "未成行" if att == "cancelled" else "正常出席",
+                "备注": str(g.get("source_note") or g.get("note") or g.get("remarks") or ""),
             })
         elif mod == "trips":
             arr_tr = arr_trip_by_gid.get(gid) or {}

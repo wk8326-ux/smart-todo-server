@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import inspect
@@ -726,17 +727,13 @@ class LocalWebBridge:
                 cfg = {}
         base_url = str(cfg.get("base_url") or "").strip()
         api_key = str(cfg.get("api_key") or "").strip()
-        default_model = str(cfg.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+        raw_model = str(cfg.get("model") or "").strip()
+        default_model = raw_model or "gpt-4o-mini"
         fast_model = str(cfg.get("fast_model") or "").strip()
-        presets = [
-            default_model,
-            fast_model,
-            "deepseek-chat",
-            "deepseek-reasoner",
-            "Qwen/Qwen2.5-72B-Instruct",
-            "gpt-4o-mini",
-            "gpt-4.1",
-        ]
+        if base_url or raw_model:
+            presets = [default_model, fast_model]
+        else:
+            presets = [default_model]
         seen: set[str] = set()
         models: list[str] = []
         for m in presets:
@@ -1522,6 +1519,65 @@ class LocalWebBridge:
                         }, status=200)
                         return
 
+                    if parsed.path == "/api/module/sheet/export":
+                        sess_ex = self._resolve_session()
+                        if not sess_ex["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        pid_e = str((qs.get("project_id") or [""])[0]).strip()
+                        mod_e = str((qs.get("module") or "master")[0]).strip().lower()
+                        if mod_e not in PEER_MODULES:
+                            mod_e = "master"
+                        if not pid_e:
+                            self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        acc_e = sess_ex.get("account") or {}
+                        if not sess_ex["is_admin"]:
+                            err_p = _check_project_access(acc_e, pid_e)
+                            if err_p:
+                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                return
+                            if mod_e != "master" and _perm_level(acc_e, mod_e) == "none":
+                                self._send_json({"error": "权限不足"}, status=HTTPStatus.FORBIDDEN)
+                                return
+                        board_e = bridge.storage.get_logistics_board(pid_e) if (bridge.storage and hasattr(bridge.storage, "get_logistics_board")) else {}
+                        if not sess_ex["is_admin"] and isinstance(board_e, dict):
+                            board_e = _filter_logistics_board_for_account(board_e, acc_e)
+                        spec_e = get_module_spec(mod_e)
+                        cols_e = list(spec_e["required_columns"]) + list(spec_e["optional_columns"])
+                        rows_e = build_module_sheet_rows(board_e, mod_e)
+                        import openpyxl
+                        from openpyxl.styles import Font, PatternFill
+                        wb_e = openpyxl.Workbook()
+                        ws_e = wb_e.active
+                        ws_e.title = spec_e["label"][:31]
+                        ws_e.append(cols_e)
+                        hdr_font = Font(bold=True)
+                        hdr_fill = PatternFill(start_color="EFEFEA", end_color="EFEFEA", fill_type="solid")
+                        for ci in range(1, len(cols_e) + 1):
+                            cell = ws_e.cell(row=1, column=ci)
+                            cell.font = hdr_font
+                            cell.fill = hdr_fill
+                        for rr in rows_e:
+                            ws_e.append([rr.get(c, "") for c in cols_e])
+                        ws_e.freeze_panes = "A2"
+                        for ci, col_name in enumerate(cols_e, start=1):
+                            col_letter = openpyxl.utils.get_column_letter(ci)
+                            ws_e.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
+                        buf_e = io.BytesIO()
+                        wb_e.save(buf_e)
+                        xlsx_bytes = buf_e.getvalue()
+                        from urllib.parse import quote as _url_quote
+                        fname_e = f"{spec_e['label']}_标准表.xlsx"
+                        self.send_response(HTTPStatus.OK)
+                        self._send_security_headers()
+                        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                        self.send_header("Content-Disposition", f"attachment; filename=\"sheet.xlsx\"; filename*=UTF-8''{_url_quote(fname_e)}")
+                        self.send_header("Content-Length", str(len(xlsx_bytes)))
+                        self.end_headers()
+                        self.wfile.write(xlsx_bytes)
+                        return
+
                     if parsed.path == "/api/auth/me":
                         sess = self._resolve_session()
                         self._send_json({
@@ -2231,6 +2287,152 @@ class LocalWebBridge:
                             detail={"req_id": rid, "module": mod, "overall": updated["status"]},
                         )
                         self._send_json({"ok": True, "request": updated}, status=200)
+                        return
+
+                    if parsed.path == "/api/master/guest/upsert":
+                        sess_mg = self._resolve_session()
+                        if not sess_mg["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge.storage is None or not hasattr(bridge.storage, "logistics"):
+                            self._send_json({"error": "保障台账存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        req_mg = self._read_json_body()
+                        if req_mg is None:
+                            self._send_json({"error": "请求 JSON 格式无效"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        pid_mg = str(req_mg.get("project_id") or "").strip()
+                        guest_payload = req_mg.get("guest") if isinstance(req_mg.get("guest"), dict) else req_mg
+                        if not pid_mg:
+                            self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        if not sess_mg["is_admin"]:
+                            acc_mg = sess_mg["account"] or {}
+                            err_p = _check_project_access(acc_mg, pid_mg)
+                            if err_p:
+                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                return
+                            if _perm_level(acc_mg, "master") != "edit":
+                                self._send_json({"error": "权限不足：仅管理员或汇总表可编辑负责人可直接修改汇总表"}, status=HTTPStatus.FORBIDDEN)
+                                return
+                        owner_id, owner_name = bridge._session_owner(sess_mg)
+                        try:
+                            res_mg = bridge.storage.logistics.upsert_master_guest(
+                                pid_mg,
+                                guest_payload,
+                                actor=f"汇总表权威维护({owner_name})",
+                            )
+                            board_mg = bridge.storage.get_logistics_board(pid_mg)
+                        except ValueError as ve:
+                            self._send_json({"error": str(ve)}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        except Exception as exc:
+                            self._send_json({"error": f"保存失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                            return
+                        bridge._record_audit(
+                            action="master.guest.upsert",
+                            status="ok",
+                            actor_id=owner_id,
+                            actor_name=owner_name,
+                            task_id=pid_mg,
+                            detail={"guest_id": res_mg.get("guest_id"), "created": res_mg.get("created"), "name": guest_payload.get("name")},
+                        )
+                        self._send_json({"ok": True, **res_mg, "logistics_board": board_mg}, status=200)
+                        return
+
+                    if parsed.path == "/api/module/sheet/import_preview":
+                        sess_ip = self._resolve_session()
+                        if not sess_ip["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge.storage is None or not hasattr(bridge.storage, "logistics"):
+                            self._send_json({"error": "保障台账存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        req_ip = self._read_json_body()
+                        if req_ip is None:
+                            self._send_json({"error": "请求 JSON 格式无效"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        pid_ip = str(req_ip.get("project_id") or "").strip()
+                        mod_ip = str(req_ip.get("module") or "master").strip().lower()
+                        fname_ip = str(req_ip.get("filename") or "import.xlsx").strip()
+                        b64_ip = str(req_ip.get("data_b64") or "").strip()
+                        if not pid_ip or not b64_ip:
+                            self._send_json({"error": "缺少项目 ID 或文件内容"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        if not sess_ip["is_admin"]:
+                            acc_ip = sess_ip["account"] or {}
+                            err_p = _check_project_access(acc_ip, pid_ip)
+                            if err_p:
+                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                return
+                            if _perm_level(acc_ip, mod_ip) != "edit":
+                                self._send_json({"error": "权限不足：当前账号无权导入该模块表格"}, status=HTTPStatus.FORBIDDEN)
+                                return
+                        try:
+                            raw_bytes = base64.b64decode(b64_ip)
+                            if len(raw_bytes) > 15 * 1024 * 1024:
+                                raise ValueError("上传表格超过 15MB 限制")
+                            preview = bridge.storage.logistics.preview_sheet_import(pid_ip, mod_ip, raw_bytes, fname_ip)
+                        except ValueError as ve:
+                            self._send_json({"error": str(ve)}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        except Exception as exc:
+                            self._send_json({"error": f"解析表格失败：{exc}"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        self._send_json(preview, status=200)
+                        return
+
+                    if parsed.path == "/api/module/sheet/import_commit":
+                        sess_ic = self._resolve_session()
+                        if not sess_ic["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge.storage is None or not hasattr(bridge.storage, "logistics"):
+                            self._send_json({"error": "保障台账存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        req_ic = self._read_json_body()
+                        if req_ic is None:
+                            self._send_json({"error": "请求 JSON 格式无效"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        pid_ic = str(req_ic.get("project_id") or "").strip()
+                        mod_ic = str(req_ic.get("module") or "master").strip().lower()
+                        rows_ic = req_ic.get("rows")
+                        if not pid_ic or not isinstance(rows_ic, list) or not rows_ic:
+                            self._send_json({"error": "缺少待导入的有效行数据"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        if not sess_ic["is_admin"]:
+                            acc_ic = sess_ic["account"] or {}
+                            err_p = _check_project_access(acc_ic, pid_ic)
+                            if err_p:
+                                self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
+                                return
+                            if _perm_level(acc_ic, mod_ic) != "edit":
+                                self._send_json({"error": "权限不足：当前账号无权导入该模块表格"}, status=HTTPStatus.FORBIDDEN)
+                                return
+                        owner_id, owner_name = bridge._session_owner(sess_ic)
+                        try:
+                            res_ic = bridge.storage.logistics.commit_sheet_import(
+                                pid_ic,
+                                mod_ic,
+                                rows_ic,
+                                actor=f"表格导入({owner_name})",
+                            )
+                            board_ic = bridge.storage.get_logistics_board(pid_ic)
+                        except ValueError as ve:
+                            self._send_json({"error": str(ve)}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        except Exception as exc:
+                            self._send_json({"error": f"导入写入失败：{exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                            return
+                        bridge._record_audit(
+                            action="sheet.import.commit",
+                            status="ok",
+                            actor_id=owner_id,
+                            actor_name=owner_name,
+                            task_id=pid_ic,
+                            detail={"module": mod_ic, "added": res_ic.get("added"), "updated": res_ic.get("updated")},
+                        )
+                        self._send_json({**res_ic, "logistics_board": board_ic}, status=200)
                         return
 
                     if parsed.path == "/api/auth/login":
