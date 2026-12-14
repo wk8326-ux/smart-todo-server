@@ -216,57 +216,73 @@ export function renderProjectView() {
   const activeSubTab = rawSub === 'overview' ? 'master' : rawSub;
   const modLabel = MODULE_LABELS[activeSubTab] || (activeSubTab === 'collab' ? '审批流' : '汇总表维护');
   const pendingCollab = (state.collab?.requestsByProject?.[project.id] || []).filter((r) => r.status === 'pending').length;
+  const isTrips = activeSubTab === 'trips';
+  const isDash = activeSubTab === 'dashboard';
+  const tripsDir = state.logisticsTripsDir?.[project.id] || 'arrival';
+  const l1MoreOpen = Boolean(state.l1MoreOpen);
+  const refreshAction = isDash ? 'dash-refresh' : 'reload-logistics-board';
 
   return `
     <div class="view-page project-page">
-      <header class="view-header proj-header-clean">
-        <div class="view-title-group">
-          <h1 class="view-title">${esc(project.title)}</h1>
-          <span class="proj-mod-pill">${esc(modLabel)}</span>
+      <header class="l1-header">
+        <div class="l1-left">
+          <span class="bc-project">${esc(project.title)}</span>
+          <span class="bc-sep" aria-hidden="true">/</span>
+          <h1 class="bc-module">${esc(modLabel)}</h1>
+          ${isTrips ? `
+            <div class="dir-slider" data-dir="${esc(tripsDir)}" role="tablist" aria-label="去程返程切换">
+              <span class="dir-slider-thumb" aria-hidden="true"></span>
+              <button type="button" class="dir-slider-btn ${tripsDir === 'arrival' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="arrival">去程</button>
+              <button type="button" class="dir-slider-btn ${tripsDir === 'departure' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="departure">返程</button>
+            </div>
+          ` : ''}
           ${lanGuest ? '<span class="lan-ro-pill">协作者视图</span>' : ''}
-          <button
-            type="button"
-            class="btn-ghost-xs"
-            data-action="chat-new-project-thread"
-            data-id="${esc(project.id)}"
-            data-tip="打开此项目的 AI 协同对话"
-          >
-            ${icon('messageCircle')} <span>项目对话</span>
-          </button>
         </div>
 
-        <div class="proj-header-right">
-          ${activeSubTab !== 'collab' && activeSubTab !== 'dashboard' ? `
-            <button
-              type="button"
-              class="btn-secondary btn-xs"
-              data-action="open-sheet-drawer"
-              data-id="${esc(project.id)}"
-              data-module="${esc(activeSubTab)}"
-              data-tip="在右侧展开本模块标准表单（查看 / 导入）"
-            >
-              ${icon('sheet')} <span>展开表单</span>
-            </button>
-            <button
-              type="button"
-              class="btn-secondary btn-xs"
-              data-action="export-logistics-excel"
-              data-id="${esc(project.id)}"
-              data-kind="${esc(activeSubTab === 'master' ? 'all' : activeSubTab)}"
-              data-tip="导出当前模块 Excel 表格 (.xlsx)"
-            >
-              ${icon('external')} <span>导出</span>
-            </button>
-          ` : ''}
+        <div class="l1-right">
           <button
             type="button"
-            class="btn-secondary btn-xs ${pendingCollab > 0 ? 'is-alert' : ''}"
+            class="ui-btn"
+            data-action="${refreshAction}"
+            data-id="${esc(project.id)}"
+            data-tip="刷新当前模块数据"
+          >
+            ${icon('refresh')}<span>刷新</span>
+          </button>
+          <button
+            type="button"
+            class="ui-btn ${state.collabDrawer?.open ? 'is-active' : ''}"
             data-action="open-collab-drawer"
             data-id="${esc(project.id)}"
             data-tip="打开跨模块审批流与变更提案抽屉"
           >
-            ${icon('bell')} <span>审批流${pendingCollab > 0 ? ` (${pendingCollab})` : ''}</span>
+            ${icon('bell')}<span>审批</span>
+            ${pendingCollab > 0 ? `<span class="count-pill tabular">${pendingCollab}</span>` : ''}
           </button>
+          <div class="menu-wrap l1-more-wrap">
+            <button
+              type="button"
+              class="btn-ico ${l1MoreOpen ? 'is-active' : ''}"
+              data-action="toggle-l1-more"
+              data-tip="更多通用功能：项目对话 / 展开表单 / 导出表格"
+              aria-label="更多通用功能"
+            >
+              ${icon('more')}
+            </button>
+            <div class="popover-menu ${l1MoreOpen ? 'is-open' : ''}" data-stop-prop="1">
+              <button type="button" class="pop-item" data-action="chat-new-project-thread" data-id="${esc(project.id)}">
+                ${icon('messageCircle')}<span>项目对话</span>
+              </button>
+              ${!isDash && activeSubTab !== 'collab' ? `
+                <button type="button" class="pop-item" data-action="open-sheet-drawer" data-id="${esc(project.id)}" data-module="${esc(activeSubTab)}">
+                  ${icon('sheet')}<span>展开表单</span>
+                </button>
+                <button type="button" class="pop-item" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="${esc(activeSubTab === 'master' ? 'all' : activeSubTab)}">
+                  ${icon('exportUp')}<span>导出表格</span>
+                </button>
+              ` : ''}
+            </div>
+          </div>
         </div>
       </header>
 

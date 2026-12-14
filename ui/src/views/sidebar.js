@@ -138,12 +138,12 @@ export function renderSidebar() {
           const curSub = isProjectView ? (state.projectSubTab?.[p.id] || 'master') : '';
           const lgc = state.logisticsBoards?.[p.id]?.counts;
           const items = [
-            { key: 'dashboard', label: '项目态势', badge: '', hasDot: false },
-            { key: 'master', label: '汇总表维护', badge: lgc && lgc.total > 0 ? `${lgc.total}人` : '', hasDot: false },
-            { key: 'trips', label: '航班信息', badge: lgc && lgc.missing_trip > 0 ? `缺 ${lgc.missing_trip}` : '', hasDot: Boolean(lgc && lgc.missing_trip > 0) },
-            { key: 'transfers', label: '接送机安排', badge: '', hasDot: false },
-            { key: 'rooms', label: '住宿安排', badge: lgc && lgc.unassigned_room > 0 ? `待分 ${lgc.unassigned_room}` : '', hasDot: Boolean(lgc && lgc.unassigned_room > 0) },
-            { key: 'meals', label: '餐食安排', badge: '', hasDot: false },
+            { key: 'dashboard', label: '项目态势', badge: '', hasDot: false, warn: false },
+            { key: 'master', label: '汇总表维护', badge: lgc && lgc.total > 0 ? `${lgc.total}人` : '', hasDot: false, warn: false },
+            { key: 'trips', label: '航班信息', badge: lgc && lgc.missing_trip > 0 ? `缺 ${lgc.missing_trip}` : '', hasDot: false, warn: Boolean(lgc && lgc.missing_trip > 0) },
+            { key: 'transfers', label: '接送机安排', badge: '', hasDot: false, warn: false },
+            { key: 'rooms', label: '住宿安排', badge: lgc && lgc.unassigned_room > 0 ? `待分 ${lgc.unassigned_room}` : '', hasDot: false, warn: Boolean(lgc && lgc.unassigned_room > 0) },
+            { key: 'meals', label: '餐食安排', badge: '', hasDot: false, warn: false },
           ].filter((it) => {
             if (!lanGuest) return true;
             if (it.key === 'dashboard') return true;
@@ -151,23 +151,27 @@ export function renderSidebar() {
             return getSubTabPerm(it.key) !== 'none';
           }).map((it) => {
             if (lanGuest && getSubTabPerm(it.key) === 'read' && !it.badge) {
-              return { ...it, badge: '只读' };
+              return { ...it, badge: '只读', warn: false };
             }
             return it;
           });
           return `
             <div class="sb-proj-subnav">
-              <button
-                type="button"
-                class="sb-proj-subitem sb-proj-newchat ${isProjectChat && !activeChatId ? 'is-active' : ''}"
-                data-action="chat-new-project-thread"
-                data-id="${esc(p.id)}"
-                data-tip="在此项目下发起新对话（共享项目知识库）"
-              >
-                <span class="sb-sub-ico">${icon('plus')}</span>
-                <span class="sb-sub-label">新建项目对话</span>
-              </button>
-              ${projThreads.slice(0, 6).map((pt) => `
+              ${items.map((it) => `
+                <button
+                  type="button"
+                  class="sb-proj-subitem ${curSub === it.key ? 'is-active' : ''}"
+                  data-action="set-project-subtab"
+                  data-id="${esc(p.id)}"
+                  data-subtab="${it.key}"
+                  data-tip="${collapsed ? esc(it.badge ? `${it.label}（${it.badge}）` : it.label) : ''}"
+                >
+                  <span class="sb-sub-ico">${SUB_ICONS[it.key]}</span>
+                  <span class="sb-sub-label">${it.label}</span>
+                  ${it.badge ? `<span class="sb-sub-badge ${it.warn ? 'is-warn' : ''} tabular">${it.badge}</span>` : ''}
+                </button>
+              `).join('')}
+              ${projThreads.slice(0, 4).map((pt) => `
                 <div class="sb-proj-thread-wrap ${activeChatId === pt.thread_id ? 'is-active' : ''}">
                   <button
                     type="button"
@@ -177,7 +181,7 @@ export function renderSidebar() {
                     data-tip="${esc(pt.title || '项目对话')}"
                   >
                     <span class="sb-sub-ico">${icon('messageCircle')}</span>
-                    <span class="sb-sub-label">${esc(pt.title || '项目新对话')}</span>
+                    <span class="sb-sub-label">${esc(pt.title || '项目对话')}</span>
                   </button>
                   <button
                     type="button"
@@ -188,21 +192,6 @@ export function renderSidebar() {
                     aria-label="删除项目会话"
                   >${icon('trash')}</button>
                 </div>
-              `).join('')}
-              <div class="sb-proj-subsep" aria-hidden="true"></div>
-              ${items.map((it) => `
-                <button
-                  type="button"
-                  class="sb-proj-subitem ${curSub === it.key ? 'is-active' : ''}"
-                  data-action="set-project-subtab"
-                  data-id="${esc(p.id)}"
-                  data-subtab="${it.key}"
-                  data-tip="${collapsed ? esc(it.badge ? `${it.label}（${it.badge}）` : it.label) : ''}"
-                >
-                  <span class="sb-sub-ico">${SUB_ICONS[it.key]}${it.hasDot ? '<i class="sb-sub-dot"></i>' : ''}</span>
-                  <span class="sb-sub-label">${it.label}</span>
-                  ${it.badge ? `<span class="sb-sub-badge tabular">${it.badge}</span>` : ''}
-                </button>
               `).join('')}
             </div>
           `;
@@ -242,154 +231,116 @@ export function renderSidebar() {
           data-tip="发起新对话（无项目上下文）"
         >
           <span class="nav-ico">${icon('plus')}</span>
-          <span class="nav-label">发起新对话</span>
+          <span class="nav-label">新对话</span>
         </button>
-        ${!lanGuest ? `
-        <button
-          type="button"
-          class="nav-item sb-top-tool"
-          data-action="open-modal"
-          data-modal="playbooks"
-          data-tip="技能库与经验规范（${pbCount}）"
-        >
-          <span class="nav-ico">${icon('sparkles')}</span>
-          <span class="nav-label">技能库</span>
-          <span class="nav-trail">${pbCount > 0 ? `<span class="nav-count-quiet tabular">${pbCount}</span>` : ''}</span>
-        </button>
-        <button
-          type="button"
-          class="nav-item sb-top-tool"
-          data-action="open-modal"
-          data-modal="automation"
-          data-tip="自动化规则与 Agent 队列"
-        >
-          <span class="nav-ico">${icon('zap')}</span>
-          <span class="nav-label">自动化</span>
-          <span class="nav-trail">${queuedJobs > 0 ? `<span class="nav-count-quiet is-ready tabular">${queuedJobs}</span>` : ''}</span>
-        </button>
-        ` : ''}
       </div>
 
       <div class="sb-scroll">
         <div class="sb-section-head sb-proj-head first">
-          <span>临时会话</span>
-          <button type="button" class="icon-btn-sm sb-add-proj" data-action="chat-new-ephemeral" data-tip="新建临时会话">
-            ${icon('plus')}
-          </button>
-        </div>
-        <div class="sb-thread-list">
-          ${ephemeralRows || '<div class="sb-empty-hint">暂无临时会话</div>'}
-        </div>
-
-        <div class="sb-group-sep" aria-hidden="true"></div>
-
-        <div class="sb-section-head sb-proj-head">
           <span>项目空间</span>
         </div>
 
         <div class="sb-proj-list">
-          ${projectRows || '<div class="sb-empty-hint">暂无活跃项目（请在左下角设置 → 项目管理中新建）</div>'}
+          ${projectRows || '<div class="sb-empty-hint">暂无活跃项目（管理员设置中新建）</div>'}
         </div>
+
+        ${ephemeralThreads.length > 0 ? `
+          <div class="sb-section-head sb-proj-head">
+            <span>临时会话</span>
+            <button type="button" class="icon-btn-sm sb-add-proj" data-action="chat-new-ephemeral" data-tip="新建临时会话">
+              ${icon('plus')}
+            </button>
+          </div>
+          <div class="sb-thread-list">
+            ${ephemeralRows}
+          </div>
+        ` : ''}
 
         ${!lanGuest ? `
-        <div class="sb-group-sep" aria-hidden="true"></div>
-
-        <div class="sb-resources">
-          <div class="sb-section-head personal-head">
-            <span>常用工具</span>
+          <div class="sb-resources">
+            <div class="sb-section-head personal-head">
+              <span>个人工作台</span>
+            </div>
+            <button
+              type="button"
+              class="nav-item nav-suibi ${state.activeView === 'todo' ? 'active' : ''}"
+              data-action="switch-view"
+              data-view="todo"
+              data-tip="${collapsed ? esc(suibiCollapsedTip) : ''}"
+            >
+              <span class="nav-ico">${icon('feather')}${dueRemindCount > 0 ? '<span class="nav-ico-dot"></span>' : ''}</span>
+              <span class="nav-label">载物随笔</span>
+              <span class="nav-trail">
+                ${dueRemindCount > 0
+                  ? `<span class="nav-count-quiet is-alert tabular">${dueRemindCount}</span>`
+                  : (todoCount > 0 ? `<span class="nav-count-quiet tabular">${todoCount}</span>` : '')}
+              </span>
+            </button>
           </div>
-          <button
-            type="button"
-            class="nav-item nav-suibi ${state.activeView === 'todo' ? 'active' : ''}"
-            data-action="switch-view"
-            data-view="todo"
-            data-tip="${collapsed ? esc(suibiCollapsedTip) : ''}"
-          >
-            <span class="nav-ico">${icon('feather')}${dueRemindCount > 0 ? '<span class="nav-ico-dot"></span>' : ''}</span>
-            <span class="nav-label">载物随笔</span>
-            <span class="nav-trail">
-              ${dueRemindCount > 0
-                ? `<span class="nav-count-quiet is-alert tabular">${dueRemindCount}</span>`
-                : (todoCount > 0 ? `<span class="nav-count-quiet tabular">${todoCount}</span>` : '')}
-            </span>
-          </button>
-          <button
-            type="button"
-            class="nav-item nav-res-item"
-            data-action="open-modal"
-            data-modal="templates"
-            data-tip="${collapsed ? `短词模板（${tplCount}）` : ''}"
-          >
-            <span class="nav-ico">${icon('sliders')}</span>
-            <span class="nav-label">短词模板</span>
-            <span class="nav-trail">${tplCount > 0 ? `<span class="nav-count-quiet tabular">${tplCount}</span>` : ''}</span>
-          </button>
-        </div>
         ` : ''}
       </div>
 
       <div class="sb-footer">
-        <div class="theme-menu-anchor">
-          <button
-            type="button"
-            class="theme-swatch-btn ${state.themeMenuOpen ? 'is-open' : ''}"
-            id="themeToggleBtn"
-            data-action="toggle-theme-menu"
-            data-tip="配色方案：${esc(curTheme.name)}"
-          >
-            <span class="swatch-dot" style="background:${curTheme.bg};">
-              <span class="swatch-dot-core" style="background:${curTheme.accent};"></span>
-            </span>
-          </button>
-          ${state.themeMenuOpen ? `
-            <div class="theme-popover" role="menu" aria-label="配色方案">
-              <div class="theme-pop-group">深色模式</div>
-              ${THEME_PRESETS.filter((tp) => tp.scheme === 'dark').map((tp) => `
-                <button
-                  type="button"
-                  class="theme-opt ${curTheme.id === tp.id ? 'active' : ''}"
-                  data-action="select-theme"
-                  data-theme-id="${tp.id}"
-                >
-                  <span class="swatch-dot" style="background:${tp.bg};">
-                    <span class="swatch-dot-core" style="background:${tp.accent};"></span>
-                  </span>
-                  <span class="theme-opt-info">
-                    <span class="theme-opt-name">${esc(tp.name)}</span>
-                    <span class="theme-opt-sub">${esc(tp.sub)}</span>
-                  </span>
-                  ${curTheme.id === tp.id ? `<span class="theme-opt-chk">${icon('checkSm')}</span>` : ''}
-                </button>
-              `).join('')}
-              <div class="theme-pop-group has-sep">浅色模式</div>
-              ${THEME_PRESETS.filter((tp) => tp.scheme === 'light').map((tp) => `
-                <button
-                  type="button"
-                  class="theme-opt ${curTheme.id === tp.id ? 'active' : ''}"
-                  data-action="select-theme"
-                  data-theme-id="${tp.id}"
-                >
-                  <span class="swatch-dot" style="background:${tp.bg};">
-                    <span class="swatch-dot-core" style="background:${tp.accent};"></span>
-                  </span>
-                  <span class="theme-opt-info">
-                    <span class="theme-opt-name">${esc(tp.name)}</span>
-                    <span class="theme-opt-sub">${esc(tp.sub)}</span>
-                  </span>
-                  ${curTheme.id === tp.id ? `<span class="theme-opt-chk">${icon('checkSm')}</span>` : ''}
-                </button>
-              `).join('')}
-            </div>
-          ` : ''}
+        <span class="sb-footer-user" title="${esc(state.auth?.account ? (state.auth.account.display_name || state.auth.account.username) : '系统管理员')}">
+          ${esc(state.auth?.account ? (state.auth.account.display_name || state.auth.account.username) : '系统管理员')}
+        </span>
+        <div class="sb-footer-tools">
+          <div class="theme-menu-anchor">
+            <button
+              type="button"
+              class="sb-footer-ico ${state.themeMenuOpen ? 'is-open' : ''}"
+              id="themeToggleBtn"
+              data-action="toggle-theme-menu"
+              data-tip="切换主题配色：${esc(curTheme.name)}"
+              aria-label="切换主题配色"
+            >
+              ${curTheme.scheme === 'dark' ? icon('sun') : icon('moon')}
+            </button>
+            ${state.themeMenuOpen ? `
+              <div class="theme-popover" role="menu" aria-label="配色方案">
+                <div class="theme-pop-group">深色模式</div>
+                ${THEME_PRESETS.filter((tp) => tp.scheme === 'dark').map((tp) => `
+                  <button
+                    type="button"
+                    class="theme-opt ${curTheme.id === tp.id ? 'active' : ''}"
+                    data-action="select-theme"
+                    data-theme-id="${tp.id}"
+                  >
+                    <span class="swatch-dot" style="background:${tp.bg};">
+                      <span class="swatch-dot-core" style="background:${tp.accent};"></span>
+                    </span>
+                    <span class="theme-opt-info">
+                      <span class="theme-opt-name">${esc(tp.name)}</span>
+                      <span class="theme-opt-sub">${esc(tp.sub)}</span>
+                    </span>
+                    ${curTheme.id === tp.id ? `<span class="theme-opt-chk">${icon('checkSm')}</span>` : ''}
+                  </button>
+                `).join('')}
+                <div class="theme-pop-group has-sep">浅色模式</div>
+                ${THEME_PRESETS.filter((tp) => tp.scheme === 'light').map((tp) => `
+                  <button
+                    type="button"
+                    class="theme-opt ${curTheme.id === tp.id ? 'active' : ''}"
+                    data-action="select-theme"
+                    data-theme-id="${tp.id}"
+                  >
+                    <span class="swatch-dot" style="background:${tp.bg};">
+                      <span class="swatch-dot-core" style="background:${tp.accent};"></span>
+                    </span>
+                    <span class="theme-opt-info">
+                      <span class="theme-opt-name">${esc(tp.name)}</span>
+                      <span class="theme-opt-sub">${esc(tp.sub)}</span>
+                    </span>
+                    ${curTheme.id === tp.id ? `<span class="theme-opt-chk">${icon('checkSm')}</span>` : ''}
+                  </button>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+          ${!lanGuest ? `<button type="button" class="sb-footer-ico" data-action="open-modal" data-modal="settings" data-tip="管理员配置（模型 API / 项目 / 行程接口 / 账号 / 技能库 / 审计）" aria-label="管理员配置">${icon('settings')}</button>` : ''}
+          ${state.auth?.account ? `<button type="button" class="sb-footer-ico" data-action="lan-logout" data-tip="${state.auth.isLocal ? '退出预览并返回本机管理员' : '退出登录'}" aria-label="退出登录">${icon('logout')}</button>` : ''}
         </div>
-        ${!lanGuest ? `<button type="button" class="icon-btn" data-action="open-modal" data-modal="settings" data-tip="工作台设置（项目管理 / 模型 API / 账号权限 / 审计）" aria-label="工作台设置">${icon('settings')}</button>` : ''}
       </div>
-      ${state.auth?.account ? `
-        <div class="sb-account" title="${esc(state.auth.account.display_name || state.auth.account.username)}">
-          <span class="lan-user-name">${esc(state.auth.account.display_name || state.auth.account.username)}</span>
-          <button type="button" class="btn-ghost-xs sb-logout" data-action="lan-logout" aria-label="退出登录" title="${state.auth.isLocal ? '退出预览并返回本机管理员' : '退出登录'}">${icon('external')}<span>退出登录</span></button>
-        </div>
-      ` : ''}
       <div class="sb-resize-handle" data-sb-resize="1" title="拖拽调整侧边栏宽度（双击恢复默认）"></div>
     </aside>
 

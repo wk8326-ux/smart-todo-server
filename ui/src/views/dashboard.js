@@ -126,20 +126,27 @@ export function renderDashboardSubView(project) {
 
   return `
     <div class="tr-dash ${isFs ? 'is-fullscreen' : ''}">
-      <div class="tr-dash-bar">
-        <div class="tr-seg-control" role="tablist">
-          <button type="button" class="tr-seg-btn ${mode === 'prep' ? 'is-active' : ''}" data-action="dash-set-mode" data-mode="prep">筹备汇报</button>
-          <button type="button" class="tr-seg-btn ${mode === 'live' ? 'is-active' : ''}" data-action="dash-set-mode" data-mode="live">现场调度大屏</button>
+      <section class="l2-toolbar" aria-label="态势工具栏">
+        <div class="l2-left">
+          <div class="ico-switch" role="tablist" aria-label="态势模式切换">
+            <button type="button" class="ico-sw-btn ${mode === 'prep' ? 'is-active' : ''}" data-action="dash-set-mode" data-mode="prep" data-tip="筹备汇报" aria-label="筹备汇报">${icon('report')}</button>
+            <button type="button" class="ico-sw-btn ${mode === 'live' ? 'is-active' : ''}" data-action="dash-set-mode" data-mode="live" data-tip="现场调度大屏" aria-label="现场调度大屏">${icon('radar')}</button>
+          </div>
+          <span class="meta-note tabular">${mode === 'prep' ? '筹备汇报' : '现场调度大屏'} · ${safeNum(kpi.total_guests)} 人</span>
         </div>
-        <div class="tr-dash-actions">
-          <button type="button" class="btn-ghost-xs" data-action="dash-refresh" data-id="${esc(pid)}">
-            ${icon('refresh')} <span>${ds.loading ? '刷新中…' : '刷新态势'}</span>
-          </button>
-          <button type="button" class="btn-secondary btn-xs" data-action="dash-toggle-fullscreen">
-            <span>${isFs ? '退出全屏' : '全屏投屏'}</span>
+        <div class="l2-right">
+          ${isFs ? `
+            <button type="button" class="ui-btn" data-action="dash-refresh" data-id="${esc(pid)}">
+              ${icon('refresh')}<span>${ds.loading ? '刷新中…' : '刷新'}</span>
+            </button>
+          ` : ''}
+          <button type="button" class="ui-btn" data-action="dash-toggle-fullscreen">
+            ${icon('screen')}<span>${isFs ? '退出全屏' : '投屏'}</span>
           </button>
         </div>
-      </div>
+      </section>
+
+      <div class="ws-content">
 
       ${dashErr ? `
         <div class="trp-pending-card" style="margin-bottom:4px;">
@@ -387,6 +394,7 @@ export function renderDashboardSubView(project) {
           `}
         </section>
       `}
+      </div>
     </div>
   `;
 }

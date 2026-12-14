@@ -1616,30 +1616,130 @@ function renderProjectsSettingsTab() {
   `;
 }
 
+function renderTripsConfigSettingsTab() {
+  const projects = getProjects();
+  const activeProj = getTask(state.activeProjectId) || projects[0] || null;
+  const pid = activeProj?.id || '';
+  const board = pid ? (state.logisticsBoards?.[pid] || null) : null;
+  const colMap = { ...(board?.trip_column_map || {}), ...(pid ? (state.logisticsColMapDraft?.[pid] || {}) : {}) };
+  const workerCfg = board?.worker_config || {
+    worker_url: '',
+    has_token: false,
+    configured: false,
+    train_worker_url: '',
+    train_has_token: false,
+    proxy_url: '',
+    enable_12306: false,
+    insecure_ssl: false,
+    cache_count: 0,
+  };
+  const workerDraft = state.logisticsWorkerDraft || {
+    worker_url: workerCfg.worker_url || '',
+    worker_token: '',
+    train_worker_url: workerCfg.train_worker_url || '',
+    train_worker_token: '',
+    proxy_url: workerCfg.proxy_url ?? '',
+    enable_12306: Boolean(workerCfg.enable_12306),
+    insecure_ssl: Boolean(workerCfg.insecure_ssl),
+  };
+  const isSyncing = Boolean(state.logisticsSyncingAll || state.logisticsApplyingTemplates);
+
+  return `
+    <div class="ops-panel" style="display:flex;flex-direction:column;gap:16px;">
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="lan-acc-head">
+          <span class="lan-sec-title">航班 / 12306 查询接口 (Worker)</span>
+          <span class="api-status-pill ${workerCfg.configured ? 'is-ok' : 'is-warn'}">${workerCfg.configured ? `已就绪 · 缓存 ${workerCfg.cache_count || 0} 条` : '未配置'}</span>
+        </div>
+        <div class="lg-worker-fields">
+          <label>
+            <span>航班 Worker 地址</span>
+            <input type="text" class="rm2-input" data-worker-field="worker_url" value="${esc(workerDraft.worker_url || '')}" placeholder="https://flight-lookup.xxx.workers.dev" />
+          </label>
+          <label>
+            <span>航班密钥（AUTH_TOKEN，${state.serverMode ? '仅存服务器' : '仅存本机'}）</span>
+            <input type="password" class="rm2-input" data-worker-field="worker_token" value="${esc(workerDraft.worker_token || '')}" placeholder="${workerCfg.has_token ? '已保存（留空保持不变）' : '填写 AUTH_TOKEN'}" />
+          </label>
+          <label>
+            <span>12306 火车 Worker 地址</span>
+            <input type="text" class="rm2-input" data-worker-field="train_worker_url" value="${esc(workerDraft.train_worker_url || '')}" placeholder="填写火车查询服务地址" />
+          </label>
+          <label>
+            <span>12306 密钥（选填，留空保持不变）</span>
+            <input type="password" class="rm2-input" data-worker-field="train_worker_token" value="${esc(workerDraft.train_worker_token || '')}" placeholder="${workerCfg.train_has_token ? '已保存（留空保持不变）' : '若 Worker 配了 AUTH_TOKEN 则填写'}" />
+          </label>
+          <label>
+            <span>${state.serverMode ? '服务端代理' : '本地代理'}（留空直连）</span>
+            <input type="text" class="rm2-input tabular" data-worker-field="proxy_url" value="${esc(workerDraft.proxy_url ?? '')}" placeholder="http://127.0.0.1:10808" />
+          </label>
+          <label class="lg-worker-check">
+            <input type="checkbox" data-worker-field="insecure_ssl" ${workerDraft.insecure_ssl ? 'checked' : ''} />
+            <span>兼容代理（跳过 SSL 证书校验）</span>
+          </label>
+        </div>
+        <div class="modal-actions-row">
+          <button type="button" class="btn-secondary btn-xs" data-action="test-worker-config" data-kind="flight" data-id="${esc(pid)}">测航班</button>
+          <button type="button" class="btn-secondary btn-xs" data-action="test-worker-config" data-kind="train" data-id="${esc(pid)}">测12306</button>
+          <button type="button" class="btn-primary btn-xs" data-action="save-worker-config" data-id="${esc(pid)}">${icon('check')} <span>保存接口</span></button>
+        </div>
+      </div>
+
+      ${activeProj ? `
+        <div style="display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--hairline);">
+          <div class="lan-acc-head">
+            <span class="lan-sec-title">原表列映射 · ${esc(activeProj.title)}</span>
+            <span class="meta-caption">只读原表，留空则按表头自动识别</span>
+          </div>
+          <div class="lg-colmap-grid">
+            <label><span>去程时间列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="arr_time_col" data-id="${esc(pid)}" value="${esc(colMap.arr_time_col || '')}" placeholder="如 T" /></label>
+            <label><span>去程航班列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="arr_no_col" data-id="${esc(pid)}" value="${esc(colMap.arr_no_col || '')}" placeholder="如 U" /></label>
+            <label><span>返程时间列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="dep_time_col" data-id="${esc(pid)}" value="${esc(colMap.dep_time_col || '')}" placeholder="如 V" /></label>
+            <label><span>返程航班列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="dep_no_col" data-id="${esc(pid)}" value="${esc(colMap.dep_no_col || '')}" placeholder="如 W" /></label>
+            <label><span>备注列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="remark_col" data-id="${esc(pid)}" value="${esc(colMap.remark_col || '')}" placeholder="如 Y" /></label>
+          </div>
+          <div class="modal-actions-row">
+            <button type="button" class="btn-primary btn-xs" ${isSyncing ? 'disabled' : ''} data-action="sync-trips-all" data-id="${esc(pid)}">${isSyncing ? icon('loader') : icon('refresh')} <span>保存并同步行程</span></button>
+          </div>
+        </div>
+      ` : '<div class="meta-caption">暂无活跃项目，创建项目后可配置原表列映射。</div>'}
+    </div>
+  `;
+}
+
 export function renderSettingsModal() {
   const sf = state.settingsForm;
   const po = state.promptOptimizer || {};
   const tr = sf.testResult;
   const tab = state.settingsModalTab || 'general';
+  const apiReady = Boolean(String(po.base_url || '').trim() && po.has_api_key);
+  const pbCount = (state.playbooks || []).length;
+  const tplCount = (state.templates || []).length;
 
   return `
     <div class="modal-backdrop" data-action="close-modal"></div>
-    <div class="modal-card ${tab === 'accounts' || tab === 'ops' || tab === 'projects' ? 'modal-card-wide' : ''}" role="dialog" aria-label="工作台设置">
+    <div class="modal-card ${tab === 'accounts' || tab === 'ops' || tab === 'projects' || tab === 'trips' ? 'modal-card-wide' : ''}" role="dialog" aria-label="管理员配置">
       <div class="modal-head">
         <div class="lan-settings-head">
-          <h3>工作台设置</h3>
+          <h3>管理员配置</h3>
           <div class="lan-settings-tabs">
-            <button type="button" class="lan-stab ${tab === 'general' ? 'is-active' : ''}" data-action="settings-tab" data-tab="general">常规与模型</button>
+            <button type="button" class="lan-stab ${tab === 'general' ? 'is-active' : ''}" data-action="settings-tab" data-tab="general">模型与常规</button>
             <button type="button" class="lan-stab ${tab === 'projects' ? 'is-active' : ''}" data-action="settings-tab" data-tab="projects">项目管理</button>
-            <button type="button" class="lan-stab ${tab === 'accounts' ? 'is-active' : ''}" data-action="settings-tab" data-tab="accounts">账号及权限配置</button>
+            <button type="button" class="lan-stab ${tab === 'trips' ? 'is-active' : ''}" data-action="settings-tab" data-tab="trips">行程接口</button>
+            <button type="button" class="lan-stab ${tab === 'accounts' ? 'is-active' : ''}" data-action="settings-tab" data-tab="accounts">账号与权限</button>
             ${state.isStandaloneWeb ? `<button type="button" class="lan-stab ${tab === 'ops' ? 'is-active' : ''}" data-action="settings-tab" data-tab="ops">运行与审计</button>` : ''}
           </div>
         </div>
         <button type="button" class="icon-btn-sm" data-action="close-modal">${icon('close')}</button>
       </div>
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
-        ${tab === 'projects' ? renderProjectsSettingsTab() : tab === 'accounts' ? renderAccountSettingsTab() : tab === 'ops' ? renderOpsAuditSettingsTab() : `
+        ${tab === 'projects' ? renderProjectsSettingsTab() : tab === 'trips' ? renderTripsConfigSettingsTab() : tab === 'accounts' ? renderAccountSettingsTab() : tab === 'ops' ? renderOpsAuditSettingsTab() : `
         <div class="prop-list">
+          <div class="prop-row">
+            <span class="prop-key">API 状态</span>
+            <div class="prop-val" style="display:flex;align-items:center;gap:8px;">
+              <span class="api-status-pill ${apiReady ? 'is-ok' : 'is-warn'}">${apiReady ? `已就绪 · ${esc(po.masked_api_key || 'Key 已保存')}` : (po.base_url ? '缺少 API Key（请粘贴并保存）' : '未配置')}</span>
+            </div>
+          </div>
           <div class="prop-row">
             <span class="prop-key">API URL</span>
             <div class="prop-val" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -1651,7 +1751,7 @@ export function renderSettingsModal() {
           <div class="prop-row">
             <span class="prop-key">API Key</span>
             <div class="prop-val">
-              <input type="password" class="prop-ghost-input mono" data-set-field="api_key" autocomplete="new-password" placeholder="${po.has_api_key ? esc(`已保存 (${po.masked_api_key})`) : '粘贴 sk-... 密钥'}" value="${esc(sf.api_key)}" />
+              <input type="password" class="prop-ghost-input mono" data-set-field="api_key" autocomplete="new-password" placeholder="${po.has_api_key ? esc(`已保存 (${po.masked_api_key})`) : '粘贴 sk-... 密钥后点下方保存'}" value="${esc(sf.api_key)}" />
             </div>
           </div>
           <div class="prop-row">
@@ -1687,10 +1787,11 @@ export function renderSettingsModal() {
             </div>
           </div>
           <div class="prop-row">
-            <span class="prop-key">数据目录</span>
-            <div class="prop-val">
-              <span class="meta-caption" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(state.dataDir)}</span>
-              ${state.dataDir && !state.isStandaloneWeb ? `<button type="button" class="icon-btn-sm" data-action="open-local-path" data-path="${esc(state.dataDir)}" data-tip="打开本地目录">${icon('folder')}</button>` : ''}
+            <span class="prop-key">扩展工具</span>
+            <div class="prop-val" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-secondary btn-xs" data-action="open-modal" data-modal="playbooks">${icon('sparkles')} <span>技能库 (${pbCount})</span></button>
+              <button type="button" class="btn-secondary btn-xs" data-action="open-modal" data-modal="automation">${icon('zap')} <span>自动化</span></button>
+              <button type="button" class="btn-secondary btn-xs" data-action="open-modal" data-modal="templates">${icon('sliders')} <span>短词模板 (${tplCount})</span></button>
             </div>
           </div>
         </div>

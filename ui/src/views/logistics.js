@@ -717,30 +717,37 @@ function renderRoomsV2(project, board, guestMap) {
   }
 
   const undoDepth = Number(board.room_undo_depth || 0);
-  const rmExportOpen = Boolean(state.logisticsExportMenuOpen);
-  const hotelTabsBar = `
-    <div class="lg-toolbar rm2-topbar rm2-topbar-v2">
-      <div class="rm2-hotel-cluster">
-        <div class="rm2-hotel-tabs">
-          ${hotels.map((h) => {
-            const hRms = rooms.filter((r) => (r.hotel_id ? r.hotel_id === h.id : (r.hotel_name || '主酒店') === h.name));
-            const hCap = hRms.reduce((s, r) => s + Number(r.capacity || 2) + Number(r.extra_cap || 0), 0);
-            const hDayGuests = hRms.reduce((s, r) => s + (staysByRoom[r.room_id] || []).filter((st) => st.check_in <= selectedDay && selectedDay < st.check_out).length, 0);
-            const hDayUsedRms = hRms.filter((r) => (staysByRoom[r.room_id] || []).some((st) => st.check_in <= selectedDay && selectedDay < st.check_out)).length;
-            const nStat = hotelNightStats[h.id] || hotelNightStats[h.name] || { total_room_nights: 0 };
-            const hCf = hotelCapCfById[h.id] || null;
-            return `
-              <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
-                <span class="rm2-hotel-name">${esc(h.name)}${hCf ? `<span class="rm2-hotel-overcap-badge tabular">缺${hCf.shortage}床</span>` : ''}</span>
-                <span class="rm2-hotel-stat"><span>入住</span><strong class="tabular">${hDayGuests}/${hCap}</strong></span>
-                <span class="rm2-hotel-stat"><span>房间</span><strong class="tabular">${hDayUsedRms}/${hRms.length}</strong></span>
-              </button>
-            `;
-          }).join('')}
-          ${(canEditRooms && !isHotelRestricted) ? `          <button type="button" class="rm2-hotel-add-btn" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="add" data-tip="添加新酒店与房型配额">${ICON_PLUS_SM}</button>` : ''}
+  const rmSearchVal = String(state.roomSearchByTask?.[project.id] || '');
+  const roomsL2ToolbarHtml = `
+    <section class="l2-toolbar" aria-label="住宿筛选与工具栏">
+      <div class="l2-left">
+        <div class="tag-tabs" role="tablist">
+          <button type="button" class="tag-tab ${effectivePoolScope === 'hotel' ? 'is-active' : ''} ${currentHotelPool.length > 0 ? 'is-warn' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="hotel">
+            <span>本店待分</span><span class="cnt tabular">${currentHotelPool.length}</span>
+          </button>
+          <button type="button" class="tag-tab ${effectivePoolScope === 'unassigned' ? 'is-active' : ''} ${unassignedHotelPool.length > 0 ? 'is-warn' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="unassigned">
+            <span>未分店</span><span class="cnt tabular">${unassignedHotelPool.length}</span>
+          </button>
+          ${(isHotelRestricted || otherHotelPool.length > 0) ? `
+            <button type="button" class="tag-tab ${effectivePoolScope === 'other' ? 'is-active' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="other">
+              <span>他店</span><span class="cnt tabular">${otherHotelPool.length}</span>
+            </button>
+          ` : ''}
         </div>
       </div>
-      <div class="lg-toolbar-actions rm2-room-tools">
+      <div class="l2-right">
+        <div class="search-box">
+          <span class="ico-search">${icon('search')}</span>
+          <input
+            type="text"
+            class="search-input"
+            data-rm2-search-id="${esc(project.id)}"
+            value="${esc(rmSearchVal)}"
+            placeholder="搜姓名 / 房号 / 尾号…"
+            aria-label="搜索住宿人员或房号"
+          />
+          ${rmSearchVal ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="rooms" data-id="${esc(project.id)}" aria-label="清空">${icon('close')}</button>` : ''}
+        </div>
         ${activeHotel ? (() => {
           const allHotelLocked = hotelRooms.length > 0 && hotelRooms.every((r) => Boolean(r.locked));
           const moreOpen = Boolean(state.roomMoreMenuOpen);
@@ -750,26 +757,25 @@ function renderRoomsV2(project, board, guestMap) {
           const isAssignMode = effectivePoolScope === 'unassigned';
           const roughDisabled = isAssignMode ? (roughCnt === 0) : (roughCnt === 0 || isSelectedDayClosed);
           const roughLbl = isAssignMode
-            ? `归入本店 (${roughCnt}人)`
-            : (hasPoolFilter ? `粗排筛选 (${roughCnt}人)` : `粗排当日 (${roughCnt}人)`);
+            ? `归入本店 (${roughCnt})`
+            : (hasPoolFilter ? `粗排筛选 (${roughCnt})` : `粗排当日${roughCnt > 0 ? ` (${roughCnt})` : ''}`);
           const roughTip = isAssignMode
             ? (roughCnt === 0 ? '未分店池暂无可归入人员' : `将左侧筛选出的 ${roughCnt} 人归属到「${esc(activeHotel.name)}」专属池`)
             : (roughDisabled
               ? (isSelectedDayClosed ? `${formatShortYmd(selectedDay)} 已封账，不可粗排` : '本店当日待分池已清零')
               : `对「${esc(activeHotel.name)}」池内可见的 ${roughCnt} 人执行粗排（优先原房续住 · 男女分开 · 同部门优先）`);
           return `
-            ${!canEditRooms ? '<span class="lan-ro-pill">只读模式</span>' : ''}
-            ${(canEditRooms && effectivePoolScope !== 'other') ? `<button type="button" class="lg-act-btn is-primary" ${roughDisabled ? 'disabled' : ''} data-action="${isAssignMode ? 'rm2-assign-hotel-batch' : 'rm2-rough-assign'}" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-tip="${roughTip}"><span>${roughLbl}</span></button>` : ''}
-            ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="lg-act-btn is-secondary" ${undoDepth === 0 ? 'disabled' : ''} data-action="rm2-undo" data-id="${esc(project.id)}" data-tip="${undoDepth > 0 ? `撤销上一步排房操作（可撤 ${undoDepth} 步 · Ctrl+Z）` : '暂无可撤销的排房操作'}">${ICON_UNDO}<span>撤回</span></button>` : ''}
-            ${canEditRooms ? `<div class="rm2-more-wrap">
-              <button type="button" class="lg-ico-step ${moreOpen ? 'is-active' : ''}" data-action="rm2-toggle-more-menu" data-tip="酒店配置、费用测算、锁定与清空">${ICON_MORE}</button>
+            ${!canEditRooms ? '<span class="lan-ro-pill">只读</span>' : ''}
+            ${(canEditRooms && effectivePoolScope !== 'other') ? `<button type="button" class="ui-btn" ${roughDisabled ? 'disabled' : ''} data-action="${isAssignMode ? 'rm2-assign-hotel-batch' : 'rm2-rough-assign'}" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-tip="${roughTip}"><span>${roughLbl}</span></button>` : ''}
+            ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="ui-btn" ${undoDepth === 0 ? 'disabled' : ''} data-action="rm2-undo" data-id="${esc(project.id)}" data-tip="${undoDepth > 0 ? `撤销上一步排房操作（可撤 ${undoDepth} 步 · Ctrl+Z）` : '暂无可撤销的排房操作'}">${icon('undo')}<span>撤回</span></button>` : ''}
+            ${canEditRooms ? `<div class="menu-wrap rm2-more-wrap">
+              <button type="button" class="btn-ico ${moreOpen ? 'is-active' : ''}" data-action="rm2-toggle-more-menu" data-tip="酒店配置、费用测算、锁定与清空" aria-label="更多酒店操作">${icon('more')}</button>
               ${moreOpen ? `
-                <div class="rm2-more-menu" data-stop-prop="1">
-                  <button type="button" class="rm2-more-item" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="edit" data-hid="${esc(activeHotel.id)}">${icon('sliders')}<span>酒店与房型设置</span></button>
-                  <button type="button" class="rm2-more-item" data-action="rm2-open-fee-modal" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}">${ICON_CALC}<span>房费核算计算器</span></button>
-                  <div class="rm2-more-sep"></div>
-                  <button type="button" class="rm2-more-item" ${hotelRooms.length === 0 ? 'disabled' : ''} data-action="rm2-hotel-lock-all" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-val="${allHotelLocked ? '0' : '1'}">${allHotelLocked ? ICON_LOCK_OPEN : ICON_LOCK_CLOSED}<span>${allHotelLocked ? `解锁本酒店全部 (${hotelRooms.length}间)` : `锁定本酒店全部 (${hotelRooms.length}间)`}</span></button>
-                  <button type="button" class="rm2-more-item is-danger ${clearSubOpen ? 'is-expanded' : ''}" data-action="rm2-toggle-clear-menu">${ICON_CLEAR}<span>清空未锁定房间 ${clearSubOpen ? '▾' : '▸'}</span></button>
+                <div class="popover-menu is-open rm2-more-menu" data-stop-prop="1">
+                  <button type="button" class="pop-item rm2-more-item" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="edit" data-hid="${esc(activeHotel.id)}">${icon('sliders')}<span>酒店与房型设置</span></button>
+                  <button type="button" class="pop-item rm2-more-item" data-action="rm2-open-fee-modal" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}">${ICON_CALC}<span>房费核算</span></button>
+                  <button type="button" class="pop-item rm2-more-item" ${hotelRooms.length === 0 ? 'disabled' : ''} data-action="rm2-hotel-lock-all" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-val="${allHotelLocked ? '0' : '1'}">${allHotelLocked ? ICON_LOCK_OPEN : ICON_LOCK_CLOSED}<span>${allHotelLocked ? `解锁本酒店房间 (${hotelRooms.length})` : `锁定本酒店房间 (${hotelRooms.length})`}</span></button>
+                  <button type="button" class="pop-item rm2-more-item is-danger ${clearSubOpen ? 'is-expanded' : ''}" data-action="rm2-toggle-clear-menu">${ICON_CLEAR}<span>清空未锁定房间 ${clearSubOpen ? '▾' : '▸'}</span></button>
                   ${clearSubOpen ? `
                     <div class="rm2-more-subclear">
                       <button type="button" class="rm2-clear-opt" ${isSelectedDayClosed ? 'disabled' : ''} data-action="rm2-clear-exec" data-id="${esc(project.id)}" data-scope="day_hotel" data-hid="${esc(activeHotel.id)}" data-day="${esc(selectedDay)}">
@@ -794,9 +800,29 @@ function renderRoomsV2(project, board, guestMap) {
               ` : ''}
             </div>` : ''}
           `;
-        })() : `
-        `}
+        })() : ''}
       </div>
+    </section>
+  `;
+
+  const hotelTabsBar = `
+    <div class="rm2-hotel-row-wrap">
+      ${hotels.map((h) => {
+        const hRms = rooms.filter((r) => (r.hotel_id ? r.hotel_id === h.id : (r.hotel_name || '主酒店') === h.name));
+        const hCap = hRms.reduce((s, r) => s + Number(r.capacity || 2) + Number(r.extra_cap || 0), 0);
+        const hDayGuests = hRms.reduce((s, r) => s + (staysByRoom[r.room_id] || []).filter((st) => st.check_in <= selectedDay && selectedDay < st.check_out).length, 0);
+        const hDayUsedRms = hRms.filter((r) => (staysByRoom[r.room_id] || []).some((st) => st.check_in <= selectedDay && selectedDay < st.check_out)).length;
+        const nStat = hotelNightStats[h.id] || hotelNightStats[h.name] || { total_room_nights: 0 };
+        const hCf = hotelCapCfById[h.id] || null;
+        return `
+          <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
+            <span class="rm2-hotel-name">${esc(h.name)}${hCf ? `<span class="rm2-hotel-overcap-badge tabular">缺${hCf.shortage}床</span>` : ''}</span>
+            <span class="rm2-hotel-stat"><span>入住</span><strong class="tabular">${hDayGuests}/${hCap}</strong></span>
+            <span class="rm2-hotel-stat"><span>房间</span><strong class="tabular">${hDayUsedRms}/${hRms.length}</strong></span>
+          </button>
+        `;
+      }).join('')}
+      ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="rm2-hotel-add-btn" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="add" data-tip="添加新酒店与房型配额">${ICON_PLUS_SM}</button>` : ''}
     </div>
   `;
 
@@ -1085,10 +1111,13 @@ function renderRoomsV2(project, board, guestMap) {
 
   if (!activeHotel) {
     return `
-      ${hotelTabsBar}
-      ${renderLinkageBanner(project, board.cancelled_occupied)}
-      <div class="lg-empty">
-        <div class="meta-caption">尚未配置酒店与房型配额。点击上方「+ 添加酒店」输入酒店名称、房型、核定人数与房间数量，即可开始可视化分房。</div>
+      ${roomsL2ToolbarHtml}
+      <div class="ws-content">
+        ${hotelTabsBar}
+        ${renderLinkageBanner(project, board.cancelled_occupied)}
+        <div class="lg-empty">
+          <div class="meta-caption">尚未配置酒店与房型配额。点击上方「+」输入酒店名称、房型、核定人数与房间数量，即可开始可视化分房。</div>
+        </div>
       </div>
       ${renderHotelModalOnly()}
     `;
@@ -1800,6 +1829,8 @@ function renderRoomsV2(project, board, guestMap) {
   }
 
   return `
+    ${roomsL2ToolbarHtml}
+    <div class="ws-content">
     ${renderLinkageBanner(project, board.cancelled_occupied)}
     <div class="rm2-split rm2-split-top ${poolCollapsed ? 'is-pool-collapsed' : ''} ${isGanttFs ? 'is-gantt-fullscreen' : ''}">
       ${poolCollapsed ? `
@@ -1809,12 +1840,20 @@ function renderRoomsV2(project, board, guestMap) {
       ` : `
         <aside class="rm2-pool" style="width:${state.roomPoolWidth || 216}px">
           <div class="rm2-pool-head">
-            <div class="rm2-pool-scope-tabs">
-              <button type="button" class="rm2-scope-tab ${effectivePoolScope === 'hotel' ? 'is-active' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="hotel" title="归属当前酒店且 ${formatShortYmd(selectedDay)} 待排房的人员">本店 <strong class="tabular">${currentHotelPool.length}</strong></button>
-              <button type="button" class="rm2-scope-tab ${effectivePoolScope === 'unassigned' ? 'is-active' : ''} ${unassignedHotelPool.length > 0 ? 'has-unassigned' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="unassigned" title="尚未分配酒店的全局待分池">未分店 <strong class="tabular">${unassignedHotelPool.length}</strong></button>
-              ${(isHotelRestricted || otherHotelPool.length > 0) ? `<button type="button" class="rm2-scope-tab ${effectivePoolScope === 'other' ? 'is-active' : ''}" data-action="rm2-pool-scope" data-id="${esc(project.id)}" data-scope="other" title="已分配到其他酒店的人员（可查看归属并协调调入本店）">他店 <strong class="tabular">${otherHotelPool.length}</strong></button>` : ''}
+            <span class="meta-note tabular">${effectivePoolScope === 'unassigned' ? `未分店 (${unassignedHotelPool.length})` : effectivePoolScope === 'other' ? `他店 (${otherHotelPool.length})` : `本店待分 (${currentHotelPool.length})`}</span>
+            <div style="display:inline-flex;align-items:center;gap:4px;">
+              ${(() => {
+                const cntF = effectiveDeptFilters.length + (sexFilter ? 1 : 0) + (roleFilter ? 1 : 0);
+                const popOpen = Boolean(state.roomPoolFilterOpen);
+                return `
+                  <button type="button" class="rm2-pool-funnel-btn ${cntF ? 'has-filter' : ''} ${popOpen ? 'is-open' : ''}" data-action="rm2-toggle-pool-filter" data-tip="按部门 / 性别 / 身份筛选">
+                    ${ICON_FILTER}
+                    ${cntF ? `<span class="rm2-funnel-cnt tabular">${cntF}</span>` : ''}
+                  </button>
+                `;
+              })()}
+              <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="向左收起待分房列表">${ICON_POOL_COLLAPSE}</button>
             </div>
-            <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="向左收起待分房列表">${ICON_POOL_COLLAPSE}</button>
           </div>
           ${(() => {
             const activePoolFilters = [];
@@ -1822,15 +1861,9 @@ function renderRoomsV2(project, board, guestMap) {
             if (sexFilter) activePoolFilters.push({ kind: 'sex', label: sexFilter, value: sexFilter });
             if (roleFilter) activePoolFilters.push({ kind: 'role', label: roleFilter === 'staff' ? '员工' : '客户', value: roleFilter });
             const popOpen = Boolean(state.roomPoolFilterOpen);
+            if (!activePoolFilters.length && !popOpen) return '';
             return `
               <div class="rm2-pool-filter-wrap">
-                <div class="rm2-pool-search-box">
-                  <input type="text" class="rm2-input rm2-pool-search-inp" data-rm2-search-id="${esc(project.id)}" value="${esc(state.roomSearchByTask?.[project.id] || '')}" placeholder="搜姓名 / 尾号…" title="支持搜姓名、部门或身份证尾号（已入房自动定位）" />
-                  <button type="button" class="rm2-pool-funnel-btn ${activePoolFilters.length ? 'has-filter' : ''} ${popOpen ? 'is-open' : ''}" data-action="rm2-toggle-pool-filter" data-tip="筛选部门（支持多选）/ 性别 / 身份">
-                    ${ICON_FILTER}
-                    ${activePoolFilters.length ? `<span class="rm2-funnel-cnt tabular">${activePoolFilters.length}</span>` : ''}
-                  </button>
-                </div>
                 ${activePoolFilters.length ? `
                   <div class="rm2-pool-chips">
                     ${activePoolFilters.map((f) => `
@@ -1992,6 +2025,7 @@ function renderRoomsV2(project, board, guestMap) {
         </div>
         ${contextBarHtml}
       </div>
+    </div>
     </div>
     ${modalsHtml}
   `;
@@ -2160,25 +2194,43 @@ export function renderLogisticsSubView(project, activeTab) {
     const settingsOpen = Boolean(state.logisticsSettingsOpen);
     const settingsTab = state.logisticsSettingsTab || 'colmap';
     const isSyncing = Boolean(state.logisticsSyncingAll || state.logisticsApplyingTemplates);
-    const tripsToolbarHtml = `
-      <div class="lg-toolbar lg-toolbar-v2">
-        <div class="lg-toolbar-left">
-          <div class="lg-dir-switch">
-            <button type="button" class="lg-dir-btn ${dir === 'arrival' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="arrival">去程</button>
-            <button type="button" class="lg-dir-btn ${dir === 'departure' ? 'is-active' : ''}" data-action="set-logistics-dir" data-id="${esc(project.id)}" data-dir="departure">返程</button>
+    const tripsMode = state.tripsViewMode?.[project.id] || 'cards';
+    const tripsSearchVal = String(state.logisticsSearch?.[project.id] || '');
+    const cntValid = rows.filter((x) => x.att !== 'cancelled').length;
+    const cntMissingTrip = rows.filter((x) => x.missingTrip).length;
+    const cntMissingTf = rows.filter((x) => x.missingTransfer).length;
+    const cntDirty = rows.filter((x) => x.isDirty).length;
+    const cntPendingTicket = rows.filter((x) => x.isPendingTicket).length;
+    const cntConflict = rows.filter((x) => x.hasConflict).length;
+
+    const tripsL2Html = `
+      <section class="l2-toolbar" aria-label="航班筛选与工具栏">
+        <div class="l2-left">
+          <div class="tag-tabs" role="tablist">
+            <button type="button" class="tag-tab ${filterKey === 'all' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="all"><span>有效</span><span class="cnt tabular">${cntValid}</span></button>
+            <button type="button" class="tag-tab ${filterKey === 'missing_trip' ? 'is-active' : ''} ${cntMissingTrip > 0 ? 'is-warn' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="missing_trip"><span>缺${dirLabel}</span><span class="cnt tabular">${cntMissingTrip}</span></button>
+            <button type="button" class="tag-tab ${filterKey === 'missing_transfer' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="missing_transfer"><span>未派${tfLabel}</span><span class="cnt tabular">${cntMissingTf}</span></button>
+            ${cntDirty > 0 ? `<button type="button" class="tag-tab ${filterKey === 'dirty' ? 'is-active' : ''} is-warn" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="dirty"><span>待清洗</span><span class="cnt tabular">${cntDirty}</span></button>` : ''}
+            ${cntPendingTicket > 0 ? `<button type="button" class="tag-tab ${filterKey === 'pending_ticket' ? 'is-active' : ''} is-warn" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="pending_ticket"><span>待出票</span><span class="cnt tabular">${cntPendingTicket}</span></button>` : ''}
+            ${cntConflict > 0 ? `<button type="button" class="tag-tab ${filterKey === 'conflict' ? 'is-active' : ''} is-warn" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="conflict"><span>有异常</span><span class="cnt tabular">${cntConflict}</span></button>` : ''}
           </div>
-          <div class="lg-dir-switch" title="切换工作视图">
-            <button type="button" class="lg-dir-btn ${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="cards">班次卡片</button>
-            <button type="button" class="lg-dir-btn ${state.tripsViewMode?.[project.id] === 'table' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="table">人员列表</button>
-          </div>
-          <span class="meta-caption tabular">有效 ${rows.filter((x) => x.att !== 'cancelled').length} 人${rows.some((x) => x.att === 'cancelled') ? `（未成行 ${rows.filter((x) => x.att === 'cancelled').length}）` : ''} · 缺${dirLabel} ${rows.filter((x) => x.missingTrip).length}${rows.some((x) => x.hasConflict) ? ` · 异常 ${rows.filter((x) => x.hasConflict).length}` : ''}</span>
         </div>
-        <div class="lg-toolbar-actions lg-actions-v2">
-          ${!canEditTrips ? `<span class="lan-ro-pill">只读模式</span>` : `
-          <div class="lg-worker-wrap">
-            <button type="button" class="lg-act-btn ${multiPending > 0 ? 'is-warn-soft' : 'is-secondary'} ${state.logisticsWorkerConfigOpen ? 'is-active' : ''}" data-action="toggle-worker-config" data-id="${esc(project.id)}" data-tip="查看本地航班缓存与多航段核对（已缓存 ${workerCfg.cache_count || 0} 条${multiPending > 0 ? ` · ${multiPending} 个多航段待核对` : ''}）">
-              ${ICON_CLOUD}
-              <span>${multiPending > 0 ? `航班库 · ${multiPending} 待核对` : `航班库${workerCfg.cache_count ? ` (${workerCfg.cache_count})` : ''}`}</span>
+        <div class="l2-right">
+          ${hasColFilter ? `<button type="button" class="btn-ico is-active" data-action="reset-trips-filters" data-id="${esc(project.id)}" data-tip="清空列筛选" aria-label="清空列筛选">${ICON_FILTER_X}</button>` : ''}
+          <div class="search-box">
+            <span class="ico-search">${icon('search')}</span>
+            <input type="text" class="search-input" data-lg-search-id="${esc(project.id)}" value="${esc(tripsSearchVal)}" placeholder="搜姓名 / 航班号 / 航线…" aria-label="搜索航班信息" />
+            ${tripsSearchVal ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="trips" data-id="${esc(project.id)}" aria-label="清空">${icon('close')}</button>` : ''}
+          </div>
+          <div class="ico-switch" role="tablist" aria-label="航班视图切换">
+            <button type="button" class="ico-sw-btn ${tripsMode === 'cards' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="cards" data-tip="班次卡片" aria-label="班次卡片">${icon('grid')}</button>
+            <button type="button" class="ico-sw-btn ${tripsMode === 'table' ? 'is-active' : ''}" data-action="trips-set-view-mode" data-id="${esc(project.id)}" data-mode="table" data-tip="人员列表" aria-label="人员列表">${icon('list')}</button>
+          </div>
+          ${!canEditTrips ? `<span class="lan-ro-pill">只读</span>` : `
+          <div class="menu-wrap lg-worker-wrap">
+            <button type="button" class="ui-btn ${multiPending > 0 ? 'lg-act-btn is-warn-soft' : ''} ${state.logisticsWorkerConfigOpen ? 'is-active' : ''}" data-action="toggle-worker-config" data-id="${esc(project.id)}" data-tip="查看本地航班缓存与多航段核对（已缓存 ${workerCfg.cache_count || 0} 条${multiPending > 0 ? ` · ${multiPending} 个多航段待核对` : ''}）">
+              ${icon('cloud')}
+              <span>${multiPending > 0 ? `航班库 · ${multiPending}` : '航班库'}</span>
             </button>
             ${state.logisticsWorkerConfigOpen ? `
               <div class="lg-colmap-popover lg-worker-popover" data-stop-prop="1">
@@ -2243,113 +2295,25 @@ export function renderLogisticsSubView(project, activeTab) {
               </div>
             ` : ''}
           </div>
-
-
-          <div class="lg-colmap-wrap">
-            <button type="button" class="lg-act-btn is-secondary ${settingsOpen ? 'is-active' : ''}" data-action="toggle-logistics-settings" data-id="${esc(project.id)}" data-tip="原表列映射与航班查询接口配置">
-              ${icon('sliders')}
-              <span>配置</span>
-            </button>
-            ${settingsOpen ? `
-              <div class="lg-colmap-popover lg-worker-popover" data-stop-prop="1">
-                <div class="lg-wp-head">
-                  <span class="lg-colmap-title" style="margin:0;">行程同步配置</span>
-                  <span class="meta-caption">${workerCfg.configured ? 'Worker 已就绪' : 'Worker 未配置'}</span>
-                </div>
-                <div class="lg-wp-tabs">
-                  <button type="button" class="lg-wp-tab ${settingsTab === 'colmap' ? 'is-active' : ''}" data-action="set-logistics-settings-tab" data-tab="colmap">原表列映射</button>
-                  <button type="button" class="lg-wp-tab ${settingsTab === 'worker' ? 'is-active' : ''}" data-action="set-logistics-settings-tab" data-tab="worker">航班接口 (Worker)</button>
-                </div>
-                ${settingsTab === 'colmap' ? `
-                  <div class="meta-caption" style="margin-bottom:8px;">绑定原表列字母（只读原表，绝不修改原表；留空则按表头自动识别）</div>
-                  <div class="lg-colmap-grid">
-                    <label><span>去程时间列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="arr_time_col" data-id="${esc(project.id)}" value="${esc(colMap.arr_time_col || '')}" placeholder="如 T" /></label>
-                    <label><span>去程航班列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="arr_no_col" data-id="${esc(project.id)}" value="${esc(colMap.arr_no_col || '')}" placeholder="如 U" /></label>
-                    <label><span>返程时间列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="dep_time_col" data-id="${esc(project.id)}" value="${esc(colMap.dep_time_col || '')}" placeholder="如 V" /></label>
-                    <label><span>返程航班列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="dep_no_col" data-id="${esc(project.id)}" value="${esc(colMap.dep_no_col || '')}" placeholder="如 W" /></label>
-                    <label><span>备注列</span><input type="text" maxlength="3" class="rm2-input tabular" data-colmap-key="remark_col" data-id="${esc(project.id)}" value="${esc(colMap.remark_col || '')}" placeholder="如 Y" /></label>
-                  </div>
-                  <div class="lg-colmap-foot">
-                    <span class="meta-caption">保存后将立即执行一次同步</span>
-                    <button type="button" class="btn-primary btn-xs" ${isSyncing ? 'disabled' : ''} data-action="sync-trips-all" data-id="${esc(project.id)}">保存并同步</button>
-                  </div>
-                ` : `
-                  <div class="lg-worker-fields">
-                    <label>
-                      <span>航班 Worker 地址</span>
-                      <input type="text" class="rm2-input" data-worker-field="worker_url" value="${esc(workerDraft.worker_url || '')}" placeholder="https://flight-lookup.xxx.workers.dev" />
-                    </label>
-                    <label>
-                      <span>航班密钥（AUTH_TOKEN，${state.serverMode ? '仅存服务器' : '仅存本机'}）</span>
-                      <input type="password" class="rm2-input" data-worker-field="worker_token" value="${esc(workerDraft.worker_token || '')}" placeholder="${workerCfg.has_token ? '已保存（留空保持不变）' : '填写你设置的 AUTH_TOKEN'}" />
-                    </label>
-                    <label>
-                      <span>12306 火车 Worker 地址</span>
-                      <input type="text" class="rm2-input" data-worker-field="train_worker_url" value="${esc(workerDraft.train_worker_url || '')}" placeholder="填写你的火车查询服务地址" />
-                    </label>
-                    <label>
-                      <span>12306 密钥（选填，留空保持不变）</span>
-                      <input type="password" class="rm2-input" data-worker-field="train_worker_token" value="${esc(workerDraft.train_worker_token || '')}" placeholder="${workerCfg.train_has_token ? '已保存（留空保持不变）' : '若 Worker 配了 AUTH_TOKEN 则填写'}" />
-                    </label>
-                    <label>
-                      <span>${state.serverMode ? '服务端代理' : '本地代理'}（留空则直连）</span>
-                      <input type="text" class="rm2-input tabular" data-worker-field="proxy_url" value="${esc(workerDraft.proxy_url ?? '')}" placeholder="http://127.0.0.1:10808" />
-                    </label>
-                    <label class="lg-worker-check">
-                      <input type="checkbox" data-worker-field="insecure_ssl" ${workerDraft.insecure_ssl ? 'checked' : ''} />
-                      <span>兼容${state.serverMode ? '服务端' : '本机'}代理（跳过 SSL 证书校验）</span>
-                    </label>
-                  </div>
-                  <div class="lg-colmap-foot">
-                    <span class="meta-caption tabular">本地库已缓存 ${workerCfg.cache_count || 0} 条</span>
-                    <div style="display:flex;gap:6px;">
-                      <button type="button" class="btn-secondary btn-xs" data-action="test-worker-config" data-kind="flight" data-id="${esc(project.id)}">测航班</button>
-                      <button type="button" class="btn-secondary btn-xs" data-action="test-worker-config" data-kind="train" data-id="${esc(project.id)}">测12306</button>
-                      <button type="button" class="btn-primary btn-xs" data-action="save-worker-config" data-id="${esc(project.id)}">保存</button>
-                    </div>
-                  </div>
-                `}
-              </div>
-            ` : ''}
-          </div>
-
           ${tripsBlue > 0 ? `
             <button type="button" class="lg-act-btn is-ok-soft" data-action="approve-logistics-blue" data-id="${esc(project.id)}" data-kinds="trips,transfers" data-tip="确认 ${tripsBlue} 条 AI 行程更新">
               ${ICON_CHECK_SM}
-              <span>确认通过 (${tripsBlue})</span>
+              <span>确认 (${tripsBlue})</span>
             </button>
           ` : ''}
-
-          <button type="button" class="lg-act-btn is-primary" ${isSyncing ? 'disabled' : ''} data-action="sync-trips-all" data-id="${esc(project.id)}" data-tip="一键同步：同步主表名单 → 按列映射预清洗 → 缓存/Worker/12306 自动补齐时刻">
+          <button type="button" class="ui-btn" ${isSyncing ? 'disabled' : ''} data-action="sync-trips-all" data-id="${esc(project.id)}" data-tip="一键同步主表名单、预清洗并补齐航班时刻（接口与列映射请在管理员配置中设置）">
             ${isSyncing ? icon('loader') : icon('refresh')}
             <span>${isSyncing ? '同步中…' : '同步'}</span>
           </button>
-
-
           `}
         </div>
-      </div>
+      </section>
     `;
 
     bodyHtml = `
-      ${tripsToolbarHtml}
+      ${tripsL2Html}
+      <div class="ws-content">
       ${renderLinkageBanner(project, board.cancelled_occupied)}
-      <div class="lg-filter-bar">
-        <div class="lg-filter-left">
-          <div class="lg-filter-pills">
-            <button type="button" class="lg-pill ${filterKey === 'all' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="all">有效 ${rows.filter((x) => x.att !== 'cancelled').length}</button>
-            <button type="button" class="lg-pill ${filterKey === 'missing_trip' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="missing_trip">缺${dirLabel} ${rows.filter((x) => x.missingTrip).length}</button>
-            <button type="button" class="lg-pill ${filterKey === 'missing_transfer' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="missing_transfer">未派${tfLabel} ${rows.filter((x) => x.missingTransfer).length}</button>
-            ${rows.some((x) => x.isDirty) ? `<button type="button" class="lg-pill ${filterKey === 'dirty' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="dirty">待清洗 ${rows.filter((x) => x.isDirty).length}</button>` : ''}
-            ${rows.some((x) => x.isPendingTicket) ? `<button type="button" class="lg-pill ${filterKey === 'pending_ticket' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="pending_ticket">待出票 ${rows.filter((x) => x.isPendingTicket).length}</button>` : ''}
-            ${rows.some((x) => x.hasConflict) ? `<button type="button" class="lg-pill ${filterKey === 'conflict' ? 'is-active' : ''}" data-action="set-logistics-filter" data-id="${esc(project.id)}" data-filter="conflict">有异常 ${rows.filter((x) => x.hasConflict).length}</button>` : ''}
-          </div>
-        </div>
-        <div class="lg-filter-right">
-          ${hasColFilter ? `<button type="button" class="lg-ico-step is-accent" data-action="reset-trips-filters" data-id="${esc(project.id)}" data-tip="清空列筛选">${ICON_FILTER_X}</button>` : ''}
-          <input type="text" class="lg-search-input" data-lg-search-id="${esc(project.id)}" value="${esc(state.logisticsSearch?.[project.id] || '')}" placeholder="搜姓名 / 航班号 / 备注…" />
-        </div>
-      </div>
 
       ${(() => {
         const tripsMode = state.tripsViewMode?.[project.id] || 'cards';
@@ -2592,13 +2556,15 @@ export function renderLogisticsSubView(project, activeTab) {
           ` : ''}
         </div>
       </div>
+      </div>
 
     `;
   } else if (activeTab === 'transfers') {
     bodyHtml = renderTransfersSubView(project, board);
   } else if (activeTab === 'meals') {
     const slotFilter = state.mealsSlotFilter?.[project.id] || '';
-    const mealSearch = String(state.mealsSearch?.[project.id] || '').trim().toLowerCase();
+    const mealSearchRaw = String(state.mealsSearch?.[project.id] || '');
+    const mealSearch = mealSearchRaw.trim().toLowerCase();
     const allSlots = Array.from(new Set(meals.map((m) => String(m.meal_slot || '').trim()).filter(Boolean)));
     const assignedGuestIds = new Set();
     for (const ml of meals) {
@@ -2611,7 +2577,12 @@ export function renderLogisticsSubView(project, activeTab) {
     const dietGuests = activeGuests.filter((g) => String(g.diet_note || g.diet || '').trim());
 
     const filteredMeals = meals.filter((ml) => {
-      if (slotFilter && String(ml.meal_slot || '').trim() !== slotFilter) return false;
+      if (slotFilter === '__diet__') {
+        const hasDiet = (ml.slots || []).some((sl) => sl.type === 'guest' && String(guestMap[sl.guest_id]?.diet_note || guestMap[sl.guest_id]?.diet || '').trim());
+        if (!hasDiet) return false;
+      } else if (slotFilter && String(ml.meal_slot || '').trim() !== slotFilter) {
+        return false;
+      }
       if (mealSearch) {
         const names = (ml.slots || []).map((sl) => (sl.type === 'guest' ? (guestMap[sl.guest_id]?.name || '') + ' ' + (guestMap[sl.guest_id]?.diet_note || '') : sl.label || '')).join(' ');
         const hay = `${ml.table_no || ''} ${ml.meal_slot || ''} ${names}`.toLowerCase();
@@ -2621,35 +2592,36 @@ export function renderLogisticsSubView(project, activeTab) {
     });
 
     bodyHtml = `
-      <div class="lg-toolbar lg-toolbar-v2">
-        <div class="lg-toolbar-left">
-          <span class="meta-caption tabular">共 ${meals.length} 桌 · 已排 ${assignedGuestIds.size} 人 · 待排 ${unassignedGuests.length} 人 · 忌口 ${dietGuests.length} 人</span>
-        </div>
-        <div class="lg-toolbar-actions lg-actions-v2">
-          ${canEditSubTab('meals') ? `<button type="button" class="lg-act-btn is-primary" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals"><span>自动排桌</span></button>` : '<span class="lan-ro-pill">只读模式</span>'}
-        </div>
-      </div>
-
-      <div class="lg-filter-bar">
-        <div class="lg-filter-left">
-          <div class="lg-filter-pills">
-            <button type="button" class="lg-pill ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="">全部餐次 ${meals.length}</button>
+      <section class="l2-toolbar" aria-label="餐食筛选与工具栏">
+        <div class="l2-left">
+          <div class="tag-tabs" role="tablist">
+            <button type="button" class="tag-tab ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot=""><span>全部餐次</span><span class="cnt tabular">${meals.length}</span></button>
             ${allSlots.map((sl) => `
-              <button type="button" class="lg-pill ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}">${esc(sl)}</button>
+              <button type="button" class="tag-tab ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}"><span>${esc(sl)}</span></button>
             `).join('')}
+            <button type="button" class="tag-tab ${slotFilter === '__diet__' ? 'is-active' : ''} ${dietGuests.length > 0 ? 'is-warn' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="__diet__"><span>特殊忌口</span><span class="cnt tabular">${dietGuests.length}</span></button>
           </div>
+          <span class="meta-note tabular">已排 ${assignedGuestIds.size} · 待排 ${unassignedGuests.length} 人</span>
         </div>
-        <div class="lg-filter-right">
-          <input
-            type="text"
-            class="lg-search-input"
-            data-field="meals-search"
-            data-id="${esc(project.id)}"
-            placeholder="搜桌号 / 姓名 / 忌口…"
-            value="${esc(state.mealsSearch?.[project.id] || '')}"
-          />
+        <div class="l2-right">
+          <div class="search-box">
+            <span class="ico-search">${icon('search')}</span>
+            <input
+              type="text"
+              class="search-input"
+              data-field="meals-search"
+              data-id="${esc(project.id)}"
+              placeholder="搜桌号 / 姓名 / 忌口…"
+              value="${esc(mealSearchRaw)}"
+              aria-label="搜索餐桌或人员"
+            />
+            ${mealSearchRaw ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="meals" data-id="${esc(project.id)}" aria-label="清空">${icon('close')}</button>` : ''}
+          </div>
+          ${canEditSubTab('meals') ? `<button type="button" class="ui-btn" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals"><span>自动排桌</span></button>` : '<span class="lan-ro-pill">只读</span>'}
         </div>
-      </div>
+      </section>
+
+      <div class="ws-content">
 
       ${dietGuests.length > 0 ? `
         <div class="ml-diet-banner">
@@ -2706,6 +2678,7 @@ export function renderLogisticsSubView(project, activeTab) {
           </div>
         </div>
       ` : ''}
+      </div>
     `;
   }
   return `

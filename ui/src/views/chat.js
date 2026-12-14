@@ -412,49 +412,45 @@ export function renderMasterSubView(project) {
     return String(a.g.name || '').localeCompare(String(b.g.name || ''), 'zh-Hans-CN');
   });
 
-  const triageBtn = (key, label, cnt) => `
-    <button type="button" class="lg-pill ${filterKey === key ? 'is-active' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
-      ${label} ${cnt}
+  const triageBtn = (key, label, cnt, warn = false) => `
+    <button type="button" class="tag-tab ${filterKey === key ? 'is-active' : ''} ${warn && cnt > 0 ? 'is-warn' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
+      <span>${label}</span><span class="cnt tabular">${cnt}</span>
     </button>
   `;
+  const masterQ = String(state.masterSearch?.[pid] || '');
 
   return `
     <div class="master-view">
-      <div class="lg-toolbar lg-toolbar-v2">
-        <div class="lg-toolbar-left">
-          <span class="meta-caption tabular">共 ${counts.total || guests.length} 人 · 当前显示 ${filtered.length} 人（异常优先排序）</span>
-        </div>
-        <div class="lg-toolbar-actions lg-actions-v2">
-          <button type="button" class="lg-act-btn is-secondary" data-action="reload-logistics-board" data-id="${esc(pid)}" data-tip="刷新汇总表数据">
-            ${icon('refresh')} <span>刷新</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="lg-filter-bar mv-triage-bar">
-        <div class="lg-filter-left">
-          <div class="lg-filter-pills">
-            ${triageBtn('all', '全部', counts.total || guests.length)}
-            ${triageBtn('missing_trip', '待补航班', statMissingTrip)}
-            ${triageBtn('missing_room', '待分房', statMissingRoom)}
-            ${triageBtn('missing_phone', '缺手机号', statMissingPhone)}
-            ${statConflict > 0 ? triageBtn('conflict', '有冲突', statConflict) : ''}
-            ${statVip > 0 ? triageBtn('vip', '重要嘉宾', statVip) : ''}
-            ${statDiet > 0 ? triageBtn('diet', '特殊忌口', statDiet) : ''}
+      <section class="l2-toolbar mv-triage-bar" aria-label="汇总表筛选与搜索">
+        <div class="l2-left">
+          <div class="tag-tabs" role="tablist">
+            ${triageBtn('all', '全部', counts.total || guests.length, false)}
+            ${triageBtn('missing_trip', '待补航班', statMissingTrip, true)}
+            ${triageBtn('missing_room', '待分房', statMissingRoom, true)}
+            ${triageBtn('missing_phone', '缺手机', statMissingPhone, true)}
+            ${statConflict > 0 ? triageBtn('conflict', '有冲突', statConflict, true) : ''}
+            ${statVip > 0 ? triageBtn('vip', '重要嘉宾', statVip, false) : ''}
+            ${statDiet > 0 ? triageBtn('diet', '特殊忌口', statDiet, false) : ''}
           </div>
         </div>
-        <div class="lg-filter-right">
-          <input
-            type="text"
-            class="lg-search-input"
-            data-field="master-search"
-            data-id="${esc(pid)}"
-            placeholder="搜姓名 / 部门 / 手机号 / 备注…"
-            value="${esc(state.masterSearch?.[pid] || '')}"
-          />
+        <div class="l2-right">
+          <div class="search-box">
+            <span class="ico-search">${icon('search')}</span>
+            <input
+              type="text"
+              class="search-input"
+              data-field="master-search"
+              data-id="${esc(pid)}"
+              placeholder="搜姓名 / 部门 / 手机号…"
+              value="${esc(masterQ)}"
+              aria-label="搜索汇总表"
+            />
+            ${masterQ ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="master" data-id="${esc(pid)}" aria-label="清空">${icon('close')}</button>` : ''}
+          </div>
         </div>
-      </div>
+      </section>
 
+      <div class="ws-content">
       <div class="master-table-wrap">
         ${filtered.length === 0 ? `
           <div class="collab-empty">
@@ -522,6 +518,7 @@ export function renderMasterSubView(project) {
             </tbody>
           </table>
         `}
+      </div>
       </div>
     </div>
   `;

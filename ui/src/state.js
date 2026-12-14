@@ -82,6 +82,7 @@ export const state = {
 
   /* Navigation & Drawer (L1 / L2 Separation) */
   activeView: 'chat', // 'chat' | 'quick' | 'todo' | 'project'
+  l1MoreOpen: false,
   chat: {
     loaded: false,
     threads: [],
@@ -706,6 +707,7 @@ export function applySnapshot(snap) {
   }
   if (snap.prompt_optimizer && typeof snap.prompt_optimizer === 'object') {
     state.promptOptimizer = snap.prompt_optimizer;
+    syncChatConfigFromOptimizer();
   }
   if (typeof snap.distill_instruction === 'string' && snap.distill_instruction) {
     state.distillInstruction = snap.distill_instruction;
@@ -977,4 +979,24 @@ export function getAllowedHotelIds() {
   const list = state.auth?.account?.allowed_hotels;
   if (!Array.isArray(list) || list.length === 0) return null;
   return new Set(list.map((x) => String(x || '').trim()).filter(Boolean));
+}
+
+export function syncChatConfigFromOptimizer() {
+  const po = state.promptOptimizer || {};
+  const configured = Boolean(String(po.base_url || '').trim() && po.has_api_key);
+  state.chat.apiConfigured = configured;
+  const mainModel = String(po.model || '').trim();
+  const fastModel = String(po.fast_model || '').trim();
+  if (mainModel) {
+    state.chat.defaultModel = mainModel;
+    const prevModels = Array.isArray(state.chat.models) ? state.chat.models : [];
+    const merged = [];
+    for (const m of [mainModel, fastModel, ...prevModels]) {
+      if (m && !merged.includes(m)) merged.push(m);
+    }
+    state.chat.models = merged;
+    if (!state.chat.selectedModel || !merged.includes(state.chat.selectedModel) || state.chat.selectedModel === 'gpt-4o-mini') {
+      state.chat.selectedModel = mainModel;
+    }
+  }
 }

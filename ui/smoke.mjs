@@ -3,6 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { state } from './src/state.js';
 import { renderProjectView } from './src/views/project.js';
+import { renderSidebar } from './src/views/sidebar.js';
+import { renderSettingsModal } from './src/views/overlays.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -64,9 +66,23 @@ state.reconcileModal = { taskId: pid };
 
 for (const tab of ['master', 'dashboard', 'collab', 'trips', 'rooms', 'transfers', 'meals']) {
   state.projectSubTab[pid] = tab;
+  state.l1MoreOpen = tab === 'trips';
   const html = renderProjectView();
-  if (!html || !html.includes('冒烟测试项目')) {
+  if (!html || !html.includes('冒烟测试项目') || !html.includes('l1-header')) {
     throw new Error(`Empty or invalid render output for tab: ${tab}`);
+  }
+}
+
+const sbHtml = renderSidebar();
+if (!sbHtml || !sbHtml.includes('sb-footer-tools')) {
+  throw new Error('Invalid sidebar render output');
+}
+
+for (const stab of ['general', 'projects', 'trips', 'accounts', 'ops']) {
+  state.settingsModalTab = stab;
+  const mHtml = renderSettingsModal();
+  if (!mHtml || !mHtml.includes('管理员配置')) {
+    throw new Error(`Invalid settings modal render output for tab: ${stab}`);
   }
 }
 

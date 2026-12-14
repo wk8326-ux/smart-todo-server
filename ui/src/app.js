@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -15,6 +15,45 @@ const app = new App(
   {},
   { autoResize: false },
 );
+
+function syncSettingsFormFromDom() {
+  const sf = state.settingsForm;
+  if (!sf) return;
+  document.querySelectorAll('.modal-card [data-set-field]').forEach((el) => {
+    const key = el.getAttribute('data-set-field');
+    if (!key) return;
+    if (el.type === 'checkbox') {
+      sf[key] = Boolean(el.checked);
+    } else if (typeof el.value === 'string') {
+      sf[key] = el.value;
+    }
+  });
+}
+
+function syncWorkerDraftFromDom() {
+  const inputs = document.querySelectorAll('[data-worker-field]');
+  if (!inputs.length) return;
+  if (!state.logisticsWorkerDraft) {
+    state.logisticsWorkerDraft = {
+      worker_url: '',
+      worker_token: '',
+      train_worker_url: '',
+      train_worker_token: '',
+      proxy_url: '',
+      enable_12306: false,
+      insecure_ssl: false,
+    };
+  }
+  inputs.forEach((el) => {
+    const key = el.getAttribute('data-worker-field');
+    if (!key) return;
+    if (el.type === 'checkbox') {
+      state.logisticsWorkerDraft[key] = Boolean(el.checked);
+    } else if (typeof el.value === 'string') {
+      state.logisticsWorkerDraft[key] = el.value;
+    }
+  });
+}
 
 function handleUnauthorized() {
   state.auth.authenticated = false;
@@ -642,14 +681,53 @@ document.addEventListener('click', async (ev) => {
       state.themeMenuOpen = false;
       render();
     }
+    if (state.l1MoreOpen && !ev.target?.closest?.('.l1-more-wrap')) {
+      state.l1MoreOpen = false;
+      render();
+    }
+    if (state.roomMoreMenuOpen && !ev.target?.closest?.('.rm2-more-wrap')) {
+      state.roomMoreMenuOpen = false;
+      state.roomClearMenuOpen = false;
+      render();
+    }
     return;
   }
   const action = target.getAttribute('data-action');
+  if (action !== 'toggle-l1-more' && state.l1MoreOpen) {
+    state.l1MoreOpen = false;
+  }
   if (action !== 'open-drawer' && ev.target?.closest?.('[data-stop-card-click]')) {
     // Allow button inside card head right without double-opening drawer
   }
 
   switch (action) {
+    case 'toggle-l1-more': {
+      state.l1MoreOpen = !state.l1MoreOpen;
+      const wrap = target.closest('.l1-more-wrap');
+      const pop = wrap?.querySelector('.popover-menu');
+      if (pop) {
+        pop.classList.toggle('is-open', state.l1MoreOpen);
+        target.classList.toggle('is-active', state.l1MoreOpen);
+      } else {
+        render();
+      }
+      break;
+    }
+
+    case 'clear-sub-search': {
+      const tgt = target.getAttribute('data-target') || '';
+      const tid = target.getAttribute('data-id') || '';
+      if (!tid) break;
+      if (tgt === 'master') state.masterSearch[tid] = '';
+      else if (tgt === 'trips') {
+        state.logisticsSearch[tid] = '';
+        state.logisticsPage[tid] = 1;
+      } else if (tgt === 'transfer') state.transferSearch[tid] = '';
+      else if (tgt === 'rooms') state.roomSearchByTask[tid] = '';
+      else if (tgt === 'meals') state.mealsSearch[tid] = '';
+      render();
+      break;
+    }
     case 'toggle-mobile-nav':
       state.mobileNavOpen = !state.mobileNavOpen;
       render();
@@ -1147,6 +1225,20 @@ document.addEventListener('click', async (ev) => {
       if (action === 'settings-tab') {
         state.settingsModalTab = target.getAttribute('data-tab') || 'general';
       }
+      if (state.settingsModalTab === 'trips' && action === 'settings-tab') {
+        state.logisticsWorkerDraft = null;
+        const pid = state.activeProjectId || getProjects()[0]?.id || '';
+        if (pid && !state.logisticsBoards?.[pid]) {
+          callAppTool('app_get_logistics_board', { task_id: pid })
+            .then((res) => {
+              if (res?.structuredContent?.logistics_board) {
+                state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+                render();
+              }
+            })
+            .catch(() => {});
+        }
+      }
       if (state.settingsModalTab === 'accounts' && action === 'settings-tab') {
         callAppTool('app_get_state', {}).then(() => render()).catch(() => {});
         if (state.isStandaloneWeb) {
@@ -1281,6 +1373,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'apply-llm-preset': {
+      syncSettingsFormFromDom();
       const preset = target.getAttribute('data-preset') || '';
       if (preset === 'siliconflow') {
         state.settingsForm.base_url = 'https://api.siliconflow.cn/v1';
@@ -1375,7 +1468,6 @@ document.addEventListener('click', async (ev) => {
       }
       if (m === 'settings') {
         state.lanAccountDraft = null;
-        callAppTool('app_get_state', {}).then(() => render()).catch(() => {});
         state.settingsForm = {
           base_url: state.promptOptimizer.base_url || '',
           api_key: '',
@@ -1388,6 +1480,15 @@ document.addEventListener('click', async (ev) => {
           testing: false,
           testResult: null,
         };
+        callAppTool('app_get_state', {}).then(() => {
+          if (state.modal !== 'settings') return;
+          syncSettingsFormFromDom();
+          const sf = state.settingsForm;
+          if (!sf.base_url && state.promptOptimizer.base_url) sf.base_url = state.promptOptimizer.base_url;
+          if ((!sf.model || sf.model === 'gpt-4o-mini') && state.promptOptimizer.model) sf.model = state.promptOptimizer.model;
+          if (!sf.fast_model && state.promptOptimizer.fast_model) sf.fast_model = state.promptOptimizer.fast_model;
+          if (!sf.api_key) render();
+        }).catch(() => {});
       }
       render();
       break;
@@ -2441,7 +2542,8 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'save-worker-config': {
-      const tid = target.getAttribute('data-id') || '';
+      syncWorkerDraftFromDom();
+      const tid = target.getAttribute('data-id') || state.activeProjectId || (getProjects()[0]?.id || '');
       const d = state.logisticsWorkerDraft || {};
       const tokArg = String(d.worker_token || '').trim() ? String(d.worker_token).trim() : '__KEEP__';
       const trainTokArg = String(d.train_worker_token || '').trim() ? String(d.train_worker_token).trim() : '__KEEP__';
@@ -2469,6 +2571,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'test-worker-config': {
+      syncWorkerDraftFromDom();
       const kind = target.getAttribute('data-kind') || 'flight';
       const d = state.logisticsWorkerDraft || {};
       const isTrain = kind === 'train';
@@ -5032,6 +5135,7 @@ document.addEventListener('click', async (ev) => {
       break;
 
     case 'test-optimizer-conn': {
+      syncSettingsFormFromDom();
       const sf = state.settingsForm;
       sf.testing = true;
       sf.testResult = null;
@@ -5053,6 +5157,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'save-optimizer-settings': {
+      syncSettingsFormFromDom();
       const sf = state.settingsForm;
       const defaultSys = (state.promptOptimizer.default_system_prompt || '').trim();
       const draftSys = (sf.system_prompt || '').trim();
@@ -5067,13 +5172,21 @@ document.addEventListener('click', async (ev) => {
           clear_api_key: Boolean(sf.clear_api_key),
           system_prompt: sysToSave,
         });
+        syncChatConfigFromOptimizer();
         sf.api_key = '';
         sf.clear_api_key = false;
+        sf.base_url = state.promptOptimizer.base_url || sf.base_url;
+        sf.model = state.promptOptimizer.model || sf.model;
         sf.fast_model = state.promptOptimizer.fast_model || '';
         sf.max_tool_steps = Number(state.promptOptimizer.max_tool_steps || 8);
         sf.system_prompt = state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '';
-        showToast('模型与 Agent 配置已保存', 'check');
+        if (state.promptOptimizer.base_url && !state.promptOptimizer.has_api_key) {
+          showToast('接口地址已保存，但尚未保存 API Key，请粘贴密钥后再保存', 'alert');
+        } else {
+          showToast('模型与 Agent 配置已保存并生效', 'check');
+        }
         render();
+        loadChatThreads();
       } catch (err) {
         showToast(err?.message || '保存失败', 'alert');
       }
@@ -5473,7 +5586,10 @@ document.addEventListener('keydown', async (ev) => {
 
   if (ev.key === 'Escape') {
     hideTip();
-    if (state.themeMenuOpen) {
+    if (state.l1MoreOpen) {
+      state.l1MoreOpen = false;
+      render();
+    } else if (state.themeMenuOpen) {
       state.themeMenuOpen = false;
       render();
     } else if (state.quickMenuTaskId) {
@@ -5903,14 +6019,16 @@ window.addEventListener('focus', () => {
   });
   document.addEventListener('input', (ev) => {
     const el = ev.target;
-    if (el && el.matches && el.matches('.lg-search-input[data-lg-search-id]')) {
+    if (el && el.matches && el.matches('input[data-lg-search-id]')) {
       if (imeGuard.composing) return;
       const tid = el.getAttribute('data-lg-search-id');
       if (tid) {
         state.logisticsSearch = state.logisticsSearch || {};
         state.logisticsSearch[tid] = el.value;
+        state.logisticsPage = state.logisticsPage || {};
+        state.logisticsPage[tid] = 1;
         render();
-        const refocused = document.querySelector(`.lg-search-input[data-lg-search-id="${tid}"]`);
+        const refocused = document.querySelector(`input[data-lg-search-id="${tid}"]`);
         if (refocused) {
           refocused.focus();
           const len = refocused.value.length;
@@ -7470,26 +7588,40 @@ async function loadModuleSheet(projectId, moduleKey) {
 document.addEventListener('input', (ev) => {
   const el = ev.target;
   const field = el?.getAttribute?.('data-field');
+  if (!field) return;
+  if (imeGuard.composing) return;
+  const restoreFocus = (sel) => {
+    const ref = document.querySelector(sel);
+    if (ref) {
+      ref.focus();
+      const len = ref.value.length;
+      try { ref.setSelectionRange(len, len); } catch {}
+    }
+  };
   if (field === 'sheet-drawer-search') {
     state.sheetDrawer.search = el.value;
     render();
+    restoreFocus('input[data-field="sheet-drawer-search"]');
   } else if (field === 'master-search') {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
       state.masterSearch[pid] = el.value;
       render();
+      restoreFocus(`input[data-field="master-search"][data-id="${pid}"]`);
     }
   } else if (field === 'meals-search') {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
       state.mealsSearch[pid] = el.value;
       render();
+      restoreFocus(`input[data-field="meals-search"][data-id="${pid}"]`);
     }
   } else if (field === 'transfer-search') {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
       state.transferSearch[pid] = el.value;
       render();
+      restoreFocus(`input[data-field="transfer-search"][data-id="${pid}"]`);
     }
   }
 });

@@ -1371,21 +1371,6 @@ function renderDispatchCardsView(projectId, model) {
 
   return `
     <div class="tfd-wrap">
-      <div class="lg-filter-bar">
-        <div class="lg-filter-left">
-          <span class="meta-caption tabular">已排 ${assigned.length} 车次 · 待派 ${unassigned.length} 组</span>
-        </div>
-        <div class="lg-filter-right">
-          <input
-            type="text"
-            class="lg-search-input"
-            data-field="transfer-search"
-            data-id="${esc(projectId)}"
-            placeholder="搜姓名 / 航班 / 车辆…"
-            value="${esc(state.transferSearch?.[projectId] || '')}"
-          />
-        </div>
-      </div>
       ${unassigned.length > 0 ? `
         <div class="tfd-pending-box">
           <div class="tfd-pending-head">
@@ -1481,59 +1466,63 @@ export function renderTransfersSubView(project, board) {
   if (model.days.length === 0) {
     return `
       <div class="tf-wrap">
-        <div class="tf-subbar">
-          <div class="tf-subbar-left">
-            <span class="meta-caption">接送机调度台</span>
+        <section class="l2-toolbar" aria-label="接送机工具栏">
+          <div class="l2-left">
+            <span class="meta-note">接送机调度台</span>
           </div>
-          <div class="tf-subbar-right">
-            <button type="button" class="btn-secondary btn-xs" data-action="tf-toggle-fleet-modal">车队 (${model.fleet.length})</button>
-            <button type="button" class="btn-secondary btn-xs" data-action="set-project-subtab" data-id="${esc(projectId)}" data-subtab="trips">前往航班信息</button>
+          <div class="l2-right">
+            <button type="button" class="ui-btn tabular" data-action="tf-toggle-fleet-modal"><span>车辆 ${model.fleet.length}</span></button>
+            <button type="button" class="ui-btn" data-action="set-project-subtab" data-id="${esc(projectId)}" data-subtab="trips"><span>前往航班信息</span></button>
           </div>
-        </div>
-        <div class="lg-empty" style="padding:36px 20px;">
-          <div class="meta-caption">暂无带日期的航班/车次数据。请先在「航班信息」导入或同步主表行程，系统将自动按日期、时段、站点与航班号分组生成接送机调度视图。</div>
+        </section>
+        <div class="ws-content">
+          <div class="lg-empty" style="padding:36px 20px;">
+            <div class="meta-caption">暂无带日期的航班/车次数据。请先在「航班信息」导入或同步主表行程，系统将自动按日期、时段、站点与航班号分组生成接送机调度视图。</div>
+          </div>
         </div>
         ${state.transferFleetModalOpen ? renderFleetModal(projectId, model) : ''}
       </div>
     `;
   }
 
+  const tfQ = String(state.transferSearch?.[projectId] || '');
   return `
     <div class="tf-wrap">
-      <div class="tf-subbar">
-        <div class="tf-subbar-left">
-          <div class="tf-seg-group">
-            <button type="button" class="tf-seg-btn ${viewMode === 'overview' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="overview">总视图</button>
-            <button type="button" class="tf-seg-btn ${viewMode === 'day' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="day">分视图</button>
-            <button type="button" class="tf-seg-btn ${viewMode === 'dispatch' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="dispatch">车次排班</button>
+      <section class="l2-toolbar" aria-label="接送机筛选与工具栏">
+        <div class="l2-left">
+          <div class="tag-tabs" role="tablist">
+            <button type="button" class="tag-tab ${viewMode === 'overview' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="overview"><span>总视图</span></button>
+            <button type="button" class="tag-tab ${viewMode === 'day' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="day"><span>分视图</span></button>
+            <button type="button" class="tag-tab ${viewMode === 'dispatch' ? 'is-active' : ''}" data-action="tf-set-view" data-id="${esc(projectId)}" data-view="dispatch"><span>车次排班</span></button>
           </div>
           ${(model.stats.missingArrCount > 0 || model.stats.missingDepCount > 0) ? `
-            <button type="button" class="tf-gap-pill tabular" data-action="tf-toggle-missing-modal" data-tip="点击查看具体缺行程人员名单">
-              缺行程：去程 ${model.stats.missingArrCount} / 返程 ${model.stats.missingDepCount}
+            <button type="button" class="warn-chip tabular" data-action="tf-toggle-missing-modal" data-tip="点击查看具体缺行程人员名单">
+              缺行程 · 去 ${model.stats.missingArrCount} / 返 ${model.stats.missingDepCount}
             </button>
           ` : ''}
         </div>
-        <div class="tf-subbar-right">
-          <div class="tf-pal-wrap">
-            <button type="button" class="btn-secondary btn-xs tf-pal-ico-btn ${palMenuOpen ? 'is-active' : ''}" data-action="tf-toggle-palette-menu" data-tip="切换图表配色（当前：${palette.name}）">
-              <span class="tf-pal-dots">${palette.stops.map((s) => `<i style="background:${s.solid}"></i>`).join('')}</span>
-            </button>
-            ${palMenuOpen ? `
-              <div class="tf-pal-popover" data-stop-prop="1">
-                ${TRANSFER_PALETTES.map((p) => `
-                  <button type="button" class="tf-pal-opt ${palette.id === p.id ? 'is-active' : ''}" data-action="tf-set-palette" data-palette="${p.id}">
-                    <span class="tf-pal-dots">${p.stops.map((s) => `<i style="background:${s.solid}"></i>`).join('')}</span>
-                    <span>${p.name}</span>
-                  </button>
-                `).join('')}
-              </div>
-            ` : ''}
-          </div>
-          <button type="button" class="btn-secondary btn-xs" data-action="tf-toggle-fleet-modal">车队 (${model.fleet.length})</button>
-          <button type="button" class="btn-secondary btn-xs ${scatterOpen ? 'is-active' : ''}" data-action="tf-toggle-scatter" data-id="${esc(projectId)}">零散表 (${model.stats.scatterTotal})</button>
+        <div class="l2-right">
+          ${viewMode === 'dispatch' ? `
+            <div class="search-box">
+              <span class="ico-search">${icon('search')}</span>
+              <input
+                type="text"
+                class="search-input"
+                data-field="transfer-search"
+                data-id="${esc(projectId)}"
+                placeholder="搜车次 / 司机 / 乘车人…"
+                value="${esc(tfQ)}"
+                aria-label="搜索车次排班"
+              />
+              ${tfQ ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="transfer" data-id="${esc(projectId)}" aria-label="清空">${icon('close')}</button>` : ''}
+            </div>
+          ` : ''}
+          <button type="button" class="ui-btn tabular" data-action="tf-toggle-fleet-modal" data-tip="管理车队与车辆座位"><span>车辆 ${model.fleet.length}</span></button>
+          <button type="button" class="ui-btn tabular ${scatterOpen ? 'is-active' : ''}" data-action="tf-toggle-scatter" data-id="${esc(projectId)}" data-tip="查看零散/例外人员处理表"><span>散客 ${model.stats.scatterTotal}</span></button>
         </div>
-      </div>
+      </section>
 
+      <div class="ws-content">
       <div class="tf-kpi-row tabular">
         <div class="tf-kpi-card">
           <span class="tf-kpi-label">接机总人次</span>
@@ -1560,6 +1549,7 @@ export function renderTransfersSubView(project, board) {
           : renderOverviewChart(projectId, model, palette)}
 
       ${scatterOpen ? renderScatterTable(projectId, model) : ''}
+      </div>
       ${state.transferFleetModalOpen ? renderFleetModal(projectId, model) : ''}
       ${state.transferMissingModalOpen ? renderMissingTripsModal(projectId, model) : ''}
     </div>
