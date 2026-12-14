@@ -619,9 +619,12 @@ function renderRoomsV2(project, board, guestMap) {
     ? savedScope
     : (currentHotelPool.length > 0 || unassignedHotelPool.length === 0 ? 'hotel' : 'unassigned');
 
+  const dashboardDrill = state.dashboard.drillByProject?.[project.id];
+  const dashboardMatch = g => dashboardDrill?.module !== 'rooms' || dashboardDrill.ids.includes(g.guest_id);
   const poolBase = (effectivePoolScope === 'unassigned'
     ? unassignedHotelPool
     : (effectivePoolScope === 'other' ? otherHotelPool : currentHotelPool))
+    .filter(dashboardMatch)
     .slice()
     .sort((a, b) => {
       const wa = tripWindows[a.guest_id]?.check_in || '';
@@ -2154,6 +2157,8 @@ export function renderLogisticsSubView(project, activeTab) {
     });
 
     const filtered = rows.filter((r) => {
+      const drill = state.dashboard.drillByProject?.[project.id];
+      if (drill?.module === activeTab && !drill.ids.includes(r.g.guest_id)) return false;
       if (effDeptFilter && (r.g.dept || '') !== effDeptFilter) return false;
       if (effDateFilter && (r.tr?.trip_date || '') !== effDateFilter) return false;
       if (flightFilter === 'clean' && !r.tr?.transport_no) return false;
@@ -2582,10 +2587,12 @@ export function renderLogisticsSubView(project, activeTab) {
       }
     }
     const activeGuests = guests.filter((g) => (g.attendance_status || 'confirmed') !== 'cancelled');
-    const unassignedGuests = activeGuests.filter((g) => !assignedGuestIds.has(g.guest_id));
-    const dietGuests = activeGuests.filter((g) => String(g.diet_note || g.diet || '').trim());
-
+    const mealDrill = state.dashboard.drillByProject?.[project.id];
+    const mealMatch = g => mealDrill?.module !== 'meals' || mealDrill.ids.includes(g.guest_id);
+    const unassignedGuests = activeGuests.filter((g) => !assignedGuestIds.has(g.guest_id) && mealMatch(g));
+    const dietGuests = activeGuests.filter((g) => String(g.diet_note || g.diet || '').trim() && mealMatch(g));
     const filteredMeals = meals.filter((ml) => {
+      if (mealDrill?.module === 'meals' && !(ml.slots || []).some(s => s.type === 'guest' && mealDrill.ids.includes(s.guest_id))) return false;
       if (slotFilter === '__diet__') {
         const hasDiet = (ml.slots || []).some((sl) => sl.type === 'guest' && String(guestMap[sl.guest_id]?.diet_note || guestMap[sl.guest_id]?.diet || '').trim());
         if (!hasDiet) return false;

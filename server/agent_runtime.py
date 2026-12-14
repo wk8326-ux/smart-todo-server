@@ -1272,10 +1272,12 @@ def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort:
             cfg = {}
     if not isinstance(cfg, dict):
         cfg = {}
-    base_url = str(cfg.get("base_url") or "").strip()
-    api_key = str(cfg.get("api_key") or "").strip()
-    main_model = str(requested_model or cfg.get("model") or "gpt-4o-mini").strip()
-    fast_model = str(cfg.get("fast_model") or "").strip() or main_model
+    base_url = str(cfg.get("base_url") or os.environ.get('OPENAI_BASE_URL') or "").strip()
+    api_key = str(cfg.get("api_key") or os.environ.get('OPENAI_API_KEY') or "").strip()
+    if api_key and not base_url:
+        base_url = 'https://api.openai.com/v1'
+    main_model = str(requested_model or cfg.get("model") or os.environ.get('OPENAI_MODEL') or "gpt-4o-mini").strip()
+    fast_model = str(cfg.get("fast_model") or os.environ.get('OPENAI_FAST_MODEL') or "").strip() or main_model
     chosen_model = fast_model if effort == "fast" else main_model
     try:
         max_steps = max(1, min(20, int(cfg.get("max_tool_steps") or 8)))

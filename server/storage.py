@@ -968,6 +968,15 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
     def _settings_lock(self):
         return locked_operation(self._lock, self.data_dir / ".settings.lock")
 
+    def get_dashboard_preferences(self, owner: str):
+        return (self._load_settings().get('dashboard_preferences') or {}).get(owner)
+
+    def save_dashboard_preferences(self, owner: str, layout: list) -> None:
+        with self._settings_lock():
+            settings = self._load_settings()
+            settings.setdefault('dashboard_preferences', {})[owner] = layout
+            self._save_settings(settings)
+
     def _quick_runner_lock(self):
         return locked_operation(self._lock, self.data_dir / ".quick_runner.lock")
 

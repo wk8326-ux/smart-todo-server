@@ -95,6 +95,7 @@ export const state = {
     selectedModel: '',
     selectedEffort: 'balanced',
     apiConfigured: false,
+    apiConfigLoaded: false,
     draftText: '',
     attachments: [],
     sending: false,
@@ -150,6 +151,13 @@ export const state = {
   mealsSearch: {},
   transferSearch: {},
   dashboard: {
+    customizeOpen: false,
+    layout: null,
+    direction: 'arrival',
+    selectedDayByProject: {},
+    selection: null,
+    kpiStyle: 'cards',
+    drillByProject: {},
     mode: 'prep',
     fullscreen: false,
     loading: false,
@@ -978,8 +986,10 @@ export function isLanGuest() {
 }
 
 export function getSubTabPerm(subtab) {
+  if (subtab === 'dashboard') return ['master','trips','rooms','transfers','meals'].some(m => getSubTabPerm(m) !== 'none') ? 'read' : 'none';
   const actions = state.auth?.capabilities?.actions;
   if (Array.isArray(actions) && ['master','trips','rooms','transfers','meals'].includes(subtab)) {
+    if (!actions.includes(`${subtab}.read`)) return 'none';
     const own = actions.filter((action) => action.startsWith(`${subtab}.`));
     if (state.auth?.account?.permissions?.[subtab] === 'edit' && own.length) return 'edit';
     return own.some((action) => !action.endsWith('.read')) ? 'edit' : own.length ? 'read' : 'none';
@@ -1017,9 +1027,11 @@ export function saveMasterHiddenCols(cols) {
 }
 
 export function syncChatConfigFromOptimizer() {
+  if (state.isStandaloneWeb) return; // HTTP runtime configuration is authoritative.
   const po = state.promptOptimizer || {};
   const configured = Boolean(String(po.base_url || '').trim() && po.has_api_key);
   state.chat.apiConfigured = configured;
+  state.chat.apiConfigLoaded = true;
   const mainModel = String(po.model || '').trim();
   const fastModel = String(po.fast_model || '').trim();
   if (mainModel) {

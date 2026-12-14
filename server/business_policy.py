@@ -73,3 +73,37 @@ def room_action_permission(action: str, payload: dict | None = None) -> str:
         return {'approve_mixed_gender': 'rooms.exception', 'extra_bed': 'rooms.inventory',
                 'move_whole': 'rooms.move', 'split_night': 'rooms.move'}.get(mode, 'rooms.exception')
     return ROOM_ACTIONS.get(action, 'rooms.inventory')
+
+
+DASHBOARD_WIDGETS = (
+    ('kpi_overview', 12), ('risk_radar', 6), ('flight_spline', 6),
+    ('transfer_scatter', 6), ('rooms_donut', 6), ('people_meals', 12),
+)
+
+
+def dashboard_modules(account: dict, *, is_admin: bool = False) -> list[str]:
+    actions = set(capabilities(account, is_admin=is_admin)['actions'])
+    return [m for m in ('master', 'trips', 'transfers', 'rooms', 'meals') if m + '.read' in actions]
+
+
+def dashboard_layout(value=None, *, modules=None) -> list[dict]:
+    """Allowlisted, bounded preferences; saved layout never grants data access."""
+    mods = set(modules if modules is not None else ('master', 'trips', 'transfers', 'rooms', 'meals'))
+    allowed = {'kpi_overview', 'risk_radar'} if mods else set()
+    allowed.update(w for w, m in (('flight_spline', 'trips'), ('transfer_scatter', 'transfers'),
+                                 ('rooms_donut', 'rooms')) if m in mods)
+    if mods & {'master', 'meals'}:
+        allowed.add('people_meals')
+    defaults = dict(DASHBOARD_WIDGETS)
+    result, seen = [], set()
+    for item in (value[:6] if isinstance(value, list) else []):
+        if not isinstance(item, dict):
+            continue
+        wid = item.get('id')
+        if not isinstance(wid, str) or wid not in allowed or wid in seen:
+            continue
+        seen.add(wid)
+        result.append({'id': wid, 'enabled': item.get('enabled') is not False,
+                       'span': item.get('span') if item.get('span') in (6, 12) else defaults[wid]})
+    result.extend({'id': wid, 'enabled': True, 'span': span} for wid, span in DASHBOARD_WIDGETS if wid in allowed and wid not in seen)
+    return result

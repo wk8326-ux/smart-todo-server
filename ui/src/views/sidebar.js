@@ -146,8 +146,7 @@ export function renderSidebar() {
             { key: 'meals', label: '餐食安排', badge: '', hasDot: false, warn: false },
           ].filter((it) => {
             if (!lanGuest) return true;
-            if (it.key === 'dashboard') return true;
-            if (it.key === 'master') return getSubTabPerm('master') !== 'none' || !state.auth?.account?.allowed_hotels?.length;
+            if (it.key === 'dashboard') return getSubTabPerm('dashboard') !== 'none';
             return getSubTabPerm(it.key) !== 'none';
           }).map((it) => {
             if (lanGuest && getSubTabPerm(it.key) === 'read' && !it.badge) {

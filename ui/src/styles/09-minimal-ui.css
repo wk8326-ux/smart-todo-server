@@ -744,8 +744,6 @@
 }
 
 /* Borderless Cards & Tables */
-.tr-card,
-.tr-kpi-card,
 .tf-kpi-card,
 .trp-pending-card,
 .trp-cluster-card,
@@ -785,15 +783,8 @@
   border-color: var(--hairline) !important;
 }
 
-.tr-card,
-.tr-kpi-card,
 .tf-kpi-card {
   padding: 16px;
-}
-
-.tr-kpi-val {
-  font-size: 26px;
-  font-weight: 600;
 }
 
 .tr-pill,
@@ -1416,7 +1407,6 @@
   .me-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .tr-kpi-grid,
   .tf-kpi-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1432,7 +1422,6 @@
   .search-box {
     width: 170px;
   }
-  .tr-kpi-grid,
   .tf-kpi-row {
     grid-template-columns: 1fr;
   }

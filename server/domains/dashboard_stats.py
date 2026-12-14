@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 import re
 import time
 from typing import Any
+from .dashboard_details import enrich_dashboard
 
 
 _VIP_RE = re.compile(r"(vip|领导|总裁|董事|副总|总经理|主席|首席|嘉宾|部长|局长|主任|院长|重要)", re.IGNORECASE)
@@ -67,7 +68,7 @@ def build_project_dashboard(
 ) -> dict[str, Any]:
     """Compute a lightweight Tremor-ready analytics payload from the logistics board."""
     b = board if isinstance(board, dict) else {}
-    raw_guests = [g for g in (b.get("guests") or []) if isinstance(g, dict) and str(g.get("name") or "").strip()]
+    raw_guests = [g for g in (b.get("guests") or []) if isinstance(g, dict) and g.get("status", "active") == "active" and str(g.get("name") or "").strip()]
     guests = [g for g in raw_guests if str(g.get("attendance_status") or "confirmed") != "cancelled"]
     counts = b.get("counts") or {}
     total = len(guests)
@@ -350,7 +351,7 @@ def build_project_dashboard(
         for d_note, d_names in sorted(diet_map.items(), key=lambda kv: -len(kv[1]))
     ][:12]
 
-    return {
+    return enrich_dashboard({
         "ok": True,
         "project_id": project_id,
         "project_title": project_title,
@@ -391,4 +392,4 @@ def build_project_dashboard(
         "transfer_schedule": transfer_schedule,
         "hotels": hotels,
         "diet_summary": diet_summary,
-    }
+    }, b, _is_vip, _is_staff)

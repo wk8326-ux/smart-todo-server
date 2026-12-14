@@ -292,6 +292,11 @@ export function renderProjectView() {
         </div>
       </header>
 
+      ${(() => {
+        const drill = state.dashboard.drillByProject?.[project.id];
+        if (!drill || drill.module !== activeSubTab) return '';
+        return `<div class="db-drill-banner"><div class="db-section-top"><strong>态势筛选 · ${esc(drill.label)} · ${drill.ids.length} 人</strong><button type="button" class="ui-btn" data-action="dash-clear-drill">清除筛选</button></div><div class="db-name-list">${drill.people.map(g=>`<span>${esc(g.name)}</span>`).join('') || '<span>暂无匹配人员</span>'}</div></div>`;
+      })()}
       ${activeSubTab === 'dashboard'
         ? renderDashboardSubView(project)
         : activeSubTab === 'collab'

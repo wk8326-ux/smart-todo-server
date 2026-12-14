@@ -37,5 +37,6 @@ flowchart TD
 | 导出 | download/export → storage.export_logistics_excel；多文件打包 ZIP |
 | 项目归档下载 | download/project → cloud_files.project_archive |
 | 页面构建 | ui/build.mjs → dist/app.html |
+| 项目态势 | dashboard_stats → dashboard_details 聚合与权限过滤 → views/dashboard.js；详见 DASHBOARD_V2.md |
 
 查询示例：`codegraph explore "save_table check_and_sync_master"`、`codegraph node server/cloud_files.py`。

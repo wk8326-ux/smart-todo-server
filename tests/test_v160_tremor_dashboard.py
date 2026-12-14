@@ -170,9 +170,9 @@ def test_dashboard_http_endpoint_and_built_assets():
     assert js_path.exists() and css_path.exists(), f"Missing built assets: {js_path}, {css_path}"
     js_txt = js_path.read_text("utf-8")
     css_txt = css_path.read_text("utf-8")
-    for token in ("v1.7.0", "/api/project/dashboard", "tr-kpi-grid", "trp-cluster-card", "tfd-card", "mv-triage-bar", "ml-diet-banner"):
+    for token in ("v1.7.0", "/api/project/dashboard", "db-kpis", "trp-cluster-card", "tfd-card", "mv-triage-bar", "ml-diet-banner"):
         assert token in js_txt, f"Missing JS token: {token}"
-    for token in (".tr-kpi-grid", ".trp-cluster-card", ".tfd-card", ".mv-triage-bar", ".ml-diet-banner"):
+    for token in (".db-kpis", ".trp-cluster-card", ".tfd-card", ".mv-triage-bar", ".ml-diet-banner"):
         assert token in css_txt, f"Missing CSS token: {token}"
 
 

@@ -46,9 +46,11 @@ from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_u
 from domains.dashboard_stats import build_project_dashboard
 from domains.module_specs import MODULE_SPECS, PEER_MODULES, build_module_sheet_rows, get_module_spec
 from store.session_store import SessionRevocationStore
-from agent_runtime import WorkdeskAgentDeps, run_workdesk_agent_sync, stream_workdesk_agent
+from agent_runtime import WorkdeskAgentDeps, run_workdesk_agent_sync, stream_workdesk_agent, resolve_agent_llm_config
 from business_service import BusinessService
 from business_policy import capabilities, require as require_business, room_action_permission
+from business_policy import dashboard_modules, dashboard_layout
+from domains.dashboard_details import scope_dashboard_board, filter_dashboard_payload
 
 APP_VERSION = "v1.7.0"
 DEFAULT_MAX_UPLOADS_MB = 512
@@ -790,33 +792,13 @@ class LocalWebBridge:
         return "__local_admin__", "管理员"
 
     def _get_chat_runtime_config(self) -> dict[str, Any]:
-        cfg: dict[str, Any] = {}
-        if self.storage is not None and hasattr(self.storage, "_load_settings"):
-            try:
-                cfg = (self.storage._load_settings().get("prompt_optimizer") or {})
-            except Exception:
-                cfg = {}
-        base_url = str(cfg.get("base_url") or "").strip()
-        api_key = str(cfg.get("api_key") or "").strip()
-        raw_model = str(cfg.get("model") or "").strip()
-        default_model = raw_model or "gpt-4o-mini"
-        fast_model = str(cfg.get("fast_model") or "").strip()
-        if base_url or raw_model:
-            presets = [default_model, fast_model]
-        else:
-            presets = [default_model]
-        seen: set[str] = set()
-        models: list[str] = []
-        for m in presets:
-            if m and m not in seen:
-                seen.add(m)
-                models.append(m)
+        cfg = resolve_agent_llm_config(self.storage)
         return {
-            "base_url": base_url,
-            "api_key": api_key,
-            "api_configured": bool(base_url and api_key),
-            "default_model": default_model,
-            "models": models,
+            "base_url": cfg['base_url'],
+            "api_key": cfg['api_key'],
+            "api_configured": cfg['configured'],
+            "default_model": cfg['main_model'],
+            "models": list(dict.fromkeys([cfg['main_model'], cfg['fast_model']])),
         }
 
     def _build_project_context(self, project_id: str, sess: dict[str, Any]) -> str:
@@ -1527,12 +1509,13 @@ class LocalWebBridge:
                             self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
                             return
                         acc_d = sess_db.get("account") or {}
+                        modules_d = dashboard_modules(acc_d, is_admin=sess_db['is_admin'])
                         if not _business_admin_session(sess_db):
                             err_p = _check_project_access(acc_d, pid_d)
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
                                 return
-                            if not any(_perm_level(acc_d, k) != "none" for k in ("master", "overview", "trips", "rooms", "transfers", "meals")):
+                            if not modules_d:
                                 self._send_json({"error": "权限不足：当前账号未开放任何项目态势板块"}, status=HTTPStatus.FORBIDDEN)
                                 return
                         board_d = None
@@ -1559,13 +1542,21 @@ class LocalWebBridge:
                                     board_d = bridge.storage.get_logistics_board(pid_d)
                                 except Exception as exc_b:
                                     board_d = None
-                                    board_err = str(exc_b)
+                                    board_err = '业务数据暂时不可用，请稍后刷新'
                         if not _business_admin_session(sess_db) and isinstance(board_d, dict):
-                            board_d = _filter_logistics_board_for_account(board_d, acc_d)
-                        pending_cr = 0
-                        if bridge._chat_store is not None:
+                            board_d = scope_dashboard_board(board_d, acc_d)
+                        day_d = str((qs.get('day') or [''])[0])
+                        if day_d:
                             try:
-                                pending_cr = len(bridge._chat_store.list_change_requests(project_id=pid_d, status="pending", limit=200))
+                                __import__('datetime').date.fromisoformat(day_d)
+                            except ValueError:
+                                self._send_json({'error': '日期格式无效'}, status=400)
+                                return
+                            board_d = {**(board_d or {}), 'selected_day': day_d}
+                        pending_cr = 0
+                        if bridge.storage is not None:
+                            try:
+                                pending_cr = sum(r.get('status') == 'pending' and r.get('requires_review', False) for r in BusinessService(bridge.storage).feed(pid_d, account=acc_d, is_admin=sess_db['is_admin']))
                             except Exception:
                                 pending_cr = 0
                         payload_d = build_project_dashboard(
@@ -1574,6 +1565,11 @@ class LocalWebBridge:
                             project_title=proj_title,
                             pending_collab_count=pending_cr,
                         )
+                        filter_dashboard_payload(payload_d, modules_d)
+                        owner_d = str(acc_d.get('id') or 'local_admin')
+                        pref_d = bridge.storage.get_dashboard_preferences(owner_d) if hasattr(bridge.storage, 'get_dashboard_preferences') else None
+                        payload_d['layout'] = dashboard_layout(pref_d, modules=modules_d)
+                        payload_d['preferences_saved'] = pref_d is not None
                         if board_err:
                             payload_d["warning"] = board_err
                         self._send_json(payload_d, status=200)
@@ -1931,6 +1927,24 @@ class LocalWebBridge:
                     if self.headers.get("Transfer-Encoding"):
                         self.close_connection = True
                         self._send_json({"error": "不支持的请求编码"}, status=HTTPStatus.BAD_REQUEST)
+                        return
+
+                    if parsed.path == '/api/dashboard/preferences':
+                        sess_dp = self._resolve_session()
+                        if not sess_dp['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        req_dp = self._read_json_body()
+                        if not isinstance(req_dp, dict) or not isinstance(req_dp.get('layout'), list):
+                            self._send_json({'error': '看板配置格式无效'}, status=400)
+                            return
+                        acc_dp = sess_dp.get('account') or {}
+                        layout_dp = dashboard_layout(req_dp['layout'], modules=dashboard_modules(acc_dp, is_admin=sess_dp['is_admin']))
+                        if not hasattr(bridge.storage, 'save_dashboard_preferences'):
+                            self._send_json({'error': '偏好存储暂不可用'}, status=503)
+                            return
+                        bridge.storage.save_dashboard_preferences(str(acc_dp.get('id') or 'local_admin'), layout_dp)
+                        self._send_json({'ok': True, 'layout': layout_dp}, status=200)
                         return
 
                     if parsed.path in {"/api/agent/claim", "/api/agent/complete"}:

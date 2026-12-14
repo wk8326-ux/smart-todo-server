@@ -1454,6 +1454,12 @@ function renderDispatchCardsView(projectId, model) {
 export function renderTransfersSubView(project, board) {
   const projectId = project.id;
   const model = buildTransferModel(board);
+  const dashboardDrill = state.dashboard.drillByProject?.[projectId];
+  if (dashboardDrill?.module === 'transfers') {
+    const matches = block => block.guests.some(g => dashboardDrill.ids.includes(g.guest_id));
+    model.days = model.days.map(day => ({...day,arrBlocks:day.arrBlocks.filter(matches),depBlocks:day.depBlocks.filter(matches)})).filter(day=>day.arrBlocks.length||day.depBlocks.length);
+    model.scatterItems = model.scatterItems.filter(item=>dashboardDrill.ids.includes(item.guestId));
+  }
   const palette = getActiveTransferPalette();
   const viewMode = state.transferViewModeByTask?.[projectId] || 'overview';
   const savedDay = state.transferSelectedDayByTask?.[projectId] || '';

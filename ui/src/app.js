@@ -9,6 +9,11 @@ import { getEffectiveHotels } from './views/logistics.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
 import { renderSidebar } from './views/sidebar.js';
 import { renderTodoListHtml, renderTodoView } from './views/todo.js';
+import { accountStorageKey, restoreNavigation, readLocal, writeLocal } from './navigation.js';
+import { defaultDashboardLayout } from './views/dashboard.js';
+
+let navigationReady = false;
+let dashboardSaveChain = Promise.resolve();
 
 const app = new App(
   { name: 'zywoo-node', version: '1.0.0' },
@@ -60,10 +65,15 @@ function handleUnauthorized() {
   state.auth.account = null;
   state.tasks = [];
   state.logisticsBoards = {};
-  state.dashboardByProject = {};
+  state.dashboard.dataByProject = {};
+  state.dashboard.layout = null;
+  state.dashboard.drillByProject = {};
+  navigationReady = false;
   state.moduleSheetByProject = {};
   state.lanAccess = null;
   if (state.chat) {
+    state.chat.apiConfigLoaded = false;
+    state.chat.loaded = false;
     state.chat.threads = [];
     state.chat.messagesByThread = {};
     state.chat.activeThreadId = '';
@@ -177,6 +187,15 @@ function render() {
   }
 
   const scrollSelectors = ['.rm2-canvas', '.rm2-pool-list', '.lg-table-scroll', '.main-canvas'];
+  if (navigationReady) writeLocal(accountStorageKey(state.auth, 'navigation'), {activeView:state.activeView,activeProjectId:state.activeProjectId,projectSubTab:state.projectSubTab});
+  if (navigationReady) {
+    const url = new URL(window.location.href);
+    if (state.activeView === 'project' && state.activeProjectId) {
+      url.searchParams.set('project',state.activeProjectId);
+      url.searchParams.set('tab',state.projectSubTab[state.activeProjectId] || 'dashboard');
+    } else {url.searchParams.delete('project');url.searchParams.delete('tab');}
+    if (url.href !== window.location.href) history.replaceState(null,'',url);
+  }
   const savedScrolls = scrollSelectors.map((sel) => {
     const el = root.querySelector(sel);
     return el ? [sel, el.scrollTop, el.scrollLeft] : null;
@@ -272,7 +291,8 @@ async function refreshState(silent = true) {
       const curProj = getTask(activeTid);
       const finishedRun = prevStatus === 'running' && curProj?.status !== 'running';
       const summaryChanged = Boolean(curProj?.ai_summary) && String(curProj.ai_summary) !== prevSummary;
-      if (activeSub !== 'overview' && (finishedRun || summaryChanged || (state.isStandaloneWeb && newSig !== prevSig))) {
+      if (activeSub === 'dashboard' && newSig !== prevSig && navigationReady) await loadProjectDashboard(activeTid);
+      if (activeSub !== 'dashboard' && activeSub !== 'overview' && (finishedRun || summaryChanged || (state.isStandaloneWeb && newSig !== prevSig))) {
         try {
           const bRes = await callAppTool('app_get_logistics_board', { task_id: activeTid });
           if (bRes?.structuredContent?.logistics_board) {
@@ -1327,11 +1347,104 @@ document.addEventListener('click', async (ev) => {
 
     case 'dash-toggle-fullscreen': {
       state.dashboard.fullscreen = !state.dashboard.fullscreen;
+      if (state.dashboard.fullscreen && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (!state.dashboard.fullscreen && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      render();
+      break;
+    }
+
+    case 'dash-custom-open':
+      state.dashboard.customizeOpen = true;
+      render();
+      document.querySelector('.db-customizer button')?.focus();
+      break;
+    case 'dash-custom-close':
+      if (target.classList.contains('db-drawer-backdrop') && ev.target !== target) break;
+      state.dashboard.customizeOpen = false;
+      render();
+      document.querySelector('[data-action="dash-custom-open"]')?.focus();
+      break;
+    case 'dash-direction':
+      state.dashboard.direction = target.dataset.dir === 'departure' ? 'departure' : 'arrival';
+      state.dashboard.selection = null;
+      state.dashboard.chartDays = {...state.dashboard.chartDays, flight:''};
+      render();
+      break;
+    case 'dash-kpi-style':
+      state.dashboard.kpiStyle = state.dashboard.kpiStyle === 'segment' ? 'cards' : 'segment';
+      render();
+      break;
+    case 'dash-select':
+      state.dashboard.selection = target.dataset.kind ? {kind:target.dataset.kind,key:target.dataset.key} : null;
+      render();
+      break;
+    case 'dash-room-segment':
+      state.dashboard.selection = {kind:'rooms',key:target.dataset.key};
+      render();
+      break;
+    case 'dash-layout': {
+      const data = state.dashboard.dataByProject[state.activeProjectId];
+      const layout = (state.dashboard.layout || data?.layout || []).map(w => ({...w}));
+      const i = layout.findIndex(w => w.id === target.dataset.wid), op = target.dataset.op;
+      if (op === 'reset') state.dashboard.layout = defaultDashboardLayout(data?.modules || []);
+      else if (i >= 0) {
+        if (op === 'toggle') layout[i].enabled = !layout[i].enabled;
+        if (op === 'span') layout[i].span = layout[i].span === 12 ? 6 : 12;
+        const j = op === 'up' ? i-1 : op === 'down' ? i+1 : -1;
+        if (j >= 0 && j < layout.length) [layout[i],layout[j]] = [layout[j],layout[i]];
+        state.dashboard.layout = layout;
+      }
+      saveDashboardLayout();
+      render();
+      document.querySelector(`[data-action="dash-layout"][data-op="${op}"][data-wid="${target.dataset.wid || ''}"]`)?.focus();
+      break;
+    }
+    case 'dash-clear-drill':
+      delete state.dashboard.drillByProject[state.activeProjectId];
+      render();
+      break;
+    case 'dash-drill':
+    case 'dash-hotel': {
+      const pid = state.activeProjectId, data = state.dashboard.dataByProject[pid];
+      const key = action === 'dash-hotel' ? 'rooms:hotel:'+target.dataset.hid : target.dataset.key;
+      if (key === 'approvals') {
+        state.collabDrawer = {open:true,projectId:pid};
+        loadCollabRequests(pid); render(); break;
+      }
+      if (key === 'conflicts') {
+        state.dashboard.selection = {kind:'conflicts',key:''};
+        render(); break;
+      }
+      const module = key?.split(':')[0];
+      if (!data?.modules?.includes(module)) break;
+      let people = data.drilldowns?.[key] || [];
+      if (module === 'transfers') people = (data.transfer_scatter_points || []).filter(p=>!p.assigned).flatMap(p=>p.guests);
+      state.dashboard.drillByProject[pid] = {module,key,ids:[...new Set(people.map(g=>g.guest_id))],people,label:target.textContent.trim()};
+      if (action === 'dash-hotel') {
+        state.roomActiveHotelByTask[pid] = target.dataset.hid;
+        if (data.occupancy_day) state.roomSelectedDayByTask[pid] = data.occupancy_day;
+      }
+      if (module === 'transfers') {state.transferScatterOpenByTask[pid]=true;state.transferSearch[pid]='';}
+      if (module === 'master') {state.masterFilter[pid]='all';state.masterSearch[pid]='';}
+      if (module === 'meals') {state.mealsSlotFilter[pid]='';state.mealsSearch[pid]='';}
+      if (module === 'trips') {
+        state.logisticsFilter[pid]='all';state.logisticsSearch[pid]='';state.logisticsPage[pid]=1;
+        state.logisticsDeptFilter[pid]='';state.logisticsDateFilter[pid]='';state.logisticsFlightFilter[pid]='';
+      }
+      state.activeView = 'project'; state.projectSubTab[pid] = module;
+      try {
+        const result = await callAppTool('app_get_logistics_board',{task_id:pid,view:module});
+        if (result?.structuredContent?.logistics_board) state.logisticsBoards[pid]=result.structuredContent.logistics_board;
+      } catch (err) {showToast(err?.message || '读取模块失败','alert');}
       render();
       break;
     }
 
     case 'master-set-filter': {
+      delete state.dashboard.drillByProject[state.activeProjectId];
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const f = target.getAttribute('data-filter') || 'all';
       if (pid) {
@@ -2672,13 +2785,15 @@ document.addEventListener('click', async (ev) => {
     case 'set-project-subtab': {
       const tid = target.getAttribute('data-id');
       const subtab = target.getAttribute('data-subtab') || 'overview';
-      if (!tid) return;
+      if (!tid || getSubTabPerm(subtab) === 'none') return;
       state.activeView = 'project';
       state.activeProjectId = tid;
       state.sidebarProjectExpanded[tid] = true;
       state.mobileNavOpen = false;
       state.projectSubTab = state.projectSubTab || {};
       state.projectSubTab[tid] = subtab;
+      delete state.dashboard.drillByProject[tid];
+      state.dashboard.selection = null;
       state.logisticsColorOpen = false;
       render();
       loadCollabRequests(tid);
@@ -5560,6 +5675,7 @@ document.addEventListener('click', async (ev) => {
           system_prompt: sysToSave,
         });
         syncChatConfigFromOptimizer();
+        if (state.isStandaloneWeb) await loadChatThreads();
         sf.api_key = '';
         sf.clear_api_key = false;
         sf.base_url = state.promptOptimizer.base_url || sf.base_url;
@@ -6250,39 +6366,23 @@ async function bootstrap() {
         : `zywoo工作节点 · ${state.auth.account?.display_name || '协作者'}`;
       state.canMessage = false;
       await refreshState(true);
-      const qs = new URLSearchParams(window.location.search || '');
-      let pid = qs.get('project') || '';
-      let tab = qs.get('tab') || '';
-      const projs = getProjects();
-      if (!state.auth.isAdmin) {
-        if (!pid || !getTask(pid)) {
-          pid = projs[0]?.id || '';
+      Object.assign(state, restoreNavigation(readLocal(accountStorageKey(state.auth, 'navigation')), window.location.search,
+        getProjects(), tab => getSubTabPerm(tab) !== 'none', state.auth.isAdmin));
+      navigationReady = true;
+      const pid = state.activeProjectId;
+      const tab = state.projectSubTab[pid];
+      if (pid) state.sidebarProjectExpanded[pid] = true;
+      render();
+      loadChatThreads();
+      if (state.activeView === 'project' && pid) {
+        if (tab === 'dashboard') await loadProjectDashboard(pid);
+        else if (tab !== 'overview') {
+          try {
+            const result = await callAppTool('app_get_logistics_board', {task_id:pid,view:tab});
+            if (result?.structuredContent?.logistics_board) state.logisticsBoards[pid] = result.structuredContent.logistics_board;
+          } catch { /* retain inline module error state */ }
+          render();
         }
-        const availTabs = ['overview', 'trips', 'transfers', 'rooms', 'meals'].filter((k) => getSubTabPerm(k) !== 'none');
-        if (!tab || !availTabs.includes(tab)) {
-          tab = availTabs[0] || 'overview';
-        }
-      }
-      if (pid && getTask(pid)) {
-        state.activeView = 'project';
-        state.activeProjectId = pid;
-        state.sidebarProjectExpanded = state.sidebarProjectExpanded || {};
-        state.sidebarProjectExpanded[pid] = true;
-        if (tab) {
-          state.projectSubTab = state.projectSubTab || {};
-          state.projectSubTab[pid] = tab;
-          if (tab !== 'overview') {
-            try {
-              const bRes = await callAppTool('app_get_logistics_board', { task_id: pid, view: tab });
-              if (bRes?.structuredContent?.logistics_board) {
-                state.logisticsBoards[pid] = bRes.structuredContent.logistics_board;
-              }
-            } catch {
-              // ignore initial board load error
-            }
-          }
-        }
-        render();
       }
     } catch (err) {
       state.auth = {
@@ -7585,6 +7685,7 @@ async function loadChatThreads() {
       }
     }
     state.chat.apiConfigured = Boolean(data.api_configured);
+    state.chat.apiConfigLoaded = true;
     render();
   } catch (_) {}
 }
@@ -8103,17 +8204,25 @@ document.addEventListener('change', async (ev) => {
 
 async function loadProjectDashboard(projectId) {
   if (!projectId) return;
+  const owner = accountStorageKey(state.auth, 'dashboard');
+  const selectedDay = state.dashboard.selectedDayByProject[projectId] || '';
   state.dashboard.loading = true;
   state.dashboard.errorByProject = state.dashboard.errorByProject || {};
   state.dashboard.errorByProject[projectId] = '';
   render();
   try {
-    const resp = await fetch(`/api/project/dashboard?project_id=${encodeURIComponent(projectId)}`, { credentials: 'same-origin' });
+    const resp = await fetch(`/api/project/dashboard?project_id=${encodeURIComponent(projectId)}${selectedDay ? `&day=${encodeURIComponent(selectedDay)}` : ''}`, { credentials: 'same-origin' });
     const data = await resp.json().catch(() => null);
+    if (owner !== accountStorageKey(state.auth, 'dashboard') || selectedDay !== (state.dashboard.selectedDayByProject[projectId] || '')) return;
     if (resp.ok && data && data.ok) {
       state.dashboard.dataByProject[projectId] = data;
+      const localLayout = readLocal(accountStorageKey(state.auth, 'dashboard'));
+      const allowed = new Set((data.layout || []).map(w => w.id));
+      if (!state.dashboard.layout) state.dashboard.layout = data.preferences_saved ? data.layout : Array.isArray(localLayout) ? localLayout.filter(w => allowed.has(w.id)) : data.layout;
+      state.dashboard.layout = (state.dashboard.layout || []).filter(w => allowed.has(w.id));
       if (data.warning) state.dashboard.errorByProject[projectId] = data.warning;
     } else {
+      if ([401,403].includes(resp.status)) {delete state.dashboard.dataByProject[projectId];state.dashboard.layout=null;}
       state.dashboard.errorByProject[projectId] = (data && data.error) || `态势接口返回 HTTP ${resp.status}`;
     }
   } catch (err) {
@@ -8123,3 +8232,50 @@ async function loadProjectDashboard(projectId) {
     render();
   }
 }
+
+
+function saveDashboardLayout() {
+  const layout = (state.dashboard.layout || []).map(w => ({...w}));
+  const owner = accountStorageKey(state.auth, 'dashboard');
+  writeLocal(owner, layout);
+  state.dashboard.saveStatus = '保存中…';
+  dashboardSaveChain = dashboardSaveChain.catch(() => {}).then(async () => {
+    if (owner !== accountStorageKey(state.auth, 'dashboard') || !state.auth.authenticated) return;
+    try {
+      const response = await fetch('/api/dashboard/preferences', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({layout})});
+      if (!response.ok) throw new Error('save failed');
+      if (owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存到当前账号';
+    } catch {
+      if (owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存在此设备，服务器暂未保存';
+    }
+    if (state.dashboard.customizeOpen) render();
+  });
+}
+
+document.addEventListener('change', ev => {
+  const kind = ev.target?.dataset?.dashboardDate;
+  if (!kind) return;
+  state.dashboard.selection = null;
+  if (kind === 'rooms') {
+    state.dashboard.selectedDayByProject[state.activeProjectId] = ev.target.value;
+    loadProjectDashboard(state.activeProjectId);
+  } else {
+    state.dashboard.chartDays = {...state.dashboard.chartDays, [kind]:ev.target.value};
+    render();
+  }
+});
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && state.dashboard.fullscreen) {state.dashboard.fullscreen=false;render();}
+});
+document.addEventListener('keydown', ev => {
+  const node = ev.target?.closest?.('.db-chart [role="button"]');
+  if (node && ['Enter',' '].includes(ev.key)) {ev.preventDefault();node.dispatchEvent(new MouseEvent('click',{bubbles:true}));}
+  if (!state.dashboard.customizeOpen) return;
+  if (ev.key === 'Escape') {state.dashboard.customizeOpen=false;render();document.querySelector('[data-action="dash-custom-open"]')?.focus();}
+  if (ev.key === 'Tab') {
+    const controls = [...document.querySelectorAll('.db-customizer button:not([disabled])')];
+    const at = controls.indexOf(document.activeElement);
+    if (ev.shiftKey && at <= 0) {ev.preventDefault();controls.at(-1)?.focus();}
+    else if (!ev.shiftKey && at === controls.length-1) {ev.preventDefault();controls[0]?.focus();}
+  }
+});

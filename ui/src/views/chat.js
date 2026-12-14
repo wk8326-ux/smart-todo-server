@@ -65,7 +65,7 @@ export function renderChatView() {
         { key: 'transfers', label: '接送机' },
         { key: 'rooms', label: '住宿' },
         { key: 'meals', label: '餐食' },
-      ].filter((it) => !lanGuest || (it.key === 'dashboard' ? true : (it.key === 'master' ? !state.auth?.account?.allowed_hotels?.length : getSubTabPerm(it.key) !== 'none')))
+      ].filter((it) => getSubTabPerm(it.key) !== 'none')
     : [];
 
   return `
@@ -126,7 +126,7 @@ export function renderChatView() {
                   ? '会话仅对你本人可见，自动按你的模块权限加载项目上下文与参考表；汇总表变动会自动同步到右上角「协同流」知会下游模块跟进。'
                   : '临时会话不挂载任何项目上下文，适合日常问答、文本润色与独立草拟，互不污染项目记忆。'}
               </p>
-              ${!c.apiConfigured ? `
+      ${c.apiConfigLoaded && !c.apiConfigured ? `
                 <div class="chat-api-hint">
                   <span>当前未配置直连模型 API：发送的消息将自动进入服务端 Agent 任务队列，或可在</span>
                   ${!lanGuest
@@ -387,6 +387,7 @@ export function renderMasterSubView(project) {
   const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
   const counts = board?.counts || { total: guests.length, missing_trip: 0, unassigned_room: 0, conflicts: 0 };
   const canEditMaster = hasBusinessAction('master.update');
+  const canCreateMaster = hasBusinessAction('master.create');
 
   const arrTripByGuest = {};
   const depTripByGuest = {};
@@ -466,6 +467,8 @@ export function renderMasterSubView(project) {
   const q = String(state.masterSearch?.[pid] || '').trim().toLowerCase();
 
   let filtered = enriched.filter((x) => {
+    const drill = state.dashboard.drillByProject?.[pid];
+    if (drill?.module === 'master' && !drill.ids.includes(x.g.guest_id)) return false;
     if (filterKey === 'cancelled') {
       if (!x.isCancelled) return false;
     } else if (x.isCancelled) {
@@ -616,6 +619,8 @@ export function renderMasterSubView(project) {
             <button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master" data-tip="导出修改后严格校验导入回写">
               ${icon('paperclip')}<span>导入</span>
             </button>
+          ` : ''}
+          ${canCreateMaster ? `
             <button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="" data-tip="直接在汇总表新增人员（权威落库）">
               ${icon('plus')}<span>新增</span>
             </button>
@@ -628,7 +633,7 @@ export function renderMasterSubView(project) {
         ${filtered.length === 0 ? `
           <div class="collab-empty">
             <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无异常或匹配人员。'}</p>
-            <p class="collab-empty-sub">点击右上角「导入」上传标准表格，或点「新增」直接录入人员。</p>
+            ${guests.length === 0 ? `<div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>` : ''}
           </div>
         ` : `
           <table class="master-table master-full-table">

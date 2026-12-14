@@ -37,8 +37,10 @@ state.logisticsBoards[pid] = {
   master_reconcile: {},
   counts: { total: 1 },
 };
-state.dashboardByProject = {
+state.dashboard.dataByProject = {
   [pid]: {
+    modules: ['master','trips','transfers','rooms','meals'],
+    generated_at: 1,
     kpi: {
       total_guests: 1,
       staff_count: 0,
