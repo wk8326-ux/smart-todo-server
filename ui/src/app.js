@@ -707,6 +707,20 @@ document.addEventListener('click', async (ev) => {
   if (!['master-toggle-col-menu', 'master-toggle-col', 'master-reset-cols'].includes(action || '') && state.masterColMenuOpen) {
     state.masterColMenuOpen = false;
   }
+  if (
+    ![
+      'rm2-toggle-pool-filter',
+      'rm2-toggle-dept-filter',
+      'rm2-clear-dept-filter',
+      'rm2-sex-filter',
+      'rm2-role-filter',
+      'rm2-filter-reset',
+      'rm2-clear-all-filters',
+    ].includes(action || '')
+    && state.roomPoolFilterOpen
+  ) {
+    state.roomPoolFilterOpen = false;
+  }
   if (action !== 'open-drawer' && ev.target?.closest?.('[data-stop-card-click]')) {
     // Allow button inside card head right without double-opening drawer
   }
@@ -6505,16 +6519,6 @@ window.addEventListener('focus', () => {
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
-    if ((state.roomMoreMenuOpen || state.roomClearMenuOpen) && !t.closest('.rm2-more-wrap') && !t.closest('.rm2-clear-wrap')) {
-      state.roomMoreMenuOpen = false;
-      state.roomClearMenuOpen = false;
-      state.roomClearConfirmAll = false;
-      render();
-    }
-    if (state.roomPoolFilterOpen && !t.closest('.rm2-pool-filter-wrap')) {
-      state.roomPoolFilterOpen = false;
-      render();
-    }
   const tfBd = e.target.closest?.('[data-tf-backdrop-close]');
   if (tfBd && e.target === tfBd) {
     const bdKind = tfBd.getAttribute('data-tf-backdrop-close');

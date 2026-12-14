@@ -1189,23 +1189,93 @@
   line-height: 1.45;
 }
 
-/* Rooms L2 Filter Button (Amber active highlight) & Active Filter Status Bar */
-.rm2-l2-filter-btn.is-filtered {
+/* Rooms Left Pool Filter (Original position inside .rm2-pool + Amber active highlight) */
+.rm2-pool {
+  overflow: visible !important;
+  border: none !important;
+  background: var(--bg-card);
+  border-radius: var(--radius-lg);
+}
+.rm2-pool.is-filtered {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+.rm2-pool-filter-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rm2-pool-search-inp {
+  height: 30px !important;
+  padding: 0 50px 0 10px !important;
+  border-radius: var(--radius-sm) !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid transparent !important;
+}
+.rm2-pool-search-inp:focus {
+  border-color: var(--accent-border) !important;
+  background: var(--bg-input) !important;
+}
+.rm2-pool-search-clear {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rm2-pool-search-clear:hover {
+  color: var(--text-1);
+  background: var(--bg-btn-hover);
+}
+.rm2-pool-funnel-btn {
+  width: 24px;
+  height: 24px;
+  right: 3px;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+}
+.rm2-pool-funnel-btn:hover,
+.rm2-pool-funnel-btn.is-open {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+.rm2-pool-funnel-btn.has-filter {
   background: var(--accent-bg) !important;
   color: var(--accent-text) !important;
   box-shadow: inset 0 0 0 1px var(--accent-border);
-  font-weight: 600;
 }
-.rm2-l2-filter-btn.is-filtered:hover {
-  background: var(--accent-bg) !important;
-  filter: brightness(1.08);
-}
-
-.rm2-l2-filter-popover {
-  width: 280px;
+.rm2-pool-popover {
+  top: calc(100% + 6px);
+  left: 0;
+  width: 256px;
+  z-index: 85;
   padding: 12px;
+  border: 1px solid var(--hairline) !important;
+  border-radius: var(--radius-md);
+  background: var(--bg-popover) !important;
+  box-shadow: var(--shadow-float) !important;
   gap: 10px;
-  z-index: 60;
+}
+.rm2-dept-checklist {
+  background: var(--bg-surface);
+  border-color: var(--hairline);
+}
+.rm2-pop-seg {
+  background: var(--bg-surface);
+  border-color: var(--hairline);
+}
+.rm2-pop-seg button.is-active {
+  background: var(--bg-active);
+  color: var(--text-1);
+}
+.rm2-pop-foot {
+  border-top-color: var(--hairline);
 }
 
 .rm2-active-filter-bar {
