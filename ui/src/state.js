@@ -45,6 +45,8 @@ export const state = {
   promptOptimizer: {
     base_url: '',
     model: 'gpt-4o-mini',
+    fast_model: '',
+    max_tool_steps: 8,
     has_api_key: false,
     masked_api_key: '',
     system_prompt: '',
@@ -72,7 +74,7 @@ export const state = {
   projectHotels: {},
   lanRuntime: { enabled: false, bind_host: '127.0.0.1', port: 28765, lan_urls: [] },
   settingsModalTab: 'general',
-  serverOps: { loading: false, error: '', metrics: null, events: [], total: 0 }, // 'general' | 'accounts'
+  serverOps: { loading: false, error: '', metrics: null, events: [], total: 0, aiUsage: null },
   lanAccountDraft: null,
   lanLoginForm: { username: '', password: '', error: '', submitting: false },
   manualTheme: false,
@@ -95,6 +97,8 @@ export const state = {
     draftText: '',
     attachments: [],
     sending: false,
+    streamText: '',
+    streamTools: [],
     plusMenuOpen: false,
     error: '',
   },

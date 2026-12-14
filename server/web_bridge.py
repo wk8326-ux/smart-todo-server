@@ -45,6 +45,7 @@ from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_u
 from domains.dashboard_stats import build_project_dashboard
 from domains.module_specs import MODULE_SPECS, PEER_MODULES, build_module_sheet_rows, get_module_spec
 from store.session_store import SessionRevocationStore
+from agent_runtime import WorkdeskAgentDeps, run_workdesk_agent_sync, stream_workdesk_agent
 
 APP_VERSION = "v1.6.2"
 DEFAULT_MAX_UPLOADS_MB = 512
@@ -609,7 +610,8 @@ class LocalWebBridge:
         self._audit_log: AuditLogStore | None = None
         self._agent_jobs: AgentJobStore | None = None
         self._chat_store: ChatStore | None = None
-        self._chat_slots = threading.BoundedSemaphore(2)
+        self._chat_slots = threading.BoundedSemaphore(4)
+        self._agent_model_override: Any = None
         if self.data_dir is not None:
             try:
                 self._audit_log = AuditLogStore(self.data_dir / "audit.db")
@@ -661,6 +663,15 @@ class LocalWebBridge:
                         except OSError:
                             pass
                 uploads_mb = round(total_b / (1024 * 1024), 2)
+        ai_today_tokens = 0
+        ai_today_calls = 0
+        if self._chat_store is not None:
+            try:
+                us = self._chat_store.get_token_usage_summary(recent_limit=1)
+                ai_today_tokens = int((us.get("totals") or {}).get("today_tokens") or 0)
+                ai_today_calls = int((us.get("totals") or {}).get("today_calls") or 0)
+            except Exception:
+                pass
         return {
             "ok": True,
             "version": APP_VERSION,
@@ -673,7 +684,31 @@ class LocalWebBridge:
             "uploads_mb": uploads_mb,
             "audit_events": self._audit_log.count() if self._audit_log else 0,
             "agent_jobs_queued": self._agent_jobs.count_by_status("queued") if self._agent_jobs else 0,
+            "ai_today_tokens": ai_today_tokens,
+            "ai_today_calls": ai_today_calls,
         }
+
+    @staticmethod
+    def _session_ai_access(sess: dict[str, Any]) -> str:
+        if sess.get("is_admin"):
+            return "propose"
+        acc = sess.get("account") or {}
+        val = str(acc.get("ai_access") or "read").strip().lower()
+        return val if val in {"none", "read", "propose"} else "read"
+
+    def _build_agent_deps(self, sess: dict[str, Any], thr: dict[str, Any]) -> WorkdeskAgentDeps:
+        owner_id, owner_name = self._session_owner(sess)
+        return WorkdeskAgentDeps(
+            storage=self.storage,
+            chat_store=self._chat_store,
+            account_id=owner_id,
+            username=owner_name,
+            is_admin=bool(sess.get("is_admin")),
+            account=dict(sess.get("account") or {}),
+            project_id=str(thr.get("project_id") or "") if thr.get("scope") == "project" else "",
+            thread_id=str(thr.get("thread_id") or ""),
+            ai_access=self._session_ai_access(sess),
+        )
 
     @staticmethod
     def _session_owner(sess: dict[str, Any]) -> tuple[str, str]:
@@ -692,13 +727,15 @@ class LocalWebBridge:
         base_url = str(cfg.get("base_url") or "").strip()
         api_key = str(cfg.get("api_key") or "").strip()
         default_model = str(cfg.get("model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+        fast_model = str(cfg.get("fast_model") or "").strip()
         presets = [
             default_model,
+            fast_model,
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "Qwen/Qwen2.5-72B-Instruct",
             "gpt-4o-mini",
             "gpt-4.1",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "claude-3-7-sonnet",
         ]
         seen: set[str] = set()
         models: list[str] = []
@@ -1213,6 +1250,27 @@ class LocalWebBridge:
                             self._send_json({"error": "仅管理员可查看运行指标"}, status=HTTPStatus.FORBIDDEN)
                             return
                         self._send_json(bridge._collect_metrics(), status=200)
+                        return
+
+                    if parsed.path == "/api/ai/usage":
+                        sess_u = self._resolve_session()
+                        if not sess_u["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if not sess_u["is_admin"]:
+                            self._send_json({"error": "仅管理员可查看全站 AI 用量监控"}, status=HTTPStatus.FORBIDDEN)
+                            return
+                        if bridge._chat_store is None:
+                            self._send_json({"error": "会话存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        accs = []
+                        if bridge.storage is not None and hasattr(bridge.storage, "get_lan_access_config"):
+                            try:
+                                accs = bridge.storage.get_lan_access_config(include_hashes=False).get("accounts") or []
+                            except Exception:
+                                accs = []
+                        summary = bridge._chat_store.get_token_usage_summary(accounts=accs, recent_limit=30)
+                        self._send_json({"ok": True, **summary}, status=200)
                         return
 
                     if parsed.path == "/api/audit":
@@ -1802,10 +1860,14 @@ class LocalWebBridge:
                         self._send_json({"ok": True}, status=200)
                         return
 
-                    if parsed.path == "/api/chat/send":
+                    if parsed.path in {"/api/chat/send", "/api/chat/send_stream"}:
+                        is_stream = parsed.path == "/api/chat/send_stream"
                         sess_cs = self._resolve_session()
                         if not sess_cs["authenticated"]:
                             self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge._session_ai_access(sess_cs) == "none":
+                            self._send_json({"error": "当前账号未开通 AI 助手权限，请联系管理员在账号设置中开启"}, status=HTTPStatus.FORBIDDEN)
                             return
                         if bridge._chat_store is None:
                             self._send_json({"error": "会话存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
@@ -1860,6 +1922,7 @@ class LocalWebBridge:
                                     model=model_v or None,
                                     effort=effort_v or None,
                                 ) or thr
+                        prior_history = bridge._chat_store.list_messages(thr_id, owner_account_id=owner_id, limit=60) or []
                         user_msg = bridge._chat_store.add_message(
                             thr_id,
                             owner_account_id=owner_id,
@@ -1870,91 +1933,195 @@ class LocalWebBridge:
                             effort=thr.get("effort") or effort_v,
                             status="done",
                         )
-                        history = bridge._chat_store.list_messages(thr_id, owner_account_id=owner_id, limit=24) or []
-                        sys_lines = [
-                            "你是 zywoo 项目协同工作台的 AI 助手。回答简洁、结构清晰、可执行。",
-                        ]
-                        if effort_v == "deep":
-                            sys_lines.append("当前推理强度：深度。请仔细核对跨模块影响、依赖风险与边界条件。")
-                        elif effort_v == "fast":
-                            sys_lines.append("当前推理强度：快速。请直接给出核心结论与简明步骤。")
+                        prompt_with_att = content_txt
+                        if attachments:
+                            anames = [str(a.get("name") or "") for a in attachments if isinstance(a, dict) and a.get("name")]
+                            if anames:
+                                prompt_with_att = f"{content_txt}\n[附件: {', '.join(anames)}]".strip()
+                        proj_ctx = ""
                         if thr.get("scope") == "project" and thr.get("project_id"):
                             proj_ctx = bridge._build_project_context(thr["project_id"], sess_cs)
-                            if proj_ctx:
-                                sys_lines.append("【共享项目上下文（只读）】\n" + proj_ctx)
-                        llm_msgs = [{"role": "system", "content": "\n".join(sys_lines)}]
-                        for hm in history[-12:]:
-                            r_name = hm.get("role") if hm.get("role") in {"user", "assistant"} else "user"
-                            att_note = ""
-                            if hm.get("attachments"):
-                                anames = [str(a.get("name") or "") for a in hm["attachments"] if isinstance(a, dict)]
-                                if anames:
-                                    att_note = f"\n[附件: {', '.join(anames)}]"
-                            llm_msgs.append({"role": r_name, "content": f"{hm.get('content', '')}{att_note}".strip()})
-                        reply_text, mode_status = bridge._call_chat_llm(
-                            messages=llm_msgs,
-                            model=thr.get("model") or model_v,
-                            effort=effort_v,
-                        )
-                        assistant_status = "done"
-                        tool_cards: list[dict[str, Any]] = []
-                        if reply_text is None:
+                        deps = bridge._build_agent_deps(sess_cs, thr)
+                        req_model = str(thr.get("model") or model_v or "").strip()
+
+                        def _enqueue_fallback(mode_status: str, err_detail: str = "") -> dict[str, Any]:
                             assistant_status = "queued" if mode_status in {"busy", "not_configured"} else "error"
-                            assistant_msg = bridge._chat_store.add_message(
+                            amsg = bridge._chat_store.add_message(
                                 thr_id,
                                 owner_account_id=owner_id,
                                 role="assistant",
                                 content="",
                                 tool_calls=[],
-                                model=thr.get("model") or model_v,
+                                model=req_model,
                                 effort=effort_v,
                                 status=assistant_status,
                             )
                             job_id = ""
-                            if bridge._agent_jobs is not None:
+                            if bridge._agent_jobs is not None and mode_status in {"busy", "not_configured"}:
                                 job = bridge._agent_jobs.enqueue(
                                     task_id=thr.get("project_id") or "",
                                     kind="chat_reply",
                                     prompt=content_txt,
                                     payload={
                                         "thread_id": thr_id,
-                                        "assistant_msg_id": assistant_msg["msg_id"],
+                                        "assistant_msg_id": amsg["msg_id"],
                                         "scope": thr.get("scope"),
-                                        "model": thr.get("model") or model_v,
+                                        "model": req_model,
                                         "effort": effort_v,
                                         "attachments": attachments,
                                     },
                                     created_by=owner_name,
                                 )
                                 job_id = job["job_id"]
+                            tcards: list[dict[str, Any]] = []
                             if mode_status == "busy":
-                                reply_text = f"当前并发模型调用已满，已转入后台队列等待处理{f'（任务号 `{job_id}`）' if job_id else ''}。"
+                                rtxt = f"当前并发模型调用已满，已转入后台队列等待处理{f'（任务号 `{job_id}`）' if job_id else ''}。"
                             elif mode_status == "not_configured":
-                                reply_text = (
+                                rtxt = (
                                     f"已记录你的消息并写入 Agent 队列{f'（`{job_id}`）' if job_id else ''}。\n\n"
-                                    "如需在此对话区直接获得实时回复，请在左下角 **工作台设置 → 常规设置** 中填写 OpenAI 兼容 API（Base URL 与 API Key），或接入外部 Agent Worker 消费队列。"
+                                    "如需在此对话区直接获得实时流式回复，请在左下角 **工作台设置 → 常规与模型** 中填写硅基流动 / DeepSeek / OpenAI 兼容 API（Base URL 与 API Key）。"
                                 )
+                            elif mode_status == "usage_limit":
+                                rtxt = err_detail or "本轮工具调用次数已达防循环上限，已自动中止。"
                             else:
-                                reply_text = f"上游模型服务暂时不可用，已留存任务队列{f'（`{job_id}`）' if job_id else ''}，请稍后重试或检查 API 配置。"
+                                rtxt = f"上游模型服务调用失败：{err_detail or '请稍后重试或检查 API 配置'}"
                             if job_id:
-                                tool_cards.append({"kind": "agent_job", "job_id": job_id, "status": "queued"})
-                            assistant_msg = bridge._chat_store.update_message(
-                                assistant_msg["msg_id"],
-                                content=reply_text,
+                                tcards.append({"kind": "agent_job", "job_id": job_id, "status": "queued"})
+                            return bridge._chat_store.update_message(
+                                amsg["msg_id"],
+                                content=rtxt,
                                 status=assistant_status,
-                                tool_calls=tool_cards,
-                            ) or assistant_msg
+                                tool_calls=tcards,
+                            ) or amsg
+
+                        if is_stream:
+                            self.close_connection = True
+                            self.send_response(HTTPStatus.OK)
+                            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                            self.send_header("Cache-Control", "no-cache, no-store")
+                            self.send_header("X-Accel-Buffering", "no")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+
+                            def _send_sse(ev_name: str, payload: dict[str, Any]) -> None:
+                                raw_ev = f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                                self.wfile.write(raw_ev)
+                                self.wfile.flush()
+
+                            try:
+                                _send_sse("meta", {"thread": thr, "user_message": user_msg})
+                                acquired = bridge._chat_slots.acquire(blocking=False)
+                                if not acquired:
+                                    amsg = _enqueue_fallback("busy")
+                                    updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
+                                    _send_sse("done", {"ok": True, "thread": updated_thr, "user_message": user_msg, "assistant_message": amsg})
+                                    return
+                                try:
+                                    final_amsg: dict[str, Any] | None = None
+                                    final_status = "done"
+                                    for ev in stream_workdesk_agent(
+                                        deps=deps,
+                                        thread=thr,
+                                        prior_history=prior_history,
+                                        user_prompt=prompt_with_att,
+                                        effort=effort_v,
+                                        requested_model=req_model,
+                                        project_context=proj_ctx,
+                                        model_override=bridge._agent_model_override,
+                                    ):
+                                        et = ev.get("type")
+                                        if et in {"tool_start", "tool_done", "delta"}:
+                                            _send_sse(et, ev)
+                                        elif et == "not_configured":
+                                            final_amsg = _enqueue_fallback("not_configured")
+                                            final_status = "queued"
+                                        elif et == "error":
+                                            final_amsg = _enqueue_fallback(str(ev.get("code") or "error"), str(ev.get("error") or ""))
+                                            final_status = "error"
+                                        elif et == "done":
+                                            tcards = list(ev.get("tool_calls") or [])
+                                            usage_meta = ev.get("usage") or {}
+                                            if usage_meta.get("total_tokens"):
+                                                tcards.append({"kind": "usage", **usage_meta})
+                                            final_amsg = bridge._chat_store.add_message(
+                                                thr_id,
+                                                owner_account_id=owner_id,
+                                                role="assistant",
+                                                content=str(ev.get("text") or ""),
+                                                tool_calls=tcards,
+                                                model=str(usage_meta.get("model") or req_model),
+                                                effort=effort_v,
+                                                status="done",
+                                            )
+                                            final_status = "done"
+                                    if final_amsg is None:
+                                        final_amsg = _enqueue_fallback("error", "模型未返回有效内容")
+                                        final_status = "error"
+                                    updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
+                                    bridge._record_audit(
+                                        action="chat.send",
+                                        status=final_status,
+                                        actor_id=owner_id,
+                                        actor_name=owner_name,
+                                        role="admin" if sess_cs["is_admin"] else "collaborator",
+                                        ip=self._client_ip(),
+                                        task_id=thr.get("project_id") or "",
+                                        detail={"thread_id": thr_id, "scope": thr.get("scope"), "model": final_amsg.get("model"), "effort": effort_v, "stream": True},
+                                    )
+                                    _send_sse("done", {
+                                        "ok": True,
+                                        "thread": updated_thr,
+                                        "user_message": user_msg,
+                                        "assistant_message": final_amsg,
+                                    })
+                                finally:
+                                    bridge._chat_slots.release()
+                            except (BrokenPipeError, ConnectionResetError):
+                                pass
+                            return
+
+                        # Non-streaming /api/chat/send (kept backward-compatible, powered by PydanticAI)
+                        acquired = bridge._chat_slots.acquire(blocking=False)
+                        if not acquired:
+                            assistant_msg = _enqueue_fallback("busy")
+                            assistant_status = "queued"
                         else:
-                            assistant_msg = bridge._chat_store.add_message(
-                                thr_id,
-                                owner_account_id=owner_id,
-                                role="assistant",
-                                content=reply_text,
-                                tool_calls=tool_cards,
-                                model=thr.get("model") or model_v,
-                                effort=effort_v,
-                                status=assistant_status,
-                            )
+                            try:
+                                ev = run_workdesk_agent_sync(
+                                    deps=deps,
+                                    thread=thr,
+                                    prior_history=prior_history,
+                                    user_prompt=prompt_with_att,
+                                    effort=effort_v,
+                                    requested_model=req_model,
+                                    project_context=proj_ctx,
+                                    model_override=bridge._agent_model_override,
+                                )
+                                et = ev.get("type")
+                                if et == "done":
+                                    tcards = list(ev.get("tool_calls") or [])
+                                    usage_meta = ev.get("usage") or {}
+                                    if usage_meta.get("total_tokens"):
+                                        tcards.append({"kind": "usage", **usage_meta})
+                                    assistant_msg = bridge._chat_store.add_message(
+                                        thr_id,
+                                        owner_account_id=owner_id,
+                                        role="assistant",
+                                        content=str(ev.get("text") or ""),
+                                        tool_calls=tcards,
+                                        model=str(usage_meta.get("model") or req_model),
+                                        effort=effort_v,
+                                        status="done",
+                                    )
+                                    assistant_status = "done"
+                                elif et == "not_configured":
+                                    assistant_msg = _enqueue_fallback("not_configured")
+                                    assistant_status = "queued"
+                                else:
+                                    assistant_msg = _enqueue_fallback(str(ev.get("code") or "error"), str(ev.get("error") or ""))
+                                    assistant_status = "error"
+                            finally:
+                                bridge._chat_slots.release()
                         updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
                         bridge._record_audit(
                             action="chat.send",
@@ -1962,8 +2129,9 @@ class LocalWebBridge:
                             actor_id=owner_id,
                             actor_name=owner_name,
                             role="admin" if sess_cs["is_admin"] else "collaborator",
+                            ip=self._client_ip(),
                             task_id=thr.get("project_id") or "",
-                            detail={"thread_id": thr_id, "scope": thr.get("scope"), "model": thr.get("model"), "effort": effort_v},
+                            detail={"thread_id": thr_id, "scope": thr.get("scope"), "model": assistant_msg.get("model"), "effort": effort_v},
                         )
                         self._send_json({
                             "ok": True,

@@ -1149,6 +1149,17 @@ document.addEventListener('click', async (ev) => {
       }
       if (state.settingsModalTab === 'accounts' && action === 'settings-tab') {
         callAppTool('app_get_state', {}).then(() => render()).catch(() => {});
+        if (state.isStandaloneWeb) {
+          fetch('/api/ai/usage', { credentials: 'same-origin' })
+            .then((r) => r.json())
+            .then((u) => {
+              if (u?.ok) {
+                state.serverOps = { ...(state.serverOps || {}), aiUsage: u };
+                render();
+              }
+            })
+            .catch(() => {});
+        }
       }
       if (state.settingsModalTab === 'ops' || action === 'refresh-server-ops') {
         state.serverOps = { ...(state.serverOps || {}), loading: true, error: '' };
@@ -1156,13 +1167,15 @@ document.addEventListener('click', async (ev) => {
         Promise.all([
           fetch('/api/metrics', { credentials: 'same-origin' }).then((r) => r.json()),
           fetch('/api/audit?limit=40', { credentials: 'same-origin' }).then((r) => r.json()),
-        ]).then(([met, aud]) => {
+          fetch('/api/ai/usage', { credentials: 'same-origin' }).then((r) => r.json()).catch(() => null),
+        ]).then(([met, aud, usage]) => {
           state.serverOps = {
             loading: false,
             error: met?.error || aud?.error || '',
             metrics: met?.ok ? met : null,
             events: Array.isArray(aud?.events) ? aud.events : [],
             total: Number(aud?.total || 0),
+            aiUsage: usage?.ok ? usage : (state.serverOps?.aiUsage || null),
           };
           render();
         }).catch((err) => {
@@ -1187,6 +1200,8 @@ document.addEventListener('click', async (ev) => {
         allowed_projects: projs.length === 1 ? [projs[0].id] : [],
         permissions: { overview: 'read', trips: 'read', rooms: 'read', transfers: 'edit', meals: 'none' },
         allowed_hotels: [],
+        ai_access: 'read',
+        daily_token_warn: 0,
       };
       render();
       break;
@@ -1206,6 +1221,8 @@ document.addEventListener('click', async (ev) => {
         allowed_projects: [...(acc.allowed_projects || [])],
         permissions: { overview: 'read', trips: 'read', rooms: 'read', transfers: 'edit', meals: 'none', ...(acc.permissions || {}) },
         allowed_hotels: [...(acc.allowed_hotels || [])],
+        ai_access: acc.role === 'admin' ? 'propose' : (acc.ai_access || 'read'),
+        daily_token_warn: Number(acc.daily_token_warn || 0),
       };
       render();
       break;
@@ -1255,6 +1272,33 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'lan-set-draft-ai-access': {
+      if (!state.lanAccountDraft) return;
+      const v = target.getAttribute('data-val') || 'read';
+      state.lanAccountDraft.ai_access = v;
+      render();
+      break;
+    }
+
+    case 'apply-llm-preset': {
+      const preset = target.getAttribute('data-preset') || '';
+      if (preset === 'siliconflow') {
+        state.settingsForm.base_url = 'https://api.siliconflow.cn/v1';
+        if (!state.settingsForm.model || state.settingsForm.model === 'gpt-4o-mini') {
+          state.settingsForm.model = 'deepseek-ai/DeepSeek-V3';
+        }
+        if (!state.settingsForm.fast_model) {
+          state.settingsForm.fast_model = 'Qwen/Qwen2.5-7B-Instruct';
+        }
+      } else if (preset === 'deepseek') {
+        state.settingsForm.base_url = 'https://api.deepseek.com/v1';
+        state.settingsForm.model = 'deepseek-chat';
+        state.settingsForm.fast_model = 'deepseek-chat';
+      }
+      render();
+      break;
+    }
+
     case 'lan-save-account': {
       const d = state.lanAccountDraft;
       if (!d) return;
@@ -1279,6 +1323,8 @@ document.addEventListener('click', async (ev) => {
         allowed_projects: d.allowed_projects || [],
         permissions: d.permissions || {},
         allowed_hotels: d.allowed_hotels || [],
+        ai_access: d.role === 'admin' ? 'propose' : (d.ai_access || 'read'),
+        daily_token_warn: Math.max(0, Number(d.daily_token_warn || 0) || 0),
       };
       if (idx >= 0) list[idx] = nextItem;
       else list.push(nextItem);
@@ -1334,6 +1380,8 @@ document.addEventListener('click', async (ev) => {
           base_url: state.promptOptimizer.base_url || '',
           api_key: '',
           model: state.promptOptimizer.model || 'gpt-4o-mini',
+          fast_model: state.promptOptimizer.fast_model || '',
+          max_tool_steps: Number(state.promptOptimizer.max_tool_steps || 8),
           clear_api_key: false,
           system_prompt: state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '',
           show_sys_prompt: false,
@@ -5014,13 +5062,17 @@ document.addEventListener('click', async (ev) => {
           base_url: sf.base_url.trim(),
           api_key: sf.api_key.trim(),
           model: sf.model.trim() || 'gpt-4o-mini',
+          fast_model: String(sf.fast_model || '').trim(),
+          max_tool_steps: Math.max(1, Math.min(20, Number(sf.max_tool_steps || 8) || 8)),
           clear_api_key: Boolean(sf.clear_api_key),
           system_prompt: sysToSave,
         });
         sf.api_key = '';
         sf.clear_api_key = false;
+        sf.fast_model = state.promptOptimizer.fast_model || '';
+        sf.max_tool_steps = Number(state.promptOptimizer.max_tool_steps || 8);
         sf.system_prompt = state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '';
-        showToast('提示词优化配置已保存', 'check');
+        showToast('模型与 Agent 配置已保存', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '保存失败', 'alert');
@@ -7060,15 +7112,47 @@ async function sendChatMessage() {
   const attachments = Array.isArray(state.chat.attachments) ? [...state.chat.attachments] : [];
   if (!content && attachments.length === 0) return;
 
+  const toolLabels = {
+    get_project_overview: '项目态势总览',
+    search_guests: '嘉宾名单检索',
+    list_logistics_exceptions: '异常与冲突排查',
+    search_project_rules: '项目规则检索',
+    propose_change_request: '起草变更提案',
+  };
+
   state.chat.sending = true;
   state.chat.error = '';
+  state.chat.streamText = '';
+  state.chat.streamTools = [];
   state.chat.plusMenuOpen = false;
   render();
 
+  const scrollBottom = () => {
+    const box = document.getElementById('chatStream');
+    if (box) box.scrollTop = box.scrollHeight;
+  };
+  let metaApplied = false;
+  let finalApplied = false;
+
+  const applyThreadAndUser = (thr, userMsg) => {
+    if (!thr || !thr.thread_id) return;
+    state.chat.activeThreadId = thr.thread_id;
+    const idx = state.chat.threads.findIndex((t) => t.thread_id === thr.thread_id);
+    if (idx >= 0) state.chat.threads.splice(idx, 1);
+    state.chat.threads.unshift(thr);
+    const list = state.chat.messagesByThread[thr.thread_id] || [];
+    if (userMsg && !list.some((m) => m.msg_id === userMsg.msg_id)) {
+      list.push(userMsg);
+    }
+    state.chat.messagesByThread[thr.thread_id] = list;
+    state.chat.draftText = '';
+    state.chat.attachments = [];
+  };
+
   try {
-    const resp = await fetch('/api/chat/send', {
+    const resp = await fetch('/api/chat/send_stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       credentials: 'same-origin',
       body: JSON.stringify({
         thread_id: state.chat.activeThreadId || '',
@@ -7080,31 +7164,104 @@ async function sendChatMessage() {
         effort: state.chat.selectedEffort || 'balanced',
       }),
     });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      state.chat.error = data.error || `发送失败（HTTP ${resp.status}）`;
+
+    const ctype = String(resp.headers.get('content-type') || '').toLowerCase();
+    if (!resp.ok || !ctype.includes('text/event-stream') || !resp.body) {
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        state.chat.error = data.error || `发送失败（HTTP ${resp.status}）`;
+        return;
+      }
+      applyThreadAndUser(data.thread, data.user_message);
+      if (data.thread?.thread_id && data.assistant_message) {
+        state.chat.messagesByThread[data.thread.thread_id].push(data.assistant_message);
+      }
+      finalApplied = true;
       return;
     }
-    const thr = data.thread;
-    if (thr && thr.thread_id) {
-      state.chat.activeThreadId = thr.thread_id;
-      const idx = state.chat.threads.findIndex((t) => t.thread_id === thr.thread_id);
-      if (idx >= 0) state.chat.threads.splice(idx, 1);
-      state.chat.threads.unshift(thr);
-      const list = state.chat.messagesByThread[thr.thread_id] || [];
-      if (data.user_message) list.push(data.user_message);
-      if (data.assistant_message) list.push(data.assistant_message);
-      state.chat.messagesByThread[thr.thread_id] = list;
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let lastRenderTs = 0;
+
+    const handleSseEvent = (evName, rawData) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+      if (evName === 'meta') {
+        applyThreadAndUser(payload.thread, payload.user_message);
+        metaApplied = true;
+        render();
+        scrollBottom();
+      } else if (evName === 'tool_start') {
+        const t = String(payload.tool || '');
+        state.chat.streamTools.push({ tool: t, label: toolLabels[t] || t, done: false });
+        render();
+        scrollBottom();
+      } else if (evName === 'tool_done') {
+        const t = String(payload.tool || '');
+        const found = [...state.chat.streamTools].reverse().find((x) => x.tool === t && !x.done);
+        if (found) found.done = true;
+        render();
+      } else if (evName === 'delta') {
+        state.chat.streamText += String(payload.text || '');
+        const now = Date.now();
+        if (now - lastRenderTs > 45) {
+          lastRenderTs = now;
+          render();
+          scrollBottom();
+        }
+      } else if (evName === 'done') {
+        if (!metaApplied) applyThreadAndUser(payload.thread, payload.user_message);
+        else if (payload.thread?.thread_id) {
+          const idx = state.chat.threads.findIndex((t) => t.thread_id === payload.thread.thread_id);
+          if (idx >= 0) state.chat.threads[idx] = payload.thread;
+        }
+        const tid = payload.thread?.thread_id || state.chat.activeThreadId;
+        if (tid && payload.assistant_message) {
+          const list = state.chat.messagesByThread[tid] || [];
+          if (!list.some((m) => m.msg_id === payload.assistant_message.msg_id)) {
+            list.push(payload.assistant_message);
+          }
+          state.chat.messagesByThread[tid] = list;
+        }
+        finalApplied = true;
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const blocks = buf.split('\n\n');
+      buf = blocks.pop() || '';
+      for (const blk of blocks) {
+        let evName = 'message';
+        const dataLines = [];
+        for (const line of blk.split(/\r?\n/)) {
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) {
+          handleSseEvent(evName, dataLines.join('\n'));
+        }
+      }
     }
-    state.chat.draftText = '';
-    state.chat.attachments = [];
+    if (!finalApplied && state.chat.activeThreadId) {
+      await loadChatMessages(state.chat.activeThreadId);
+    }
   } catch (err) {
     state.chat.error = err?.message || '网络异常，请稍后重试';
   } finally {
     state.chat.sending = false;
+    state.chat.streamText = '';
+    state.chat.streamTools = [];
     render();
-    const box = document.getElementById('chatStream');
-    if (box) box.scrollTop = box.scrollHeight;
+    scrollBottom();
   }
 }
 

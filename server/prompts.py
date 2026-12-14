@@ -144,9 +144,15 @@ class PromptsMixin:
             if not isinstance(cfg, dict):
                 cfg = {}
             api_key = str(cfg.get("api_key") or "").strip()
+            try:
+                max_steps = max(1, min(20, int(cfg.get("max_tool_steps") or 8)))
+            except (TypeError, ValueError):
+                max_steps = 8
             return {
                 "base_url": str(cfg.get("base_url") or "").strip(),
                 "model": str(cfg.get("model") or "gpt-4o-mini").strip(),
+                "fast_model": str(cfg.get("fast_model") or "").strip(),
+                "max_tool_steps": max_steps,
                 "has_api_key": bool(api_key),
                 "masked_api_key": self._mask_api_key(api_key),
                 "system_prompt": str(cfg.get("system_prompt") or "").strip(),
@@ -159,6 +165,8 @@ class PromptsMixin:
         base_url: str,
         api_key: str = "",
         model: str = "",
+        fast_model: str | None = None,
+        max_tool_steps: int | None = None,
         clear_api_key: bool = False,
         system_prompt: str | None = None,
     ) -> dict[str, Any]:
@@ -179,10 +187,22 @@ class PromptsMixin:
             else:
                 cand_sys = system_prompt.strip()
                 final_sys = "" if cand_sys == DEFAULT_OPTIMIZER_SYSTEM_PROMPT.strip() else cand_sys
+            final_fast = (
+                str(old_cfg.get("fast_model") or "").strip()
+                if fast_model is None
+                else str(fast_model or "").strip()
+            )
+            raw_steps = old_cfg.get("max_tool_steps", 8) if max_tool_steps is None else max_tool_steps
+            try:
+                final_steps = max(1, min(20, int(raw_steps or 8)))
+            except (TypeError, ValueError):
+                final_steps = 8
             settings["prompt_optimizer"] = {
                 "base_url": (base_url or "").strip(),
                 "api_key": final_key,
                 "model": (model or "").strip() or "gpt-4o-mini",
+                "fast_model": final_fast,
+                "max_tool_steps": final_steps,
                 "system_prompt": final_sys,
             }
             self._save_settings(settings)

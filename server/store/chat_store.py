@@ -106,6 +106,41 @@ class ChatStore:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_change_requests_proj ON change_requests(project_id, updated_at DESC)"
                 )
+                # Idempotent column migration for thread compaction summaries
+                t_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(chat_threads)").fetchall()}
+                if "summary_text" not in t_cols:
+                    conn.execute("ALTER TABLE chat_threads ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''")
+                if "summary_msg_count" not in t_cols:
+                    conn.execute("ALTER TABLE chat_threads ADD COLUMN summary_msg_count INTEGER NOT NULL DEFAULT 0")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS token_usage_logs (
+                        log_id TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL DEFAULT '',
+                        username TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        thread_id TEXT NOT NULL DEFAULT '',
+                        model TEXT NOT NULL DEFAULT '',
+                        effort TEXT NOT NULL DEFAULT '',
+                        call_kind TEXT NOT NULL DEFAULT 'chat',
+                        input_tokens INTEGER NOT NULL DEFAULT 0,
+                        output_tokens INTEGER NOT NULL DEFAULT 0,
+                        cached_tokens INTEGER NOT NULL DEFAULT 0,
+                        total_tokens INTEGER NOT NULL DEFAULT 0,
+                        requests INTEGER NOT NULL DEFAULT 1,
+                        tool_calls INTEGER NOT NULL DEFAULT 0,
+                        latency_ms INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'ok',
+                        created_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_token_usage_created ON token_usage_logs(created_at DESC)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_token_usage_account ON token_usage_logs(account_id, created_at DESC)"
+                )
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
@@ -529,3 +564,211 @@ class ChatStore:
                 )
                 updated = conn.execute("SELECT * FROM change_requests WHERE req_id = ?", (rid,)).fetchone()
                 return self._cr_row(updated)
+
+    def update_thread_summary(
+        self,
+        thread_id: str,
+        *,
+        summary_text: str,
+        summary_msg_count: int,
+    ) -> None:
+        tid = str(thread_id or "").strip()
+        if not tid:
+            return
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE chat_threads SET summary_text = ?, summary_msg_count = ? WHERE thread_id = ?",
+                    (str(summary_text or "")[:6000], max(0, int(summary_msg_count or 0)), tid),
+                )
+
+    def record_token_usage(
+        self,
+        *,
+        account_id: str = "",
+        username: str = "",
+        project_id: str = "",
+        thread_id: str = "",
+        model: str = "",
+        effort: str = "",
+        call_kind: str = "chat",
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
+        total_tokens: int | None = None,
+        requests: int = 1,
+        tool_calls: int = 0,
+        latency_ms: int = 0,
+        status: str = "ok",
+    ) -> dict[str, Any]:
+        in_tok = max(0, int(input_tokens or 0))
+        out_tok = max(0, int(output_tokens or 0))
+        cache_tok = max(0, int(cached_tokens or 0))
+        tot_tok = max(0, int(total_tokens)) if total_tokens is not None else (in_tok + out_tok)
+        now = int(time.time())
+        lid = f"tok_{now}_{secrets.token_hex(4)}"
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO token_usage_logs
+                        (log_id, account_id, username, project_id, thread_id, model, effort, call_kind,
+                         input_tokens, output_tokens, cached_tokens, total_tokens, requests, tool_calls,
+                         latency_ms, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        lid,
+                        str(account_id or "").strip()[:80],
+                        str(username or "").strip()[:80],
+                        str(project_id or "").strip()[:80],
+                        str(thread_id or "").strip()[:80],
+                        str(model or "").strip()[:120],
+                        str(effort or "").strip()[:32],
+                        str(call_kind or "chat").strip()[:32],
+                        in_tok,
+                        out_tok,
+                        cache_tok,
+                        tot_tok,
+                        max(0, int(requests or 0)),
+                        max(0, int(tool_calls or 0)),
+                        max(0, int(latency_ms or 0)),
+                        str(status or "ok").strip()[:32],
+                        now,
+                    ),
+                )
+        return {
+            "log_id": lid,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cached_tokens": cache_tok,
+            "total_tokens": tot_tok,
+            "requests": max(0, int(requests or 0)),
+            "tool_calls": max(0, int(tool_calls or 0)),
+            "latency_ms": max(0, int(latency_ms or 0)),
+            "status": str(status or "ok"),
+            "created_at": now,
+        }
+
+    def get_token_usage_summary(
+        self,
+        *,
+        accounts: list[dict[str, Any]] | None = None,
+        recent_limit: int = 30,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        # Asia/Shanghai day boundary (UTC+8)
+        shanghai_offset = 8 * 3600
+        day_start = ((now + shanghai_offset) // 86400) * 86400 - shanghai_offset
+        week_start = day_start - 6 * 86400
+        acc_meta: dict[str, dict[str, Any]] = {}
+        for a in accounts or []:
+            if isinstance(a, dict) and a.get("id"):
+                aid = str(a["id"])
+                acc_meta[aid] = {
+                    "account_id": aid,
+                    "username": str(a.get("username") or ""),
+                    "display_name": str(a.get("display_name") or a.get("username") or aid),
+                    "role": str(a.get("role") or "member"),
+                    "ai_access": str(a.get("ai_access") or ("propose" if a.get("role") == "admin" else "read")),
+                    "daily_token_warn": max(0, int(a.get("daily_token_warn") or 0)),
+                }
+
+        with self._lock:
+            with self._connect() as conn:
+                row_all = conn.execute(
+                    """
+                    SELECT
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0) AS today_tokens,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN cached_tokens ELSE 0 END), 0) AS today_cached,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_calls,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0) AS week_tokens,
+                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cached_tokens), 0) AS total_cached,
+                        COUNT(*) AS total_calls
+                    FROM token_usage_logs
+                    """,
+                    (day_start, day_start, day_start, week_start),
+                ).fetchone()
+
+                per_rows = conn.execute(
+                    """
+                    SELECT
+                        account_id,
+                        MAX(username) AS last_username,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0) AS today_tokens,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN cached_tokens ELSE 0 END), 0) AS today_cached,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today_calls,
+                        COALESCE(SUM(CASE WHEN created_at >= ? THEN total_tokens ELSE 0 END), 0) AS week_tokens,
+                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                        COUNT(*) AS total_calls,
+                        MAX(created_at) AS last_used_at
+                    FROM token_usage_logs
+                    GROUP BY account_id
+                    ORDER BY today_tokens DESC, total_tokens DESC
+                    """,
+                    (day_start, day_start, day_start, week_start),
+                ).fetchall()
+
+                recent_rows = conn.execute(
+                    "SELECT * FROM token_usage_logs ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (max(1, min(int(recent_limit or 30), 100)),),
+                ).fetchall()
+
+        by_acc_map: dict[str, dict[str, Any]] = {}
+        for aid, meta in acc_meta.items():
+            by_acc_map[aid] = {
+                **meta,
+                "today_tokens": 0,
+                "today_cached": 0,
+                "today_calls": 0,
+                "week_tokens": 0,
+                "total_tokens": 0,
+                "total_calls": 0,
+                "last_used_at": 0,
+                "warn_exceeded": False,
+            }
+        for r in per_rows:
+            d = dict(r)
+            aid = str(d.get("account_id") or "")
+            entry = by_acc_map.get(aid)
+            if entry is None:
+                entry = {
+                    "account_id": aid,
+                    "username": str(d.get("last_username") or aid or "unknown"),
+                    "display_name": str(d.get("last_username") or aid or "unknown"),
+                    "role": "admin" if aid == "local_admin" else "member",
+                    "ai_access": "propose" if aid == "local_admin" else "read",
+                    "daily_token_warn": 0,
+                }
+                by_acc_map[aid] = entry
+            entry["today_tokens"] = int(d.get("today_tokens") or 0)
+            entry["today_cached"] = int(d.get("today_cached") or 0)
+            entry["today_calls"] = int(d.get("today_calls") or 0)
+            entry["week_tokens"] = int(d.get("week_tokens") or 0)
+            entry["total_tokens"] = int(d.get("total_tokens") or 0)
+            entry["total_calls"] = int(d.get("total_calls") or 0)
+            entry["last_used_at"] = int(d.get("last_used_at") or 0)
+            warn = int(entry.get("daily_token_warn") or 0)
+            entry["warn_exceeded"] = bool(warn > 0 and entry["today_tokens"] >= warn)
+
+        by_account = sorted(
+            by_acc_map.values(),
+            key=lambda x: (x["today_tokens"], x["total_tokens"], x["username"]),
+            reverse=True,
+        )
+        totals = dict(row_all) if row_all is not None else {
+            "today_tokens": 0,
+            "today_cached": 0,
+            "today_calls": 0,
+            "week_tokens": 0,
+            "total_tokens": 0,
+            "total_cached": 0,
+            "total_calls": 0,
+        }
+        return {
+            "totals": {k: int(v or 0) for k, v in totals.items()},
+            "by_account": by_account,
+            "recent": [dict(r) for r in recent_rows],
+            "day_start": day_start,
+        }

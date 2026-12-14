@@ -726,6 +726,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def _sanitize_lan_account(self, acc: dict[str, Any], *, include_hash: bool = False) -> dict[str, Any]:
         role_val = "admin" if str(acc.get("role") or "").strip().lower() == "admin" else "member"
+        raw_ai = str(acc.get("ai_access") or "").strip().lower()
+        if role_val == "admin":
+            ai_access = "propose"
+        elif raw_ai in {"none", "read", "propose"}:
+            ai_access = raw_ai
+        else:
+            ai_access = "read"
+        try:
+            daily_warn = max(0, int(acc.get("daily_token_warn") or 0))
+        except (TypeError, ValueError):
+            daily_warn = 0
         out: dict[str, Any] = {
             "id": str(acc.get("id") or ""),
             "username": str(acc.get("username") or "").strip(),
@@ -736,6 +747,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             "allowed_projects": [str(x).strip() for x in (acc.get("allowed_projects") or []) if str(x).strip()],
             "permissions": self._normalize_lan_permissions(acc.get("permissions")),
             "allowed_hotels": [str(x).strip() for x in (acc.get("allowed_hotels") or []) if str(x).strip()],
+            "ai_access": ai_access,
+            "daily_token_warn": daily_warn,
         }
         if include_hash:
             out["password_hash"] = str(acc.get("password_hash") or "")
@@ -802,6 +815,18 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
                     raw_role = str(raw_a.get("role") or old.get("role") or "member").strip().lower()
                     role_val = "admin" if raw_role == "admin" else "member"
+                    raw_ai = str(raw_a.get("ai_access") if "ai_access" in raw_a else old.get("ai_access") or "").strip().lower()
+                    if role_val == "admin":
+                        ai_access = "propose"
+                    elif raw_ai in {"none", "read", "propose"}:
+                        ai_access = raw_ai
+                    else:
+                        ai_access = "read"
+                    raw_warn = raw_a.get("daily_token_warn") if "daily_token_warn" in raw_a else old.get("daily_token_warn", 0)
+                    try:
+                        daily_warn = max(0, int(raw_warn or 0))
+                    except (TypeError, ValueError):
+                        daily_warn = 0
                     next_accs.append({
                         "id": aid,
                         "username": uname,
@@ -812,6 +837,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                         "allowed_projects": [str(x).strip() for x in (raw_a.get("allowed_projects") or []) if str(x).strip()],
                         "permissions": self._normalize_lan_permissions(raw_a.get("permissions")),
                         "allowed_hotels": [str(x).strip() for x in (raw_a.get("allowed_hotels") or []) if str(x).strip()],
+                        "ai_access": ai_access,
+                        "daily_token_warn": daily_warn,
                     })
 
             had_admin = any(isinstance(a, dict) and a.get("role") == "admin" and a.get("enabled", True) for a in prev_accs)

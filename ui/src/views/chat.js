@@ -170,12 +170,45 @@ export function renderChatView() {
                         </div>
                         ${tcs.length > 0 ? `
                           <div class="chat-tool-cards">
-                            ${tcs.map((tc) => `
-                              <div class="chat-tool-pill">
-                                <span class="chat-tool-dot"></span>
-                                <span>Agent 队列任务：<code>${esc(tc.job_id || '')}</code> · ${esc(tc.status || 'queued')}</span>
-                              </div>
-                            `).join('')}
+                            ${tcs.map((tc) => {
+                              if (tc.kind === 'change_request') {
+                                return `
+                                  <div class="chat-tool-pill">
+                                    <span class="chat-tool-dot"></span>
+                                    <span>已生成 ${esc(tc.impact_level || 'L1')} 审批草案：<strong>${esc(tc.target_entity || '')}</strong> · ${esc(tc.summary || '')}</span>
+                                    ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看审批流</button>` : ''}
+                                  </div>
+                                `;
+                              }
+                              if (tc.kind === 'tool_call') {
+                                const toolNames = {
+                                  get_project_overview: '项目态势总览',
+                                  search_guests: '嘉宾名单检索',
+                                  list_logistics_exceptions: '异常与冲突排查',
+                                  search_project_rules: '项目规则检索',
+                                  propose_change_request: '起草变更提案',
+                                };
+                                return `
+                                  <div class="chat-tool-pill">
+                                    <span class="chat-tool-dot"></span>
+                                    <span>已调用：${esc(toolNames[tc.tool] || tc.tool || '业务工具')}</span>
+                                  </div>
+                                `;
+                              }
+                              if (tc.kind === 'usage') {
+                                return `
+                                  <div class="chat-tool-pill" style="opacity:0.78;">
+                                    <span class="tabular">本次用量：${Number(tc.total_tokens || 0).toLocaleString()} tok（入 ${Number(tc.input_tokens || 0).toLocaleString()} / 出 ${Number(tc.output_tokens || 0).toLocaleString()}${tc.cached_tokens ? ` / 缓存 ${Number(tc.cached_tokens).toLocaleString()}` : ''}）· ${Number(tc.latency_ms || 0)}ms</span>
+                                  </div>
+                                `;
+                              }
+                              return `
+                                <div class="chat-tool-pill">
+                                  <span class="chat-tool-dot"></span>
+                                  <span>Agent 队列任务：<code>${esc(tc.job_id || '')}</code> · ${esc(tc.status || 'queued')}</span>
+                                </div>
+                              `;
+                            }).join('')}
                           </div>
                         ` : ''}
                       </div>
@@ -192,7 +225,19 @@ export function renderChatView() {
                 <article class="chat-msg is-assistant is-pending">
                   <div class="chat-avatar is-ai">${icon('nodeLogo')}</div>
                   <div class="chat-bubble-wrap">
-                    <div class="chat-bubble chat-thinking">正在处理中…</div>
+                    <div class="chat-bubble ${c.streamText ? '' : 'chat-thinking'}">
+                      ${Array.isArray(c.streamTools) && c.streamTools.length > 0 ? `
+                        <div class="chat-tool-cards" style="margin-bottom:${c.streamText ? '8px' : '0'};">
+                          ${c.streamTools.map((st) => `
+                            <div class="chat-tool-pill">
+                              <span class="chat-tool-dot"></span>
+                              <span>${st.done ? '已完成' : '正在调用'}：${esc(st.label || st.tool)}</span>
+                            </div>
+                          `).join('')}
+                        </div>
+                      ` : ''}
+                      ${c.streamText ? `<div class="chat-bubble-body">${renderMarkdownLite(c.streamText)}</div>` : (c.streamTools?.length ? '' : '正在思考中…')}
+                    </div>
                   </div>
                 </article>
               ` : ''}

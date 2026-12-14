@@ -1334,7 +1334,7 @@ function renderAccountSettingsTab() {
             </label>
           </div>
 
-          ${draft.role === 'admin' ? '<p class="meta-caption">管理员可管理全部项目、板块及账号，无需单独分配权限。</p>' : `
+          ${draft.role === 'admin' ? '<p class="meta-caption">管理员可管理全部项目、板块、AI 全部权限及账号管理。</p>' : `
           <div class="lan-draft-sec">
             <div class="lan-draft-lbl">可见长期项目（仅勾选的项目对TA可见）</div>
             <div class="lan-check-grid">
@@ -1351,7 +1351,7 @@ function renderAccountSettingsTab() {
           </div>
 
           <div class="lan-draft-sec">
-            <div class="lan-draft-lbl">板块权限（AI 入口默认彻底屏蔽）</div>
+            <div class="lan-draft-lbl">板块权限</div>
             <div class="lan-perm-grid">
               ${PERM_ROWS.map((row) => {
                 const cur = (draft.permissions && draft.permissions[row.key]) || 'none';
@@ -1386,7 +1386,23 @@ function renderAccountSettingsTab() {
             </div>
           ` : ''}
 
+          <div class="lan-draft-sec">
+            <div class="lan-draft-lbl">AI 助手权限（遵循上述项目/酒店边界，仅只读与审批草案）</div>
+            <div class="lan-perm-row">
+              <span class="lan-perm-name">助手能力</span>
+              <div class="lan-perm-seg">
+                ${[['none', '关闭'], ['read', '只读问答'], ['propose', '问答 + 发起草案']].map(([val, lbl]) => `
+                  <button type="button" class="lan-seg-btn ${(draft.ai_access || 'read') === val ? 'is-active' : ''}" data-action="lan-set-draft-ai-access" data-val="${val}">${lbl}</button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
           `}
+
+          <div class="lan-draft-sec">
+            <div class="lan-draft-lbl">日 Token 关注阈值（仅用于监控看板标黄提醒，0 = 仅统计，不限制正常使用）</div>
+            <input type="number" min="0" step="1000" class="form-input mono" style="max-width:220px;" data-lan-draft="daily_token_warn" placeholder="0（如 50000）" value="${Number(draft.daily_token_warn || 0) || ''}" />
+          </div>
 
           <div class="modal-actions-row">
             <button type="button" class="btn-secondary btn-xs" data-action="lan-cancel-account">取消</button>
@@ -1406,6 +1422,13 @@ function renderAccountSettingsTab() {
               const nm = { overview: '总览', trips: '航班', rooms: '分房', transfers: '接送机', meals: '用餐' }[k];
               return `${nm}:${PERM_TXT[p[k]] || p[k]}`;
             });
+          const aiMap = { none: '关闭', read: '只读问答', propose: '问答+草案' };
+          const aiLbl = a.role === 'admin' ? '全权（问答+草案）' : (aiMap[a.ai_access || 'read'] || '只读问答');
+          const usageRow = (state.serverOps?.aiUsage?.by_account || []).find((u) => u.account_id === a.id);
+          const warnLim = Number(a.daily_token_warn || 0);
+          const todayTok = Number(usageRow?.today_tokens || 0);
+          const totalTok = Number(usageRow?.total_tokens || 0);
+          const isWarn = warnLim > 0 && todayTok >= warnLim;
           return `
             <div class="lan-acc-card ${a.enabled === false ? 'is-disabled' : ''}">
               <div class="lan-acc-main">
@@ -1413,9 +1436,11 @@ function renderAccountSettingsTab() {
                   <strong>${esc(a.display_name || a.username)}</strong>
                   <span class="meta-caption mono">@${esc(a.username)}</span>
                   ${a.enabled === false ? '<span class="lan-lock-pill">已停用</span>' : ''}
+                  ${isWarn ? '<span class="lan-lock-pill" style="color:var(--warn,#f59e0b);border-color:rgba(245,158,11,0.45);">今日用量已达关注值</span>' : ''}
                 </div>
                 <div class="lan-acc-meta">项目：${a.role === 'admin' ? '全部项目（管理员）' : projNames.length ? esc(projNames.join('、')) : '未分配'}</div>
                 <div class="lan-acc-meta">权限：${a.role === 'admin' ? '全部板块及账号管理' : permSummary.length ? esc(permSummary.join(' · ')) : '全部隐藏'}${a.role !== 'admin' && hotelIds.length ? ` · 限定 ${hotelIds.length} 家酒店` : ''}</div>
+                <div class="lan-acc-meta tabular">AI 助手：${esc(aiLbl)} · 今日 ${todayTok.toLocaleString()} tok${warnLim > 0 ? ` / 关注 ${warnLim.toLocaleString()}` : ''} · 累计 ${totalTok.toLocaleString()} tok</div>
               </div>
               <div class="lan-acc-ops">
                 ${state.isStandaloneWeb && a.role !== 'admin' && a.enabled !== false ? `<button type="button" class="btn-ghost-xs" data-action="lan-preview-account" data-aid="${esc(a.id)}" title="在本机浏览器直接预览此账号看到的受限界面">预览</button>` : ''}
@@ -1478,12 +1503,40 @@ function renderOpsAuditSettingsTab() {
             <span class="ops-kpi-sub">附件已用 ${Number(m.uploads_mb || 0).toFixed(1)} MB</span>
           </div>
           <div class="ops-kpi-card">
-            <span class="ops-kpi-lbl">Agent 队列 / 审计总量</span>
-            <strong class="ops-kpi-val tabular">${Number(m.agent_jobs_queued || 0)} 待处理</strong>
-            <span class="ops-kpi-sub">累计审计 ${Number(m.audit_events || 0)} 条</span>
+            <span class="ops-kpi-lbl">今日 AI Token / 审计总量</span>
+            <strong class="ops-kpi-val tabular">${Number(ops.aiUsage?.totals?.today_tokens ?? m.ai_today_tokens ?? 0).toLocaleString()}</strong>
+            <span class="ops-kpi-sub">今日 ${Number(ops.aiUsage?.totals?.today_calls ?? m.ai_today_calls ?? 0)} 次 · 缓存命中 ${Number(ops.aiUsage?.totals?.today_cached || 0).toLocaleString()}</span>
           </div>
         </div>
       ` : `<div class="drw-empty">${ops.loading ? '正在加载服务端指标…' : '暂无指标数据，点击右上角刷新'}</div>`}
+      ${ops.aiUsage ? `
+        <div class="ops-audit-wrap" style="margin-top:4px;">
+          <div class="lan-acc-head" style="margin-bottom:6px;">
+            <span class="lan-sec-title">按账号 AI Token 用量监控（近 7 天 ${Number(ops.aiUsage.totals?.week_tokens || 0).toLocaleString()} · 累计 ${Number(ops.aiUsage.totals?.total_tokens || 0).toLocaleString()} tok）</span>
+          </div>
+          ${(ops.aiUsage.by_account || []).length > 0 ? `
+            <table class="ops-audit-table">
+              <thead><tr><th>账号</th><th>AI 权限</th><th>今日 Token</th><th>近 7 天</th><th>累计</th><th>关注阈值</th></tr></thead>
+              <tbody>
+                ${(ops.aiUsage.by_account || []).map((u) => {
+                  const aiLbl = { none: '关闭', read: '只读问答', propose: '问答+草案' }[u.ai_access] || u.ai_access || '只读问答';
+                  const warn = Number(u.daily_token_warn || 0);
+                  return `
+                    <tr>
+                      <td>${esc(u.display_name || u.username)} <span class="meta-caption mono">@${esc(u.username)}</span></td>
+                      <td>${esc(aiLbl)}</td>
+                      <td class="tabular">${Number(u.today_tokens || 0).toLocaleString()}${u.today_calls ? ` <span class="meta-caption">(${u.today_calls}次)</span>` : ''}</td>
+                      <td class="tabular">${Number(u.week_tokens || 0).toLocaleString()}</td>
+                      <td class="tabular">${Number(u.total_tokens || 0).toLocaleString()}</td>
+                      <td class="tabular">${warn > 0 ? `<span class="ops-badge ${u.warn_exceeded ? 'is-denied' : 'is-ok'}">${warn.toLocaleString()}${u.warn_exceeded ? ' · 已达' : ''}</span>` : '<span class="meta-caption">仅监控</span>'}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          ` : '<div class="drw-empty">暂无 AI 用量记录</div>'}
+        </div>
+      ` : ''}
       <div class="ops-audit-wrap">
         ${events.length > 0 ? `
           <table class="ops-audit-table">
@@ -1589,8 +1642,10 @@ export function renderSettingsModal() {
         <div class="prop-list">
           <div class="prop-row">
             <span class="prop-key">API URL</span>
-            <div class="prop-val">
-              <input type="text" class="prop-ghost-input mono" data-set-field="base_url" autocomplete="off" placeholder="https://api.openai.com/v1" value="${esc(sf.base_url)}" />
+            <div class="prop-val" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <input type="text" class="prop-ghost-input mono" style="flex:1;min-width:180px;" data-set-field="base_url" autocomplete="off" placeholder="https://api.siliconflow.cn/v1" value="${esc(sf.base_url)}" />
+              <button type="button" class="btn-ghost-xs" data-action="apply-llm-preset" data-preset="siliconflow">硅基流动</button>
+              <button type="button" class="btn-ghost-xs" data-action="apply-llm-preset" data-preset="deepseek">DeepSeek</button>
             </div>
           </div>
           <div class="prop-row">
@@ -1600,9 +1655,22 @@ export function renderSettingsModal() {
             </div>
           </div>
           <div class="prop-row">
-            <span class="prop-key">模型</span>
+            <span class="prop-key">主模型</span>
             <div class="prop-val">
-              <input type="text" class="prop-ghost-input mono" data-set-field="model" placeholder="gpt-4o-mini / deepseek-chat" value="${esc(sf.model)}" />
+              <input type="text" class="prop-ghost-input mono" data-set-field="model" placeholder="deepseek-chat / Qwen/Qwen2.5-72B-Instruct" value="${esc(sf.model)}" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-key">快模型</span>
+            <div class="prop-val">
+              <input type="text" class="prop-ghost-input mono" data-set-field="fast_model" placeholder="可选，用于快速问答与长对话摘要压缩（留空沿用主模型）" value="${esc(sf.fast_model || '')}" />
+            </div>
+          </div>
+          <div class="prop-row">
+            <span class="prop-key">工具步数上限</span>
+            <div class="prop-val" style="display:flex;align-items:center;gap:8px;">
+              <input type="number" min="1" max="20" class="prop-ghost-input mono" style="max-width:90px;" data-set-field="max_tool_steps" value="${Number(sf.max_tool_steps || 8)}" />
+              <span class="meta-caption">单轮防死循环护栏（默认 8 步，不限制正常对话）</span>
             </div>
           </div>
           <div class="prop-row">

@@ -1304,6 +1304,8 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         base_url: str,
         api_key: str = "",
         model: str = "",
+        fast_model: str | None = None,
+        max_tool_steps: int | None = None,
         clear_api_key: bool = False,
         system_prompt: str | None = None,
     ) -> types.CallToolResult:
@@ -1312,6 +1314,8 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
                 base_url=base_url,
                 api_key=api_key,
                 model=model,
+                fast_model=fast_model,
+                max_tool_steps=max_tool_steps,
                 clear_api_key=clear_api_key,
                 system_prompt=system_prompt,
             )

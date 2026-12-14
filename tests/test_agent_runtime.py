@@ -1,0 +1,325 @@
+"""Offline tests for PydanticAI runtime, RBAC/PII masking, FTS5 rules, compaction, SSE & token monitoring."""
+from __future__ import annotations
+
+import http.client
+import json
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
+from pydantic_ai.usage import RequestUsage
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+
+from agent_runtime import WorkdeskAgentDeps, mask_id_card, mask_phone, run_workdesk_agent_sync
+from storage import WorkdeskStorage
+from store.chat_store import ChatStore
+from web_bridge import LocalWebBridge
+
+
+def _seed_project(storage: WorkdeskStorage) -> str:
+    task = storage.create_task(title="年度峰会")
+    pid = task["id"]
+    with storage.logistics._connect(pid) as conn:
+        conn.execute(
+            "INSERT INTO guests (guest_id, name, dept, gender, mobile, is_staff, vip_level, diet_note, status, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("g1", "张总", "华东大区", "男", "13812345678", 0, "VIP", "清真", "active", "confirmed", "2026-12-14T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO guests (guest_id, name, dept, gender, mobile, is_staff, vip_level, diet_note, status, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            ("g2", "李敏", "华南大区", "女", "13987654321", 0, "", "", "active", "confirmed", "2026-12-14T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO rooms (room_id, hotel_name, room_type, room_no, capacity, slots_json, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("r1", "虹桥酒店", "大床房", "801", 1, json.dumps([{"guest_id": "g1", "guest_name": "张总"}]), "confirmed", "2026-12-14T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO rooms (room_id, hotel_name, room_type, room_no, capacity, slots_json, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            ("r2", "浦东酒店", "大床房", "902", 1, json.dumps([{"guest_id": "g2", "guest_name": "李敏"}]), "confirmed", "2026-12-14T00:00:00Z"),
+        )
+    storage.save_playbook(
+        name="VIP接机规范",
+        guardrail="严禁泄露嘉宾真实手机号；所有VIP嘉宾必须安排专车提前30分钟到达机场",
+        input_spec="航班表与嘉宾名单",
+        steps=["核对航班号", "安排专车提前30分钟到达"],
+        verify_spec="接机确认表签字",
+        keywords=["VIP", "专车", "接机"],
+    )
+    return pid
+
+
+def _make_tool_calling_model(tool_name: str, tool_args: dict, final_prefix: str = "查询完成"):
+    """Return a FunctionModel that calls one tool on turn 1 and returns text on turn 2."""
+    def _fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        # If last message has a tool-return part, produce final answer echoing tool result
+        last_parts = messages[-1].parts if messages else []
+        tool_returns = [p for p in last_parts if getattr(p, "part_kind", "") == "tool-return"]
+        if tool_returns:
+            payload = str(getattr(tool_returns[0], "content", ""))
+            return ModelResponse(
+                parts=[TextPart(content=f"{final_prefix}: {payload}")],
+                usage=RequestUsage(input_tokens=120, output_tokens=45, cache_read_tokens=40),
+            )
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=tool_name, args=tool_args)],
+            usage=RequestUsage(input_tokens=100, output_tokens=20),
+        )
+
+    async def _stream_fn(messages: list[ModelMessage], info: AgentInfo):
+        last_parts = messages[-1].parts if messages else []
+        tool_returns = [p for p in last_parts if getattr(p, "part_kind", "") == "tool-return"]
+        if tool_returns:
+            payload = str(getattr(tool_returns[0], "content", ""))
+            yield f"{final_prefix}: "
+            yield payload
+            return
+        yield {0: DeltaToolCall(name=tool_name, json_args=json.dumps(tool_args, ensure_ascii=False))}
+
+    return FunctionModel(_fn, stream_function=_stream_fn)
+
+
+def test_mask_helpers():
+    assert mask_phone("13812345678") == "138****5678"
+    assert mask_id_card("110101199001011234") == "110********1234"
+
+
+def test_agent_search_guests_masks_pii_and_enforces_hotel_rbac():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        thr = cs.create_thread(owner_account_id="acc_h1", owner_username="hotel1", scope="project", project_id=pid)
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="acc_h1",
+            username="hotel1",
+            is_admin=False,
+            account={
+                "id": "acc_h1",
+                "username": "hotel1",
+                "allowed_projects": [pid],
+                "allowed_hotels": ["虹桥酒店"],
+                "permissions": {"rooms": "read", "overview": "none", "trips": "none", "transfers": "none", "meals": "none"},
+                "ai_access": "read",
+            },
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="read",
+        )
+        model = _make_tool_calling_model("search_guests", {"query": "", "filter_issue": "all"})
+        ev = run_workdesk_agent_sync(
+            deps=deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="查一下所有嘉宾",
+            model_override=model,
+        )
+        assert ev["type"] == "done"
+        txt = ev["text"]
+        assert "张总" in txt
+        assert "138****5678" in txt
+        assert "13812345678" not in txt
+        # Hotel-scoped collaborator must not see guests from other hotel
+        assert "李敏" not in txt
+
+
+def test_agent_propose_change_request_respects_ai_access_and_creates_approval():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        thr = cs.create_thread(owner_account_id="acc_ro", owner_username="ro_user", scope="project", project_id=pid)
+
+        # 1. Read-only AI account cannot create change requests
+        deps_ro = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="acc_ro",
+            username="ro_user",
+            is_admin=False,
+            account={"id": "acc_ro", "allowed_projects": [pid], "permissions": {"rooms": "edit"}},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="read",
+        )
+        model = _make_tool_calling_model(
+            "propose_change_request",
+            {"summary": "将张总调换至套房", "target_entity": "张总", "affected_modules": ["rooms"], "impact_level": "L1"},
+        )
+        ev_ro = run_workdesk_agent_sync(deps=deps_ro, thread=thr, prior_history=[], user_prompt="帮张总换房", model_override=model)
+        assert ev_ro["type"] == "done"
+        assert "无权发起变更草案" in ev_ro["text"]
+        assert cs.list_change_requests(project_id=pid) == []
+
+        # 2. Account with propose access creates structured change request (never mutates DB directly)
+        deps_ok = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="acc_ok",
+            username="ok_user",
+            is_admin=True,
+            account={"id": "acc_ok", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+        ev_ok = run_workdesk_agent_sync(deps=deps_ok, thread=thr, prior_history=[], user_prompt="帮张总换房", model_override=model)
+        assert ev_ok["type"] == "done"
+        reqs = cs.list_change_requests(project_id=pid)
+        assert len(reqs) == 1
+        assert reqs[0]["target_entity"] == "张总"
+        assert any(tc.get("kind") == "change_request" for tc in ev_ok["tool_calls"])
+
+
+def test_agent_fts5_rules_and_compaction_and_token_monitoring():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+
+        # Seed 12 prior messages to trigger conversation compaction
+        prior = []
+        for i in range(12):
+            m = cs.add_message(thr["thread_id"], owner_account_id="admin1", role="user" if i % 2 == 0 else "assistant", content=f"历史消息内容第{i}条 " + ("测试" * 40))
+            prior.append(m)
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+
+        # Compaction uses simple text response; main run searches FTS5 rules
+        def _combo_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            first_txt = str(getattr(messages[0].parts[0], "content", "")) if messages else ""
+            if "压缩为不超过" in first_txt:
+                return ModelResponse(
+                    parts=[TextPart(content="结构化摘要：双方已讨论 VIP 接机和分房原则。")],
+                    usage=RequestUsage(input_tokens=300, output_tokens=50),
+                )
+            last_parts = messages[-1].parts if messages else []
+            tool_returns = [p for p in last_parts if getattr(p, "part_kind", "") == "tool-return"]
+            if tool_returns:
+                return ModelResponse(
+                    parts=[TextPart(content=f"规范检索结果: {getattr(tool_returns[0], 'content', '')}")],
+                    usage=RequestUsage(input_tokens=150, output_tokens=40, cache_read_tokens=80),
+                )
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="search_project_rules", args={"query": "VIP 专车"})],
+                usage=RequestUsage(input_tokens=110, output_tokens=20),
+            )
+
+        async def _combo_stream(messages: list[ModelMessage], info: AgentInfo):
+            last_parts = messages[-1].parts if messages else []
+            tool_returns = [p for p in last_parts if getattr(p, "part_kind", "") == "tool-return"]
+            if tool_returns:
+                yield f"规范检索结果: {getattr(tool_returns[0], 'content', '')}"
+                return
+            yield {0: DeltaToolCall(name="search_project_rules", json_args=json.dumps({"query": "VIP 专车"}, ensure_ascii=False))}
+
+        model = FunctionModel(_combo_fn, stream_function=_combo_stream)
+        ev = run_workdesk_agent_sync(deps=deps, thread=thr, prior_history=prior, user_prompt="VIP接机有什么规范", model_override=model)
+        assert ev["type"] == "done"
+        assert "VIP接机规范" in ev["text"]
+
+        # Verify summary persisted on thread
+        updated_thr = cs.get_thread(thr["thread_id"], owner_account_id="admin1")
+        assert updated_thr is not None
+        assert "结构化摘要" in updated_thr["summary_text"]
+        assert updated_thr["summary_msg_count"] == 6
+
+        # Verify token usage monitoring + soft warning (never blocks)
+        usage_summary = cs.get_token_usage_summary(
+            accounts=[{"id": "admin1", "username": "admin", "display_name": "管理员", "role": "admin", "ai_access": "propose", "daily_token_warn": 100}],
+        )
+        assert usage_summary["totals"]["today_calls"] >= 2  # compact + chat
+        assert usage_summary["totals"]["today_tokens"] >= 350
+        row = next(x for x in usage_summary["by_account"] if x["account_id"] == "admin1")
+        assert row["warn_exceeded"] is True
+
+
+def test_http_sse_stream_and_ai_usage_endpoint_and_ai_access_none():
+    with tempfile.TemporaryDirectory() as td:
+        data_dir = Path(td) / "data"
+        st = WorkdeskStorage(data_dir)
+        st.ensure_admin_account("admin", "admin-pass-1234")
+        cfg = st.get_lan_access_config(include_hashes=False)["accounts"]
+        cfg.append({
+            "username": "noai",
+            "display_name": "无AI协作者",
+            "password": "user-pass-1234",
+            "role": "member",
+            "ai_access": "none",
+            "daily_token_warn": 0,
+        })
+        st.save_lan_access_config(accounts=cfg)
+        html = Path(td) / "app.html"
+        html.write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+
+        async def _simple_stream(messages: list[ModelMessage], info: AgentInfo):
+            yield "你好，"
+            yield "流式测试成功！"
+
+        with patch.dict("os.environ", {"WORKDESK_SERVER_MODE": "1", "WORKDESK_PUBLIC_ORIGIN": "https://test.example"}):
+            bridge = LocalWebBridge(html, {}, storage=st, data_dir=data_dir, preferred_port=0)
+            bridge._agent_model_override = FunctionModel(
+                lambda m, i: ModelResponse(parts=[TextPart(content="ok")]),
+                stream_function=_simple_stream,
+            )
+            bridge.start(bind_host="127.0.0.1")
+            try:
+                def _req(method, path, body=None, cookie=""):
+                    conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=10)
+                    h = {"Content-Type": "application/json"}
+                    if cookie:
+                        h["Cookie"] = cookie
+                    conn.request(method, path, json.dumps(body).encode() if body is not None else None, h)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    hdrs = dict(resp.getheaders())
+                    conn.close()
+                    return resp.status, hdrs, raw
+
+                # Login as noai -> /api/chat/send_stream must be 403
+                st_l, hdr_l, _ = _req("POST", "/api/auth/login", {"username": "noai", "password": "user-pass-1234"})
+                assert st_l == 200
+                noai_cookie = hdr_l["Set-Cookie"].split(";")[0]
+                st_blk, _, _ = _req("POST", "/api/chat/send_stream", {"content": "hello"}, cookie=noai_cookie)
+                assert st_blk == 403
+
+                # Login as admin -> SSE stream succeeds and returns meta + delta + done
+                st_a, hdr_a, _ = _req("POST", "/api/auth/login", {"username": "admin", "password": "admin-pass-1234"})
+                assert st_a == 200
+                admin_cookie = hdr_a["Set-Cookie"].split(";")[0]
+                st_s, hdr_s, raw_s = _req("POST", "/api/chat/send_stream", {"content": "测试流式"}, cookie=admin_cookie)
+                assert st_s == 200
+                assert "text/event-stream" in hdr_s.get("Content-Type", "")
+                sse_txt = raw_s.decode("utf-8")
+                assert "event: meta" in sse_txt
+                assert "event: delta" in sse_txt
+                assert "event: done" in sse_txt
+                assert "流式测试成功！" in sse_txt
+
+                # Admin can query /api/ai/usage; non-admin gets 403
+                st_u_no, _, _ = _req("GET", "/api/ai/usage", cookie=noai_cookie)
+                assert st_u_no == 403
+                st_u, _, raw_u = _req("GET", "/api/ai/usage", cookie=admin_cookie)
+                assert st_u == 200
+                u_data = json.loads(raw_u.decode("utf-8"))
+                assert u_data["ok"] is True
+                assert u_data["totals"]["today_calls"] >= 1
+            finally:
+                bridge.stop()
