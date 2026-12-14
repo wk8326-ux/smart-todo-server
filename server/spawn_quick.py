@@ -19,6 +19,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from storage import WorkdeskStorage  # noqa: E402
+from store.file_lock import resolve_within_dir, validate_safe_id  # noqa: E402
 
 
 def main() -> None:
@@ -32,9 +33,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    task_id = args.task_id.strip()
+    task_id = validate_safe_id(args.task_id, "task_id")
     data_dir = args.data_dir.resolve()
-    prompt_file = data_dir / "quick_prompts" / f"{task_id}.json"
+    prompt_file = resolve_within_dir(data_dir / "quick_prompts", f"{task_id}.json", "快办提示词文件")
     if not prompt_file.exists():
         print(f"ERROR: quick prompt not found: {prompt_file}", file=sys.stderr)
         sys.exit(1)

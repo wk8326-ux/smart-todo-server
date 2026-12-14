@@ -16,7 +16,7 @@ cat > "/etc/caddy/sites/$DOMAIN.caddy" <<EOF
 $DOMAIN {
     encode gzip
     request_body {
-        max_size 50MB
+        max_size 20MB
     }
     header {
         -Server
@@ -43,8 +43,14 @@ $DOMAIN {
     }
 }
 EOF
-printf 'WORKDESK_PUBLIC_ORIGIN=https://%s\n' "$DOMAIN" > /etc/zywoo-workdesk.env
-chmod 600 /etc/zywoo-workdesk.env
+ENV_FILE=/etc/zywoo-workdesk.env
+touch "$ENV_FILE"
+chmod 600 "$ENV_FILE"
+if grep -q '^WORKDESK_PUBLIC_ORIGIN=' "$ENV_FILE"; then
+    sed -i "s|^WORKDESK_PUBLIC_ORIGIN=.*|WORKDESK_PUBLIC_ORIGIN=https://$DOMAIN|" "$ENV_FILE"
+else
+    printf 'WORKDESK_PUBLIC_ORIGIN=https://%s\n' "$DOMAIN" >> "$ENV_FILE"
+fi
 caddy validate --config /etc/caddy/Caddyfile
 systemctl enable --now caddy
 systemctl reload caddy

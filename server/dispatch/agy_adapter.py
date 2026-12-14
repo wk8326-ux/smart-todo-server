@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from store.file_lock import _atomic_write_json
+from store.file_lock import _atomic_write_json, resolve_within_dir, validate_safe_id
 
 QUICK_RUNNER_ID = "__quick_runner__"
 QUICK_RUNNER_MAX_TASKS_PER_SESSION = 5
@@ -28,9 +28,10 @@ def _now_iso() -> str:
 def enqueue_trigger(triggers_dir: Path, target_id: str, payload: dict[str, Any]) -> Path:
     """Write to legacy single trigger file when idle (hot-compatible with existing doorbells),
     and append subsequent triggers into the Outbox FIFO queue directory without overwriting."""
+    safe_tid = validate_safe_id(target_id, "target_id")
     triggers_dir.mkdir(parents=True, exist_ok=True)
-    legacy = triggers_dir / f"{target_id}.json"
-    queue_dir = triggers_dir / target_id
+    legacy = resolve_within_dir(triggers_dir, f"{safe_tid}.json", "触发器路径")
+    queue_dir = resolve_within_dir(triggers_dir, safe_tid, "触发器队列目录")
     has_queued = queue_dir.is_dir() and any(not p.name.startswith(".") for p in queue_dir.glob("*.json"))
     if not legacy.exists() and not has_queued:
         _atomic_write_json(legacy, payload)
@@ -58,11 +59,12 @@ def has_pending_trigger(triggers_dir: Path, task_id: str) -> bool:
 
 def list_queued_triggers(triggers_dir: Path, target_id: str) -> list[Path]:
     """Return pending trigger files (legacy single file first, then sorted FIFO queue)."""
+    safe_tid = validate_safe_id(target_id, "target_id")
     result: list[Path] = []
-    legacy = triggers_dir / f"{target_id}.json"
+    legacy = resolve_within_dir(triggers_dir, f"{safe_tid}.json", "触发器路径")
     if legacy.exists():
         result.append(legacy)
-    queue_dir = triggers_dir / target_id
+    queue_dir = resolve_within_dir(triggers_dir, safe_tid, "触发器队列目录")
     if queue_dir.is_dir():
         for p in sorted(queue_dir.glob("*.json")):
             if not p.name.startswith("."):
@@ -75,14 +77,15 @@ def cancel_triggers_for_task(triggers_dir: Path, task_id: str) -> int:
 
     Returns the number of quick-runner triggers withdrawn before consumption.
     """
+    safe_tid = validate_safe_id(task_id, "task_id")
     removed_quick = 0
     # 1. Dedicated task triggers (legacy single file + queue dir)
-    legacy = triggers_dir / f"{task_id}.json"
+    legacy = resolve_within_dir(triggers_dir, f"{safe_tid}.json", "触发器路径")
     try:
         legacy.unlink(missing_ok=True)
     except OSError:
         pass
-    qdir = triggers_dir / task_id
+    qdir = resolve_within_dir(triggers_dir, safe_tid, "触发器队列目录")
     if qdir.is_dir():
         for p in list(qdir.glob("*.json")):
             try:
@@ -109,11 +112,13 @@ class DispatchMixin:
     """Doorbell dispatch, Outbox queuing, quick-runner rotation & ConversationService factory."""
 
     def doorbell_launch_command(self, task_id: str) -> str:
+        safe_tid = validate_safe_id(task_id, "task_id")
         script_path = Path(__file__).resolve().parent.parent / "doorbell.py"
-        return f'python "{script_path}" --task-id "{task_id}" --data-dir "{self.data_dir}"'
+        return f'python "{script_path}" --task-id "{safe_tid}" --data-dir "{self.data_dir}"'
 
     def get_doorbell_status(self, task_id: str, ttl_seconds: float = 15.0) -> dict[str, Any]:
-        hb_path = self.doorbells_dir / f"{task_id}.json"
+        safe_tid = validate_safe_id(task_id, "task_id")
+        hb_path = resolve_within_dir(self.doorbells_dir, f"{safe_tid}.json", "门铃心跳路径")
         if not hb_path.exists():
             return {"online": False, "pid": None, "label": "", "heartbeat_at": "", "conversation_id": ""}
         try:
@@ -505,16 +510,18 @@ class DispatchMixin:
             if target is None:
                 raise KeyError(f"Task not found: {task_id}")
             pid = target.get("runner_pid")
-            if pid:
+            if pid is not None:
                 try:
-                    if sys.platform == "win32":
-                        subprocess.run(
-                            ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
-                            capture_output=True,
-                            timeout=5,
-                        )
-                    else:
-                        os.kill(int(pid), 15)
+                    pid_int = int(pid)
+                    if pid_int > 1 and pid_int != os.getpid():
+                        if sys.platform == "win32":
+                            subprocess.run(
+                                ["taskkill", "/PID", str(pid_int), "/T", "/F"],
+                                capture_output=True,
+                                timeout=5,
+                            )
+                        else:
+                            os.kill(pid_int, 15)
                 except Exception:
                     pass
                 target["runner_pid"] = None

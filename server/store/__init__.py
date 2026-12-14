@@ -6,6 +6,8 @@ from .file_lock import (
     _atomic_write_json,
     _atomic_write_text,
     locked_operation,
+    resolve_within_dir,
+    validate_safe_id,
 )
 
 __all__ = [
@@ -14,4 +16,6 @@ __all__ = [
     "_atomic_write_json",
     "_atomic_write_text",
     "locked_operation",
+    "resolve_within_dir",
+    "validate_safe_id",
 ]

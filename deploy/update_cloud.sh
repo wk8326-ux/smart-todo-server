@@ -13,7 +13,11 @@ PREVIOUS="$APP/backups/code-before-cloud-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 tar -czf "$PREVIOUS" -C "$APP" server dist
 rollback() {
     systemctl stop zywoo-workdesk
+    rm -rf "$APP/dist/assets"
     tar -xzf "$PREVIOUS" -C "$APP"
+    chown -R root:workdesk "$APP/server" "$APP/dist"
+    find "$APP/server" "$APP/dist" -type d -exec chmod 750 {} +
+    find "$APP/server" "$APP/dist" -type f -exec chmod 640 {} +
     systemctl start zywoo-workdesk
 }
 systemctl stop zywoo-workdesk

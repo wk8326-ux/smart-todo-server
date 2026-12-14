@@ -12,6 +12,7 @@ import urllib.request
 from typing import Any
 
 from domains.guardrails import STAGE_METADATA, normalize_project_stage
+from store.net_guard import read_bounded, safe_urlopen, validate_outbound_url
 
 DEFAULT_DISCUSSION_MODEL = "gemini-4-hydrogen-high"
 QUICK_RUNNER_ID = "__quick_runner__"
@@ -217,11 +218,12 @@ class PromptsMixin:
             method="POST",
         )
         t0 = time.monotonic()
+        is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", errors="replace")
+            with safe_urlopen(req, timeout=timeout, allow_http=not is_srv, label="提示词优化接口") as resp:
+                body = read_bounded(resp, max_bytes=2 * 1024 * 1024).decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            err_body = exc.read(1024).decode("utf-8", errors="replace")[:300]
             raise RuntimeError(f"HTTP {exc.code}: {err_body or exc.reason}") from exc
         except Exception as exc:
             raise RuntimeError(f"连接失败: {exc}") from exc
@@ -247,10 +249,23 @@ class PromptsMixin:
             saved = self._load_settings().get("prompt_optimizer") or {}
             if not isinstance(saved, dict):
                 saved = {}
-            eff_url = (base_url or "").strip() or str(saved.get("base_url") or "").strip()
+            saved_url = str(saved.get("base_url") or "").strip()
+            req_url = (base_url or "").strip()
+            eff_url = req_url or saved_url
             eff_model = (model or "").strip() or str(saved.get("model") or "gpt-4o-mini").strip()
             raw_key = (api_key or "").strip()
-            eff_key = raw_key if (raw_key and raw_key != "__KEEP__") else str(saved.get("api_key") or "").strip()
+            if raw_key and raw_key != "__KEEP__":
+                eff_key = raw_key
+            else:
+                if req_url and saved_url and req_url.rstrip("/") != saved_url.rstrip("/"):
+                    return {
+                        "ok": False,
+                        "latency_ms": 0,
+                        "model": eff_model,
+                        "reply": "",
+                        "error": "更换接口地址测试时必须重新填写 API Key，禁止将已保存密钥发送至新地址",
+                    }
+                eff_key = str(saved.get("api_key") or "").strip() if eff_url.rstrip("/") == saved_url.rstrip("/") else ""
         try:
             reply, latency_ms = self._call_chat_completions(
                 base_url=eff_url,

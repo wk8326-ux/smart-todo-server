@@ -15,6 +15,38 @@ import time
 from typing import Any
 
 from storage import WorkdeskStorage
+from store.file_lock import resolve_within_dir, validate_safe_id
+
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SENSITIVE_ENV_PREFIXES = (
+    "WORKDESK_ADMIN_",
+    "WORKDESK_AGENT_",
+    "ANTIGRAVITY_CSRF_",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "AWS_SECRET",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+)
+
+
+def _ps_quote(value: Any) -> str:
+    """Safely format a literal string inside PowerShell single quotes."""
+    raw = str(value or "")
+    if "\x00" in raw or "\r" in raw or "\n" in raw:
+        raise ValueError("终端命令参数包含非法控制字符")
+    return "'" + raw.replace("'", "''") + "'"
+
+
+def _scrub_child_env(base_env: dict[str, str]) -> dict[str, str]:
+    cleaned = {
+        k: v
+        for k, v in base_env.items()
+        if not any(k.upper().startswith(pfx) for pfx in _SENSITIVE_ENV_PREFIXES)
+    }
+    cleaned["PYTHONUTF8"] = "1"
+    cleaned["PYTHONIOENCODING"] = "utf-8"
+    return cleaned
 
 
 def find_gemini_executable() -> str:
@@ -237,8 +269,9 @@ class GeminiCliRunner:
         timeout_sec: int,
         allow_mcp: bool,
     ) -> None:
+        safe_tid = validate_safe_id(task_id, "task_id")
         started_ts = time.time()
-        log_path = self.storage.logs_dir / f"{task_id}.log"
+        log_path = resolve_within_dir(self.storage.logs_dir, f"{safe_tid}.log", "运行日志路径")
         self.storage.logs_dir.mkdir(parents=True, exist_ok=True)
 
         cmd: list[str] = [
@@ -252,16 +285,17 @@ class GeminiCliRunner:
             "--skip-trust",
         ]
         if resume_session_id:
+            if not _SAFE_SESSION_ID_RE.fullmatch(resume_session_id):
+                raise ValueError("无效的 Gemini session_id")
             cmd.extend(["--resume", resume_session_id])
-        if extra_dirs:
+        safe_extra_dirs = [str(d) for d in extra_dirs if not str(d).startswith("-")]
+        if safe_extra_dirs:
             cmd.append("--include-directories")
-            cmd.extend(str(d) for d in extra_dirs)
+            cmd.extend(safe_extra_dirs)
         if allow_mcp:
             cmd.extend(["--allowed-mcp-server-names", "workdesk"])
 
-        env = os.environ.copy()
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
+        env = _scrub_child_env(os.environ.copy())
 
         captured_session_id = resume_session_id
         model_name = ""
@@ -451,6 +485,7 @@ class GeminiCliRunner:
             summary_txt = str(parsed.get("summary") or "").strip() or "Gemini CLI 已完成处理"
             stats_delta = str(parsed.get("stats_delta") or "").strip()
             raw_arts = parsed.get("artifact_paths") or []
+            allowed_art_roots = [cwd.resolve(), out_dir.resolve(), (self.storage.data_dir / "projects" / safe_tid).resolve()]
             art_paths: list[str] = []
             for p_item in raw_arts:
                 p_str = str(p_item or "").strip()
@@ -458,7 +493,10 @@ class GeminiCliRunner:
                     cand = Path(p_str)
                     if not cand.is_absolute():
                         cand = (cwd / cand).resolve()
-                    art_paths.append(str(cand))
+                    else:
+                        cand = cand.resolve()
+                    if any(cand == r or cand.is_relative_to(r) for r in allowed_art_roots):
+                        art_paths.append(str(cand))
             conflicts = parsed.get("conflicts") if isinstance(parsed.get("conflicts"), list) else []
             self.storage.submit_task_for_review(
                 task_id=task_id,
@@ -528,13 +566,16 @@ class GeminiCliRunner:
             cwd, extra_dirs = self._resolve_task_paths(task)
             sid = (task.get("gemini_session_id") or "").strip()
 
-        args_parts = [f"& '{exe}'"]
+        if sid and not _SAFE_SESSION_ID_RE.fullmatch(sid):
+            raise ValueError("无效的 Gemini session_id")
+        safe_extra = [d for d in extra_dirs if not str(d).startswith("-")]
+        args_parts = [f"& {_ps_quote(exe)}"]
         if sid:
-            args_parts.extend(["--resume", f"'{sid}'"])
-        if extra_dirs:
+            args_parts.extend(["--resume", _ps_quote(sid)])
+        if safe_extra:
             args_parts.append("--include-directories")
-            args_parts.extend(f"'{d}'" for d in extra_dirs)
-        ps_cmd = f"Set-Location -LiteralPath '{cwd}'; " + " ".join(args_parts)
+            args_parts.extend(_ps_quote(d) for d in safe_extra)
+        ps_cmd = f"Set-Location -LiteralPath {_ps_quote(cwd)}; " + " ".join(args_parts)
 
         if sys.platform == "win32":
             subprocess.Popen(
@@ -543,6 +584,9 @@ class GeminiCliRunner:
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
             )
         else:
-            subprocess.Popen([exe, *(["--resume", sid] if sid else [])], cwd=str(cwd))
+            posix_cmd = [exe, *(["--resume", sid] if sid else [])]
+            if safe_extra:
+                posix_cmd.extend(["--include-directories", *(str(d) for d in safe_extra)])
+            subprocess.Popen(posix_cmd, cwd=str(cwd))
 
         return {"cwd": str(cwd), "resumed_session": sid}

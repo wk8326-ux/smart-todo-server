@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 from datetime import date, datetime, timedelta
 import hashlib
 import secrets
@@ -18,6 +19,7 @@ import sys
 import threading
 import time
 import uuid
+from xml.sax.saxutils import escape as _xml_escape_raw
 from typing import Any
 
 from dispatch.agy_adapter import (
@@ -85,6 +87,8 @@ from store.file_lock import (
     _atomic_write_json,
     _atomic_write_text,
     locked_operation,
+    resolve_within_dir,
+    validate_safe_id,
 )
 
 
@@ -332,6 +336,10 @@ def _normalize_remind_at(raw: str) -> str:
         return ""
 
 
+def _xml_escape(text: str) -> str:
+    return _xml_escape_raw(str(text or ""), {"'": "&apos;", '"': "&quot;"})
+
+
 def send_windows_toast(title: str, body: str = "") -> dict[str, Any]:
     """Fire a non-intrusive bottom-right native Windows WinRT Toast notification (stdlib only)."""
     if sys.platform != "win32":
@@ -347,11 +355,13 @@ def send_windows_toast(title: str, body: str = "") -> dict[str, Any]:
         '<audio src="ms-winsoundevent:Notification.Default"/>'
         "</toast>"
     )
+    xml_b64 = base64.b64encode(toast_xml.encode("utf-8")).decode("ascii")
     ps_script = (
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null\n"
         "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null\n"
         "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
-        f"$xml.LoadXml('{toast_xml}')\n"
+        f"$xmlText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{xml_b64}'))\n"
+        "$xml.LoadXml($xmlText)\n"
         "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml\n"
         "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'\n"
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)\n"
@@ -574,6 +584,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def __init__(self, data_dir: Path | str) -> None:
         self.data_dir = Path(data_dir).resolve()
+        self._settings_cache_lock = threading.Lock()
+        self._settings_cache: tuple[int, int, dict[str, Any]] | None = None
         self.tasks_path = self.data_dir / "tasks.json"
         self.settings_path = self.data_dir / "settings.json"
         self.templates_path = self.data_dir / "templates.json"
@@ -620,11 +632,20 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def _load_settings(self) -> dict[str, Any]:
         if not self.settings_path.exists():
+            with self._settings_cache_lock:
+                self._settings_cache = None
             return {"engine_mode": "agy"}
         try:
+            st = self.settings_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            with self._settings_cache_lock:
+                if self._settings_cache is not None and self._settings_cache[0] == sig[0] and self._settings_cache[1] == sig[1]:
+                    return copy.deepcopy(self._settings_cache[2])
             raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return raw
+                with self._settings_cache_lock:
+                    self._settings_cache = (sig[0], sig[1], raw)
+                return copy.deepcopy(raw)
         except Exception:
             pass
         return {"engine_mode": "agy"}
@@ -633,12 +654,14 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         data = dict(settings)
         data["updated_at"] = _now_iso()
         _atomic_write_json(self.settings_path, data)
+        with self._settings_cache_lock:
+            self._settings_cache = None
 
     def get_engine_mode(self) -> str:
         return "agy"
 
     def set_engine_mode(self, mode: str) -> str:
-        with self._tasks_lock():
+        with self._settings_lock():
             settings = self._load_settings()
             settings["engine_mode"] = "agy"
             self._save_settings(settings)
@@ -808,13 +831,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         if not uname or not password:
             return None
         cfg = self.get_lan_access_config(include_hashes=True)
+        # Constant-time mitigation: always run PBKDF2 even when user is missing or disabled
+        dummy_hash = "pbkdf2_sha256$120000$00000000000000000000000000000000$" + ("0" * 64)
         for acc in cfg["accounts"]:
             if acc["username"].lower() == uname:
                 if not acc.get("enabled", True):
+                    self._verify_lan_password(password, dummy_hash)
                     return None
                 if self._verify_lan_password(password, acc.get("password_hash", "")):
                     return self._sanitize_lan_account(acc, include_hash=False)
                 return None
+        self._verify_lan_password(password, dummy_hash)
         return None
 
     def get_lan_account_by_id(self, account_id: str) -> dict[str, Any] | None:
@@ -866,12 +893,13 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             self._save_settings(settings)
             return self.get_lan_access_config(include_hashes=False)
 
-    def list_project_hotels_summary(self) -> dict[str, list[dict[str, str]]]:
+    def list_project_hotels_summary(self, tasks: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, str]]]:
         out: dict[str, list[dict[str, str]]] = {}
-        try:
-            tasks = self._load_tasks()
-        except Exception:
-            return out
+        if tasks is None:
+            try:
+                tasks = self._load_tasks()
+            except Exception:
+                return out
         for t in tasks:
             if self.classify_task_mode(t) != "dedicated" or t.get("archived"):
                 continue
@@ -879,28 +907,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             if not tid:
                 continue
             try:
-                board = self.logistics.get_board(tid, view="rooms")
-                hotels = (board.get("hotels_config") or board.get("hotels") or []) if isinstance(board, dict) else []
-                items: list[dict[str, str]] = []
-                seen: set[str] = set()
-                if isinstance(hotels, list):
-                    for h in hotels:
-                        if not isinstance(h, dict):
-                            continue
-                        hid = str(h.get("id") or "").strip()
-                        hname = str(h.get("name") or "").strip()
-                        if hid and hid not in seen:
-                            seen.add(hid)
-                            items.append({"id": hid, "name": hname or hid})
-                if not items and isinstance(board, dict):
-                    for r in (board.get("rooms") or []):
-                        if not isinstance(r, dict):
-                            continue
-                        hname = str(r.get("hotel_name") or "").strip()
-                        hid = str(r.get("hotel_id") or (f"legacy_{hname}" if hname else "")).strip()
-                        if hid and hid not in seen:
-                            seen.add(hid)
-                            items.append({"id": hid, "name": hname or hid})
+                items = self.logistics.get_hotels_summary(tid)
                 if items:
                     out[tid] = items
             except Exception:
@@ -1472,9 +1479,10 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             return saved
 
     def delete_playbook(self, playbook_id: str) -> bool:
+        safe_id = validate_safe_id(playbook_id, "playbook_id")
         with self._tasks_lock():
-            md_path = self.playbooks_dir / f"{playbook_id}.md"
-            if not md_path.exists():
+            md_path = resolve_within_dir(self.playbooks_dir, f"{safe_id}.md", "经验文件路径")
+            if not md_path.exists() or not md_path.is_file():
                 return False
             md_path.unlink()
             return True
@@ -1486,6 +1494,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         b64_payload = content_base64.strip()
         if "," in b64_payload and b64_payload.lower().startswith("data:"):
             b64_payload = b64_payload.split(",", 1)[1]
+        if len(b64_payload) > (MAX_UPLOAD_BYTES * 4) // 3 + 16:
+            raise ValueError("单文件上限 15 MB")
         try:
             raw_bytes = base64.b64decode(b64_payload, validate=True)
         except (binascii.Error, ValueError) as exc:
@@ -1575,6 +1585,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         rename_by_dept: bool = False,
     ) -> dict[str, Any]:
         """Stage an existing local file directly without base64 roundtrip."""
+        if os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1":
+            raise PermissionError("服务器模式已禁用读取本机任意路径文件")
         clean = (local_path or "").strip()
         if not clean:
             raise ValueError("文件路径为空")
@@ -1623,9 +1635,20 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         staged: dict[str, Any],
         file_note: str = "",
     ) -> dict[str, Any] | None:
-        stage_path = Path(str(staged.get("stage_path") or ""))
-        if not stage_path.exists():
+        raw_stage = str(staged.get("stage_path") or "").strip()
+        if not raw_stage:
             return None
+        staging_root = self.staging_dir.resolve()
+        raw_p = Path(raw_stage)
+        if raw_p.is_symlink():
+            raise PermissionError("禁止提交符号链接作为暂存附件")
+        stage_path = raw_p.resolve()
+        if stage_path.parent != staging_root or not stage_path.is_relative_to(staging_root):
+            raise PermissionError("暂存附件路径越界，仅允许提交暂存区文件")
+        if not stage_path.exists() or not stage_path.is_file():
+            return None
+        if stage_path.stat().st_size > MAX_UPLOAD_BYTES:
+            raise ValueError("单文件上限 15 MB")
         sub_dir = self._target_subtable_dir(task)
         orig_name = str(staged.get("orig_name") or stage_path.name)
         raw_bytes = stage_path.read_bytes()
@@ -1749,11 +1772,11 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                 "distill_instruction": INTERNAL_DISTILL_INSTRUCTION,
                 "quick_runner_online": qr_status["online"],
                 "quick_runner_batch": self.get_quick_runner_batch_info(),
-                "due_reminders": self.get_due_reminders(),
+                "due_reminders": self.get_due_reminders(tasks=tasks),
                 "engine_mode": "agy",
                 "data_dir": str(self.data_dir),
                 "lan_access": self.get_lan_access_config(include_hashes=False),
-                "project_hotels": self.list_project_hotels_summary(),
+                "project_hotels": self.list_project_hotels_summary(tasks=tasks),
             }
 
     def list_tasks(self, status: str | None = None) -> list[dict[str, Any]]:
@@ -2369,25 +2392,26 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
     # ------------------------------------------------------------------
     # Personal Notes Reminders & AI Discussion Spawner
     # ------------------------------------------------------------------
-    def get_due_reminders(self) -> list[dict[str, Any]]:
+    def get_due_reminders(self, tasks: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         now_key = _now().strftime("%Y-%m-%dT%H:%M")
-        with self._tasks_lock():
-            tasks = self._load_tasks()
-            due: list[dict[str, Any]] = []
-            for t in tasks:
-                if t.get("status") == "done":
-                    continue
-                rem = str(t.get("remind_at") or "").strip()
-                if rem and rem <= now_key:
-                    due.append({
-                        "id": t["id"],
-                        "title": t["title"],
-                        "item_type": t.get("item_type", "todo"),
-                        "remind_at": rem,
-                        "reminded": bool(t.get("reminded", False)),
-                    })
-            due.sort(key=lambda x: x["remind_at"])
-            return due
+        if tasks is None:
+            with self._tasks_lock():
+                tasks = self._load_tasks()
+        due: list[dict[str, Any]] = []
+        for t in tasks:
+            if t.get("status") == "done":
+                continue
+            rem = str(t.get("remind_at") or "").strip()
+            if rem and rem <= now_key:
+                due.append({
+                    "id": t["id"],
+                    "title": t["title"],
+                    "item_type": t.get("item_type", "todo"),
+                    "remind_at": rem,
+                    "reminded": bool(t.get("reminded", False)),
+                })
+        due.sort(key=lambda x: x["remind_at"])
+        return due
 
     def scan_and_mark_due_reminders(self) -> list[dict[str, Any]]:
         now_key = _now().strftime("%Y-%m-%dT%H:%M")
@@ -2773,7 +2797,25 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             raise FileNotFoundError(f"文件或目录不存在：{raw}")
 
         target_norm = os.path.normcase(str(target))
-        allowed_roots: list[Path] = [self.data_dir.resolve()]
+        data_root = self.data_dir.resolve()
+        # Never expose internal settings, secrets, tasks index, or SQLite databases.
+        if target.is_relative_to(data_root):
+            rel_parts = target.relative_to(data_root).parts
+            top_seg = rel_parts[0].lower() if rel_parts else ""
+            if top_seg not in {"projects", "uploads", "inbox", "templates", "playbooks"}:
+                raise PermissionError("禁止访问内部配置、密钥或数据库文件")
+            if target.suffix.lower() in {".db", ".sqlite", ".sqlite3"} or target.name.lower() in {
+                "settings.json",
+                "tasks.json",
+                ".lan_secret",
+                ".agent_token",
+            }:
+                raise PermissionError("禁止访问内部配置、密钥或数据库文件")
+
+        allowed_roots: list[Path] = [
+            (self.data_dir / sub).resolve()
+            for sub in ("projects", "uploads", "inbox", "templates", "playbooks")
+        ]
         allowed_files: set[str] = set()
 
         with self._tasks_lock():
@@ -3059,9 +3101,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                 "mtime_ns": cur_mtime,
             }
 
-        sync_t = self.logistics.sync_trips_from_master(
-            task_id, mp_obj, start_at=start_at, due_at=due_at, task_title=task_title
-        )
+        try:
+            sync_t = self.logistics.sync_trips_from_master(
+                task_id, mp_obj, start_at=start_at, due_at=due_at, task_title=task_title
+            )
+        except Exception:
+            try:
+                with self.logistics._connect(task_id) as conn:
+                    self.logistics._save_meta_json(conn, "last_master_mtime_ns", int(last_mtime))
+            except Exception:
+                pass
+            raise
         # Keep task.master_tables[0].row_count in sync with live Excel master_count
         m_cnt = int(sync_g.get("master_count") or 0)
         try:
@@ -3112,6 +3162,9 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         if os.environ.get("WORKDESK_SERVER_MODE") == "1":
             ws = str(self.data_dir / "projects" / task_id)
         out_dir = Path(ws) / "保障导出" if ws else (self.inbox_dir / task_id / "保障导出")
+        if allowed_hotel_ids:
+            scope_sig = hashlib.sha256(",".join(sorted(str(x) for x in allowed_hotel_ids)).encode("utf-8")).hexdigest()[:10]
+            out_dir = out_dir / f"scoped_{scope_sig}"
         paths = self.logistics.export_excel(task_id, out_dir, kind=kind, allowed_hotel_ids=allowed_hotel_ids)
         return {"exported_paths": paths}
 
@@ -3166,9 +3219,9 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         self,
         worker_url: str,
         worker_token: str = "__KEEP__",
-        proxy_url: str = "http://127.0.0.1:10808",
+        proxy_url: str = "",
         enable_12306: bool = True,
-        insecure_ssl: bool = True,
+        insecure_ssl: bool = False,
         train_worker_url: str | None = None,
         train_worker_token: str = "__KEEP__",
     ) -> dict[str, Any]:

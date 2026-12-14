@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from store.file_lock import _atomic_write_json, locked_operation
+from store.file_lock import _atomic_write_json, locked_operation, resolve_within_dir, validate_safe_id
 
 PROVENANCE_PRIORITY: dict[str, int] = {
     "raw_import": 10,
@@ -133,10 +133,12 @@ class FieldLockStore:
         self._thread_lock = thread_lock
 
     def _path(self, task_id: str) -> Path:
-        return self.locks_dir / f"{task_id}.json"
+        safe_id = validate_safe_id(task_id, "task_id")
+        return resolve_within_dir(self.locks_dir, f"{safe_id}.json", "字段锁文件路径")
 
     def _lock_file(self, task_id: str) -> Path:
-        return self.locks_dir / f".{task_id}.lock"
+        safe_id = validate_safe_id(task_id, "task_id")
+        return resolve_within_dir(self.locks_dir, f".{safe_id}.lock", "字段锁文件")
 
     def _load(self, task_id: str) -> dict[str, dict[str, Any]]:
         p = self._path(task_id)
@@ -274,10 +276,13 @@ class FieldLockStore:
                 continue
 
             # Format validation (Excel formula flag + Python deterministic check)
-            fmt_ok, fmt_err = validate_field_format(fld, new_val)
-            if formula_ok is False:
-                fmt_ok = False
-                fmt_err = fmt_err or "Excel 校验公式标记为无效"
+            if explicit_delete and not new_val:
+                fmt_ok, fmt_err = True, ""
+            else:
+                fmt_ok, fmt_err = validate_field_format(fld, new_val)
+                if formula_ok is False:
+                    fmt_ok = False
+                    fmt_err = fmt_err or "Excel 校验公式标记为无效"
 
             # Rule 2: Collision with higher-priority lock (e.g. human_verified)
             if lock_rec:

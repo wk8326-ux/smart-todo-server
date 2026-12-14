@@ -59,6 +59,9 @@ cat > /etc/systemd/system/zywoo-workdesk-backup.service <<EOF
 Description=Consistent Workdesk data backup
 [Service]
 Type=oneshot
+User=workdesk
+Group=workdesk
+UMask=0077
 ExecStart=/bin/bash $APP_DIR/deploy/backup.sh
 EOF
 cat > /etc/systemd/system/zywoo-workdesk-backup.timer <<'EOF'

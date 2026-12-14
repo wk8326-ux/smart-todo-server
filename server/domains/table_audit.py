@@ -126,11 +126,16 @@ def _cell_to_str(val: Any) -> str:
     return str(val).strip()
 
 
-def read_sheet_table(file_path: str | Path, max_rows: int = 5000) -> tuple[list[str], list[dict[str, Any]]]:
+def read_sheet_table(file_path: str | Path, max_rows: int = 5000, max_cols: int = 120) -> tuple[list[str], list[dict[str, Any]]]:
     """Read header list and structured row dicts from an Excel file (data_only=True)."""
     p = Path(file_path)
     if not p.exists() or not p.is_file():
         return [], []
+    try:
+        if p.stat().st_size > 25 * 1024 * 1024:
+            raise ValueError(f"表格「{p.name}」超过 25MB 安全读取上限")
+    except OSError:
+        pass
 
     matrix: list[list[str]] = []
     # Prefer openpyxl data_only=True when available to read cached formula values cleanly
@@ -145,7 +150,7 @@ def read_sheet_table(file_path: str | Path, max_rows: int = 5000) -> tuple[list[
                 for ws_cand in wb.worksheets:
                     preview: list[list[str]] = []
                     sample_rows: list[list[str]] = []
-                    for r_idx, row_vals in enumerate(ws_cand.iter_rows(values_only=True)):
+                    for r_idx, row_vals in enumerate(ws_cand.iter_rows(max_col=max_cols, values_only=True)):
                         if r_idx >= 60:
                             break
                         row_strs = [_cell_to_str(v) for v in row_vals]
@@ -167,7 +172,7 @@ def read_sheet_table(file_path: str | Path, max_rows: int = 5000) -> tuple[list[
                         best_score = score
                         best_ws = ws_cand
                 if best_ws is not None:
-                    for r_idx, row_vals in enumerate(best_ws.iter_rows(values_only=True)):
+                    for r_idx, row_vals in enumerate(best_ws.iter_rows(max_col=max_cols, values_only=True)):
                         if r_idx >= max_rows:
                             break
                         matrix.append([_cell_to_str(val) for val in row_vals])

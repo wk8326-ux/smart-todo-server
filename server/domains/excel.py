@@ -14,8 +14,30 @@ import threading
 import time
 from typing import Any
 import uuid
-import xml.etree.ElementTree as ET
+try:
+    from defusedxml import ElementTree as ET
+except ImportError:  # pragma: no cover
+    import xml.etree.ElementTree as ET
 import zipfile
+
+MAX_XLSX_XML_BYTES = 24 * 1024 * 1024
+MAX_XLSX_TOTAL_DECOMPRESSED_BYTES = 64 * 1024 * 1024
+
+
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member_name: str, max_bytes: int = MAX_XLSX_XML_BYTES) -> bytes:
+    """Stream-read a ZIP entry with a hard decompressed byte ceiling against ZIP bombs."""
+    chunks: list[bytes] = []
+    total = 0
+    with zf.open(member_name, "r") as entry:
+        while True:
+            chunk = entry.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError("表格 XML 解压体积超过安全上限")
+            chunks.append(chunk)
+    return b"".join(chunks)
 
 SPREADSHEET_EXTS = {".xlsx", ".xlsm", ".xls", ".csv"}
 
@@ -148,11 +170,14 @@ def _col_ref_to_idx(cell_ref: str) -> int:
 def _fast_read_xlsx_rows(raw_bytes: bytes, max_rows: int = 2000, max_cols: int = 60) -> list[list[Any]]:
     """Zero-dependency stdlib XML parser for .xlsx/.xlsm (~1-3ms vs ~610ms cold openpyxl import)."""
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        namelist = set(zf.namelist())
+        infos = zf.infolist()
+        if len(infos) > 10000 or sum(i.file_size for i in infos) > MAX_XLSX_TOTAL_DECOMPRESSED_BYTES:
+            raise ValueError("表格压缩包体积超过安全上限")
+        namelist = {i.filename for i in infos}
 
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in namelist:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = ET.fromstring(_read_zip_member_bounded(zf, "xl/sharedStrings.xml"))
             for si in ss_root.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si"):
                 parts = [
                     t.text or ""
@@ -162,7 +187,7 @@ def _fast_read_xlsx_rows(raw_bytes: bytes, max_rows: int = 2000, max_cols: int =
 
         target_sheet_path = "xl/worksheets/sheet1.xml"
         if "xl/workbook.xml" in namelist and "xl/_rels/workbook.xml.rels" in namelist:
-            rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rels_root = ET.fromstring(_read_zip_member_bounded(zf, "xl/_rels/workbook.xml.rels", max_bytes=4 * 1024 * 1024))
             rid_to_target: dict[str, str] = {}
             for rel in rels_root:
                 rid = rel.attrib.get("Id", "")
@@ -172,7 +197,7 @@ def _fast_read_xlsx_rows(raw_bytes: bytes, max_rows: int = 2000, max_cols: int =
                         tgt = f"xl/{tgt}"
                     rid_to_target[rid] = tgt
 
-            wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+            wb_root = ET.fromstring(_read_zip_member_bounded(zf, "xl/workbook.xml", max_bytes=4 * 1024 * 1024))
             sheet_entries: list[tuple[str, str]] = []
             for sh in wb_root.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"):
                 sname = sh.attrib.get("name", "")
@@ -195,7 +220,7 @@ def _fast_read_xlsx_rows(raw_bytes: bytes, max_rows: int = 2000, max_cols: int =
             target_sheet_path = ws_files[0]
 
         ns_main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-        ws_root = ET.fromstring(zf.read(target_sheet_path))
+        ws_root = ET.fromstring(_read_zip_member_bounded(zf, target_sheet_path))
         rows_out: list[list[Any]] = []
 
         for r_count, row_el in enumerate(ws_root.iter(f"{ns_main}row")):
@@ -970,6 +995,29 @@ class ExcelDomainMixin:
             target_task = next((t for t in tasks if t["id"] == task_id), None)
             if target_task is None:
                 raise KeyError(f"Task not found: {task_id}")
+            # Strictly scope snapshot source to this task's own snapshot dirs / version records.
+            snap_norm = os.path.normcase(str(snap))
+            allowed_snap_files: set[str] = set()
+            allowed_snap_dirs: list[Path] = []
+            for ver in target_task.get("versions") or []:
+                for sk in ("backup_snapshot", "output_snapshot"):
+                    sv = str((ver or {}).get(sk) or "").strip()
+                    if sv:
+                        allowed_snap_files.add(os.path.normcase(str(Path(sv).resolve())))
+            for raw_tbl in [target_task.get("master_file")] + [
+                (tbl or {}).get("path") for tbl in (target_task.get("linked_tables") or [])
+            ]:
+                if raw_tbl:
+                    tp_res = Path(str(raw_tbl)).resolve()
+                    allowed_snap_dirs.append((tp_res.parent / ".history").resolve())
+                    allowed_snap_dirs.append((tp_res.parent / f".{tp_res.stem}.ref").resolve())
+            ws_dir = str(target_task.get("workspace_dir") or "").strip()
+            if ws_dir:
+                allowed_snap_dirs.append((Path(ws_dir).resolve() / ".history").resolve())
+            if snap_norm not in allowed_snap_files and not any(
+                snap.is_relative_to(d) for d in allowed_snap_dirs
+            ):
+                raise PermissionError("仅允许使用当前任务自身的历史快照进行回滚")
             tgt_raw = (target_path or "").strip() or str(target_task.get("master_file") or "").strip()
             if not tgt_raw:
                 raise ValueError("未指定需要恢复的目标表格路径")

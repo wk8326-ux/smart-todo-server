@@ -25,6 +25,7 @@ import mimetypes
 import secrets
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import webbrowser
@@ -68,8 +69,13 @@ MAX_JSON_BYTES = 2 * 1024 * 1024
 
 
 def _export_access_error(account: dict[str, Any], kind: str) -> str | None:
-    required = {"rooms": ("rooms",), "transfers": ("transfers",), "trips": ("trips",),
-                "all": ("trips", "rooms", "transfers", "meals")}.get(kind)
+    required = {
+        "rooms": ("rooms",),
+        "transfers": ("transfers",),
+        "trips": ("trips",),
+        "meals": ("meals",),
+        "all": ("trips", "rooms", "transfers", "meals"),
+    }.get(kind)
     if required is None or any(_perm_level(account, sub) == "none" for sub in required):
         return "权限不足：无权导出该板块数据"
     if account.get("allowed_hotels") and kind != "rooms":
@@ -912,6 +918,10 @@ class LocalWebBridge:
                 self.data_dir.mkdir(parents=True, exist_ok=True)
                 new_sec = secrets.token_hex(32)
                 secret_path.write_text(new_sec, encoding="utf-8")
+                try:
+                    os.chmod(secret_path, 0o600)
+                except OSError:
+                    pass
                 return new_sec.encode("utf-8")
             except Exception:
                 pass
@@ -1093,21 +1103,45 @@ class LocalWebBridge:
                     except Exception:
                         return None
 
+                def _send_stream(
+                    self,
+                    stream: Any,
+                    length: int,
+                    content_type: str,
+                    status: int = 200,
+                    extra_headers: dict[str, str] | None = None,
+                ) -> None:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    if bridge.server_mode:
+                        self.send_header("X-Frame-Options", "DENY")
+                        self.send_header("Referrer-Policy", "same-origin")
+                    if extra_headers:
+                        for k, v in extra_headers.items():
+                            self.send_header(k, v)
+                    self.end_headers()
+                    shutil.copyfileobj(stream, self.wfile, length=65536)
+
                 def _send_file_download(self, file_path: Path, filename: str = "") -> None:
                     if not file_path.exists() or not file_path.is_file():
                         self._send_json({"error": "文件不存在"}, status=HTTPStatus.NOT_FOUND)
                         return
-                    data = file_path.read_bytes()
+                    size = file_path.stat().st_size
                     ctype = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
                     encoded_name = quote(filename or file_path.name)
-                    self._send_bytes(
-                        data,
-                        ctype,
-                        status=200,
-                        extra_headers={
-                            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
-                        },
-                    )
+                    with file_path.open("rb") as fp:
+                        self._send_stream(
+                            fp,
+                            size,
+                            ctype,
+                            status=200,
+                            extra_headers={
+                                "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+                            },
+                        )
 
                 def do_GET(self) -> None:
                     parsed = urlparse(self.path)
@@ -1389,8 +1423,11 @@ class LocalWebBridge:
                             return
                         try:
                             if parsed.path.endswith("/project"):
-                                package = project_archive(bridge.storage, str((qs.get("task_id") or [""])[0]))
-                                self._send_bytes(package, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=project-files.zip"})
+                                spool, total_len = project_archive_file(bridge.storage, str((qs.get("task_id") or [""])[0]))
+                                try:
+                                    self._send_stream(spool, total_len, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=project-files.zip"})
+                                finally:
+                                    spool.close()
                                 return
                             path, name = resolve_download(bridge.storage, str((qs.get("path") or [""])[0]))
                             self._send_file_download(path, name)
@@ -1463,11 +1500,17 @@ class LocalWebBridge:
                             exp_res = bridge.storage.export_logistics_excel(task_id, kind=kind, allowed_hotel_ids=exp_allowed)
                             out_path = str(exp_res.get("path") or (exp_res.get("exported_paths") or [""])[0] or "")
                             if len(exp_res.get("exported_paths") or []) > 1:
-                                package = io.BytesIO()
-                                with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
-                                    for item in exp_res["exported_paths"]:
-                                        archive.write(item, Path(item).name)
-                                self._send_bytes(package.getvalue(), "application/zip", extra_headers={"Content-Disposition": "attachment; filename=logistics-export.zip"})
+                                spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+b")
+                                try:
+                                    with zipfile.ZipFile(spool, "w", zipfile.ZIP_DEFLATED) as archive:
+                                        for item in exp_res["exported_paths"]:
+                                            archive.write(item, Path(item).name)
+                                    spool.flush()
+                                    total_len = spool.tell()
+                                    spool.seek(0)
+                                    self._send_stream(spool, total_len, "application/zip", extra_headers={"Content-Disposition": "attachment; filename=logistics-export.zip"})
+                                finally:
+                                    spool.close()
                                 return
                             if not out_path:
                                 self._send_json({"error": "导出文件路径为空"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -1964,10 +2007,12 @@ class LocalWebBridge:
                             return
                         tok = bridge._sign_session(acc["id"])
                         cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {self._cookie_flags()}; Max-Age={SESSION_TTL_SEC}"
+                        bridge._record_audit(action="auth.preview", status="ok", actor_name=str((sess_prev.get("account") or {}).get("username") or "admin"), role="admin", ip=self.client_address[0], detail={"target_account_id": acc["id"], "target_username": acc.get("username")})
                         self._send_json({"ok": True, "account": acc}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
 
                     if parsed.path == "/api/auth/logout":
+                        sess_lo = self._resolve_session()
                         c = SimpleCookie()
                         try:
                             c.load(self.headers.get("Cookie", ""))
@@ -1975,6 +2020,7 @@ class LocalWebBridge:
                                 bridge._revoke_session(c[SESSION_COOKIE_NAME].value)
                         except Exception:
                             pass
+                        bridge._record_audit(action="auth.logout", status="ok", actor_name=str((sess_lo.get("account") or {}).get("username") or ""), role="admin" if sess_lo.get("is_admin") else "collaborator", ip=self.client_address[0])
                         cookie_hdr = f"{SESSION_COOKIE_NAME}=; {self._cookie_flags()}; Max-Age=0"
                         self._send_json({"ok": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
                         return
@@ -2023,15 +2069,18 @@ class LocalWebBridge:
                                 table = save_table(bridge.storage, tid, name_up, raw, role,
                                                    replace_id=str((qs.get("replace_id") or [""])[0]),
                                                    primary=parsed.path.endswith("/master"))
+                                bridge._record_audit(action=f"upload.{role}", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": table["path"], "filename": name_up, "table": table})
                             elif parsed.path.endswith("/stage"):
                                 staged = bridge.storage._stage_raw_bytes(filename=name_up, raw_bytes=raw, task_id=tid)
+                                bridge._record_audit(action="upload.stage", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "staged_file": staged})
                             else:
                                 directory = (bridge.storage.data_dir / "templates").resolve()
                                 directory.mkdir(parents=True, exist_ok=True)
                                 saved = directory / (secrets.token_hex(8) + "_" + name_up)
                                 saved.write_bytes(raw)
+                                bridge._record_audit(action="upload.template", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self.client_address[0], task_id=tid, detail={"filename": name_up, "size": length})
                                 self._send_json({"ok": True, "path": str(saved), "filename": name_up})
                         except (ValueError, OSError, KeyError) as exc:
                             self._send_json({"error": str(exc)}, status=400)
