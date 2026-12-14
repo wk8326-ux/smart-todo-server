@@ -487,7 +487,7 @@
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-card);
   color: var(--text-2);
   font-size: 12px;
   cursor: pointer;
@@ -498,12 +498,12 @@
   color: var(--text-1);
 }
 .mv-triage-pill.is-active {
-  background: var(--text-1);
+  background: var(--btn-main-bg, #f3f3f4);
   border-color: var(--text-1);
-  color: var(--bg);
+  color: var(--btn-main-fg, #0e0f11);
 }
 .mv-triage-pill.is-warn:not(.is-active) strong { color: var(--warn, #d97706); }
-.mv-triage-pill.is-err:not(.is-active) strong { color: var(--err, #dc2626); }
+.mv-triage-pill.is-err:not(.is-active) strong { color: var(--danger, #ef4444); }
 .mv-triage-pill.is-accent:not(.is-active) strong { color: var(--accent); }
 .mv-name-cell {
   display: flex;
@@ -516,7 +516,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   font-weight: 600;
-  background: var(--bg-elev);
+  background: var(--bg-elevated);
   color: var(--text-2);
 }
 .mv-tag.is-vip {
@@ -524,8 +524,8 @@
   color: var(--accent);
 }
 .mv-tag.is-err {
-  background: color-mix(in srgb, var(--err, #dc2626) 15%, transparent);
-  color: var(--err, #dc2626);
+  background: color-mix(in srgb, var(--danger, #ef4444) 15%, transparent);
+  color: var(--danger, #ef4444);
 }
 .mv-tag.is-diet {
   background: color-mix(in srgb, var(--warn, #d97706) 15%, transparent);
@@ -545,7 +545,7 @@
   width: 52px;
   height: 5px;
   border-radius: 999px;
-  background: var(--bg-elev);
+  background: var(--bg-elevated);
   overflow: hidden;
 }
 .mv-score-fill {
@@ -553,7 +553,7 @@
   border-radius: 999px;
   background: var(--accent);
 }
-.mv-score-fill.is-ok { background: var(--ok, #16a34a); }
+.mv-score-fill.is-ok { background: var(--done, #10b981); }
 .mv-score-fill.is-warn { background: var(--warn, #d97706); }
 .mv-miss-tags {
   display: flex;
@@ -582,7 +582,7 @@
 }
 .trp-pending-card {
   border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
-  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--bg-card));
   border-radius: 12px;
   padding: 12px 14px;
   display: flex;
@@ -604,7 +604,7 @@
 }
 .trp-cluster-card {
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-card);
   border-radius: 12px;
   padding: 13px 14px;
   display: flex;
@@ -612,7 +612,7 @@
   gap: 8px;
 }
 .trp-cluster-card.is-conflict {
-  border-color: color-mix(in srgb, var(--err, #dc2626) 55%, var(--border));
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--border));
 }
 .trp-cluster-head {
   display: flex;
@@ -643,7 +643,7 @@
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: var(--bg-elev);
+  background: var(--bg-elevated);
   color: var(--text-1);
   font-weight: 600;
 }
@@ -654,8 +654,8 @@
   font-weight: 500;
 }
 .trp-tf-pill.is-ok {
-  background: color-mix(in srgb, var(--ok, #16a34a) 14%, transparent);
-  color: var(--ok, #16a34a);
+  background: color-mix(in srgb, var(--done, #10b981) 14%, transparent);
+  color: var(--done, #10b981);
 }
 .trp-tf-pill.is-warn {
   background: color-mix(in srgb, var(--warn, #d97706) 14%, transparent);
@@ -677,7 +677,7 @@
   padding: 4px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: var(--bg-elevated);
   color: var(--text-1);
   font-size: 12px;
   cursor: pointer;
@@ -686,7 +686,7 @@
   border-color: var(--accent);
 }
 .trp-guest-chip.is-err {
-  border-color: color-mix(in srgb, var(--err, #dc2626) 50%, var(--border));
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 50%, var(--border));
 }
 .trp-guest-chip.is-dirty {
   border-color: color-mix(in srgb, var(--warn, #d97706) 50%, var(--border));
@@ -705,7 +705,7 @@
 }
 .tfd-pending-box {
   border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
-  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--bg-card));
   border-radius: 12px;
   padding: 12px 14px;
   display: flex;
@@ -730,7 +730,7 @@
   padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-card);
   color: var(--text-1);
   font-size: 12px;
   cursor: pointer;
@@ -760,7 +760,7 @@
 }
 .tfd-card {
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-card);
   border-radius: 12px;
   padding: 13px 14px;
   display: flex;
@@ -768,7 +768,7 @@
   gap: 8px;
 }
 .tfd-card.is-alert {
-  border-color: color-mix(in srgb, var(--err, #dc2626) 55%, var(--border));
+  border-color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--border));
 }
 .tfd-card-top {
   display: flex;
@@ -815,7 +815,7 @@
   gap: 5px;
   padding: 3px 8px;
   border-radius: 7px;
-  background: var(--bg-elev);
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-1);
@@ -830,7 +830,7 @@
 }
 .ml-diet-banner {
   border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--border));
-  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--surface));
+  background: color-mix(in srgb, var(--warn, #d97706) 5%, var(--bg-card));
   border-radius: 12px;
   padding: 11px 14px;
   margin-bottom: 12px;
@@ -853,7 +853,7 @@
   font-size: 12px;
   padding: 3px 9px;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   color: var(--text-1);
 }
@@ -876,7 +876,7 @@
 .ml-unassigned-box {
   margin-top: 14px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg-card);
   border-radius: 12px;
   padding: 12px 14px;
   display: flex;

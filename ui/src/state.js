@@ -114,6 +114,7 @@ export const state = {
   tripsViewMode: {},
   mealsSlotFilter: {},
   mealsSearch: {},
+  transferSearch: {},
   dashboard: {
     mode: 'prep',
     fullscreen: false,

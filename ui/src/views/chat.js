@@ -367,40 +367,46 @@ export function renderMasterSubView(project) {
     return String(a.g.name || '').localeCompare(String(b.g.name || ''), 'zh-Hans-CN');
   });
 
-  const triageBtn = (key, label, cnt, cls = '') => `
-    <button type="button" class="mv-triage-pill ${filterKey === key ? 'is-active' : ''} ${cnt > 0 ? cls : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
-      <span>${label}</span>
-      <strong class="tabular">${cnt}</strong>
+  const triageBtn = (key, label, cnt) => `
+    <button type="button" class="lg-pill ${filterKey === key ? 'is-active' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
+      ${label} ${cnt}
     </button>
   `;
 
   return `
     <div class="master-view">
-      <div class="mv-triage-bar">
-        ${triageBtn('all', '全部名单', counts.total || guests.length)}
-        ${triageBtn('missing_trip', '待补航班', statMissingTrip, 'is-warn')}
-        ${triageBtn('missing_room', '待分房', statMissingRoom, 'is-warn')}
-        ${triageBtn('missing_phone', '缺手机号', statMissingPhone, 'is-warn')}
-        ${triageBtn('conflict', '有冲突', statConflict, 'is-err')}
-        ${triageBtn('vip', '重要嘉宾', statVip, 'is-accent')}
-        ${triageBtn('diet', '特殊忌口', statDiet, 'is-accent')}
+      <div class="lg-toolbar lg-toolbar-v2">
+        <div class="lg-toolbar-left">
+          <span class="meta-caption tabular">共 ${counts.total || guests.length} 人 · 当前显示 ${filtered.length} 人（异常优先排序）</span>
+        </div>
+        <div class="lg-toolbar-actions lg-actions-v2">
+          <button type="button" class="lg-act-btn is-secondary" data-action="reload-logistics-board" data-id="${esc(pid)}" data-tip="刷新汇总表数据">
+            ${icon('refresh')} <span>刷新</span>
+          </button>
+        </div>
       </div>
 
-      <div class="master-toolbar">
-        <input
-          type="text"
-          class="input-sm master-search"
-          data-field="master-search"
-          data-id="${esc(pid)}"
-          placeholder="搜索姓名、部门、手机号、忌口或备注…"
-          value="${esc(state.masterSearch?.[pid] || '')}"
-        />
-        <div class="master-toolbar-right">
-          <span class="meta-caption tabular">当前显示 ${filtered.length} / ${guests.length} 人（异常优先排序）</span>
-          <button type="button" class="btn-ghost-xs" data-action="reload-logistics-board" data-id="${esc(pid)}">刷新</button>
-          <button type="button" class="btn-secondary btn-xs" data-action="open-sheet-drawer" data-id="${esc(pid)}" data-module="master">
-            ${icon('sheet')} <span>展开表单 / 导入导出</span>
-          </button>
+      <div class="lg-filter-bar mv-triage-bar">
+        <div class="lg-filter-left">
+          <div class="lg-filter-pills">
+            ${triageBtn('all', '全部', counts.total || guests.length)}
+            ${triageBtn('missing_trip', '待补航班', statMissingTrip)}
+            ${triageBtn('missing_room', '待分房', statMissingRoom)}
+            ${triageBtn('missing_phone', '缺手机号', statMissingPhone)}
+            ${statConflict > 0 ? triageBtn('conflict', '有冲突', statConflict) : ''}
+            ${statVip > 0 ? triageBtn('vip', '重要嘉宾', statVip) : ''}
+            ${statDiet > 0 ? triageBtn('diet', '特殊忌口', statDiet) : ''}
+          </div>
+        </div>
+        <div class="lg-filter-right">
+          <input
+            type="text"
+            class="lg-search-input"
+            data-field="master-search"
+            data-id="${esc(pid)}"
+            placeholder="搜姓名 / 部门 / 手机号 / 备注…"
+            value="${esc(state.masterSearch?.[pid] || '')}"
+          />
         </div>
       </div>
 

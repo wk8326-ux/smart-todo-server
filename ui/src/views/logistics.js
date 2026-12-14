@@ -32,8 +32,16 @@ const DEFAULT_COLORS = {
   conflict: '#ef4444',
 };
 
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
 function getColors(board) {
-  return { ...DEFAULT_COLORS, ...(board?.colors || {}) };
+  const raw = board?.colors || {};
+  const safe = { ...DEFAULT_COLORS };
+  for (const key of Object.keys(DEFAULT_COLORS)) {
+    const val = String(raw[key] || '').trim();
+    if (SAFE_HEX_COLOR_RE.test(val)) safe[key] = val;
+  }
+  return safe;
 }
 
 function getDuplicateNameSet(guests) {
@@ -200,7 +208,7 @@ function renderMasterBackfillBar(project, board) {
   const bfList = Array.isArray(board?.master_backfill_queue) ? board.master_backfill_queue : [];
   if (!bfList.length) return '';
   const open = Boolean(state.backfillQueueOpen);
-  const _ah = getAllowedHotelIds(); const canConfirm = canEditSubTab('trips') && !(Array.isArray(_ah) && _ah.length > 0);
+  const _ah = getAllowedHotelIds(); const canConfirm = canEditSubTab('trips') && !Boolean(_ah && _ah.size > 0);
   return `
     <div class="passive-gaps-strip is-backfill-strip" style="margin-bottom:8px;">
       <button type="button" class="passive-gaps-toggle" data-action="toggle-backfill-open" data-id="${esc(project.id)}">
@@ -722,7 +730,7 @@ function renderRoomsV2(project, board, guestMap) {
             const nStat = hotelNightStats[h.id] || hotelNightStats[h.name] || { total_room_nights: 0 };
             const hCf = hotelCapCfById[h.id] || null;
             return `
-              <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? ` · ${hCf.desc}` : ''}）">
+              <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
                 <span class="rm2-hotel-name">${esc(h.name)}${hCf ? `<span class="rm2-hotel-overcap-badge tabular">缺${hCf.shortage}床</span>` : ''}</span>
                 <span class="rm2-hotel-stat"><span>入住</span><strong class="tabular">${hDayGuests}/${hCap}</strong></span>
                 <span class="rm2-hotel-stat"><span>房间</span><strong class="tabular">${hDayUsedRms}/${hRms.length}</strong></span>
@@ -753,7 +761,6 @@ function renderRoomsV2(project, board, guestMap) {
             ${!canEditRooms ? '<span class="lan-ro-pill">只读模式</span>' : ''}
             ${(canEditRooms && effectivePoolScope !== 'other') ? `<button type="button" class="lg-act-btn is-primary" ${roughDisabled ? 'disabled' : ''} data-action="${isAssignMode ? 'rm2-assign-hotel-batch' : 'rm2-rough-assign'}" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-tip="${roughTip}"><span>${roughLbl}</span></button>` : ''}
             ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="lg-act-btn is-secondary" ${undoDepth === 0 ? 'disabled' : ''} data-action="rm2-undo" data-id="${esc(project.id)}" data-tip="${undoDepth > 0 ? `撤销上一步排房操作（可撤 ${undoDepth} 步 · Ctrl+Z）` : '暂无可撤销的排房操作'}">${ICON_UNDO}<span>撤回</span></button>` : ''}
-            <button type="button" class="lg-act-btn is-secondary" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="rooms" data-tip="导出分房表">${icon('external')}<span>导出</span></button>
             ${canEditRooms ? `<div class="rm2-more-wrap">
               <button type="button" class="lg-ico-step ${moreOpen ? 'is-active' : ''}" data-action="rm2-toggle-more-menu" data-tip="酒店配置、费用测算、锁定与清空">${ICON_MORE}</button>
               ${moreOpen ? `
@@ -788,7 +795,6 @@ function renderRoomsV2(project, board, guestMap) {
             </div>` : ''}
           `;
         })() : `
-          <button type="button" class="lg-act-btn is-secondary" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="rooms" data-tip="导出分房表">${icon('external')}<span>导出</span></button>
         `}
       </div>
     </div>
@@ -971,7 +977,7 @@ function renderRoomsV2(project, board, guestMap) {
             ? ` · 异常：实分比应住多 ${assignedOnDay - expectedOnDay} 人（请核对行程时间或跨店归属）`
             : '';
           return `
-            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDoneDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned ? 'has-pending' : ''} ${hasC ? 'has-conflict' : ''}" ${isDisabledDay ? 'disabled' : ''} data-action="rm2-select-day" data-id="${esc(project.id)}" data-day="${esc(d)}" title="${esc(d)}（周${getWeekdayCn(d)}）· 已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${overTip}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${inactiveTip}">
+            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDoneDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned ? 'has-pending' : ''} ${hasC ? 'has-conflict' : ''}" ${isDisabledDay ? 'disabled' : ''} data-action="rm2-select-day" data-id="${esc(project.id)}" data-day="${esc(d)}" title="${esc(d)}（周${getWeekdayCn(d)}）· 已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${esc(overTip)}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${esc(inactiveTip)}">
               ${hasC ? '<span class="rm2-cal-cf-dot"></span>' : ''}
               <span class="rm2-cal-md tabular">${formatShortYmd(d)}<small>周${getWeekdayCn(d)}</small></span>
               <span class="rm2-cal-sub tabular">${isClosed ? `${ICON_LOCK_CLOSED} ` : ''}${assignedOnDay}/${expectedOnDay}</span>
@@ -1672,7 +1678,7 @@ function renderRoomsV2(project, board, guestMap) {
                 ${canEditRooms && allRtRooms.length > 0 ? (() => {
                   const allLocked = allRtRooms.every((r) => Boolean(r.locked));
                   const ridsStr = allRtRooms.map((r) => r.room_id).join(',');
-                  return `<button type="button" class="rm2-ico-btn ${allLocked ? 'is-locked' : ''}" data-action="rm2-batch-lock-type" data-id="${esc(project.id)}" data-rids="${esc(ridsStr)}" data-val="${allLocked ? '0' : '1'}" data-rtname="${esc(rt.name)}" data-tip="${allLocked ? `一键解锁全部${rt.name}` : `一键锁定全部${rt.name}（粗排跳过）`}">${allLocked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}</button>`;
+                  return `<button type="button" class="rm2-ico-btn ${allLocked ? 'is-locked' : ''}" data-action="rm2-batch-lock-type" data-id="${esc(project.id)}" data-rids="${esc(ridsStr)}" data-val="${allLocked ? '0' : '1'}" data-rtname="${esc(rt.name)}" data-tip="${esc(allLocked ? `一键解锁全部${rt.name}` : `一键锁定全部${rt.name}（粗排跳过）`)}">${allLocked ? ICON_LOCK_CLOSED : ICON_LOCK_OPEN}</button>`;
                 })() : ''}
                 ${canEditRooms ? `<button type="button" class="btn-ghost-xs" data-action="rm2-add-one-room" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-hname="${esc(activeHotel.name)}" data-rtid="${esc(rt.id)}" data-rtname="${esc(rt.name)}" data-cap="${rt.cap}" data-price="${rt.unit_price || 0}">+ 新增房间</button>` : ''}
               </div>
@@ -2149,7 +2155,7 @@ export function renderLogisticsSubView(project, activeTab) {
       train_worker_token: '',
       proxy_url: workerCfg.proxy_url ?? 'http://127.0.0.1:10808',
       enable_12306: workerCfg.enable_12306 !== false,
-      insecure_ssl: workerCfg.insecure_ssl !== false,
+      insecure_ssl: Boolean(workerCfg.insecure_ssl),
     };
     const settingsOpen = Boolean(state.logisticsSettingsOpen);
     const settingsTab = state.logisticsSettingsTab || 'colmap';
@@ -2168,7 +2174,7 @@ export function renderLogisticsSubView(project, activeTab) {
           <span class="meta-caption tabular">有效 ${rows.filter((x) => x.att !== 'cancelled').length} 人${rows.some((x) => x.att === 'cancelled') ? `（未成行 ${rows.filter((x) => x.att === 'cancelled').length}）` : ''} · 缺${dirLabel} ${rows.filter((x) => x.missingTrip).length}${rows.some((x) => x.hasConflict) ? ` · 异常 ${rows.filter((x) => x.hasConflict).length}` : ''}</span>
         </div>
         <div class="lg-toolbar-actions lg-actions-v2">
-          ${!canEditTrips ? `<span class="lan-ro-pill">只读模式</span><button type="button" class="lg-act-btn is-secondary" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="trips" data-tip="导出航班汇总表">${icon('external')}<span>导出</span></button>` : `
+          ${!canEditTrips ? `<span class="lan-ro-pill">只读模式</span>` : `
           <div class="lg-worker-wrap">
             <button type="button" class="lg-act-btn ${multiPending > 0 ? 'is-warn-soft' : 'is-secondary'} ${state.logisticsWorkerConfigOpen ? 'is-active' : ''}" data-action="toggle-worker-config" data-id="${esc(project.id)}" data-tip="查看本地航班缓存与多航段核对（已缓存 ${workerCfg.cache_count || 0} 条${multiPending > 0 ? ` · ${multiPending} 个多航段待核对` : ''}）">
               ${ICON_CLOUD}
@@ -2319,10 +2325,7 @@ export function renderLogisticsSubView(project, activeTab) {
             <span>${isSyncing ? '同步中…' : '同步'}</span>
           </button>
 
-          <button type="button" class="lg-act-btn is-secondary" data-action="export-logistics-excel" data-id="${esc(project.id)}" data-kind="trips" data-tip="导出行程与接送汇总表 (.xlsx)">
-            ${icon('external')}
-            <span>导出</span>
-          </button>
+
           `}
         </div>
       </div>
@@ -2538,7 +2541,7 @@ export function renderLogisticsSubView(project, activeTab) {
               return `
               <tr class="${r.att === 'cancelled' ? 'is-cancelled-row' : ''} ${r.hasConflict ? 'is-conflict-row' : ''}">
                 <td class="lg-nowrap">
-                  ${r.hasConflict ? `<span class="lg-dot" style="background:${colors.conflict};margin-right:4px;" data-tip="${esc(r.cfTip)}"></span>` : ''}
+                  ${r.hasConflict ? `<span class="lg-dot" style="background:${esc(colors.conflict)};margin-right:4px;" data-tip="${esc(r.cfTip)}"></span>` : ''}
                   <strong>${esc(r.g.name)}</strong>
                 </td>
                 <td class="lg-nowrap">${esc(r.g.dept || '—')}</td>
@@ -2618,32 +2621,35 @@ export function renderLogisticsSubView(project, activeTab) {
     });
 
     bodyHtml = `
-      <div class="lg-toolbar">
+      <div class="lg-toolbar lg-toolbar-v2">
         <div class="lg-toolbar-left">
           <span class="meta-caption tabular">共 ${meals.length} 桌 · 已排 ${assignedGuestIds.size} 人 · 待排 ${unassignedGuests.length} 人 · 忌口 ${dietGuests.length} 人</span>
         </div>
-        <div class="lg-toolbar-actions">
+        <div class="lg-toolbar-actions lg-actions-v2">
+          ${canEditSubTab('meals') ? `<button type="button" class="lg-act-btn is-primary" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals"><span>自动排桌</span></button>` : '<span class="lan-ro-pill">只读模式</span>'}
+        </div>
+      </div>
+
+      <div class="lg-filter-bar">
+        <div class="lg-filter-left">
+          <div class="lg-filter-pills">
+            <button type="button" class="lg-pill ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="">全部餐次 ${meals.length}</button>
+            ${allSlots.map((sl) => `
+              <button type="button" class="lg-pill ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}">${esc(sl)}</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="lg-filter-right">
           <input
             type="text"
             class="lg-search-input"
             data-field="meals-search"
             data-id="${esc(project.id)}"
-            placeholder="搜桌号、姓名或忌口…"
+            placeholder="搜桌号 / 姓名 / 忌口…"
             value="${esc(state.mealsSearch?.[project.id] || '')}"
           />
-          ${canEditSubTab('meals') ? `<button type="button" class="btn-secondary btn-xs" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals">自动排桌</button>` : '<span class="lan-ro-pill">只读模式</span>'}
-          ${renderExportMenu(project, 'meals')}
         </div>
       </div>
-
-      ${allSlots.length > 0 ? `
-        <div class="ml-slot-bar">
-          <button type="button" class="lg-pill ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="">全部餐次 (${meals.length})</button>
-          ${allSlots.map((sl) => `
-            <button type="button" class="lg-pill ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}">${esc(sl)}</button>
-          `).join('')}
-        </div>
-      ` : ''}
 
       ${dietGuests.length > 0 ? `
         <div class="ml-diet-banner">
@@ -2773,7 +2779,7 @@ export function renderReconcileModal(project, board) {
   const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
   const backfillQ = Array.isArray(board?.master_backfill_queue) ? board.master_backfill_queue : [];
   const allowedH = getAllowedHotelIds();
-  const isHotelRestricted = Array.isArray(allowedH) && allowedH.length > 0;
+  const isHotelRestricted = Boolean(allowedH && allowedH.size > 0);
   const canEditTrips = canEditSubTab('trips');
   const canClean = canEditTrips && !isHotelRestricted;
   const cleanableIds = orphans.filter((x) => !x.has_sealed_room).map((x) => x.guest_id);

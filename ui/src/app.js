@@ -16,6 +16,23 @@ const app = new App(
   { autoResize: false },
 );
 
+function handleUnauthorized() {
+  state.auth.authenticated = false;
+  state.auth.account = null;
+  state.tasks = [];
+  state.logisticsBoards = {};
+  state.dashboardByProject = {};
+  state.moduleSheetByProject = {};
+  state.lanAccess = null;
+  if (state.chat) {
+    state.chat.threads = [];
+    state.chat.messagesByThread = {};
+    state.chat.activeThreadId = '';
+  }
+  try { sessionStorage.clear(); } catch {}
+  render();
+}
+
 async function callAppTool(name, args = {}) {
   let res;
   if (state.isStandaloneWeb) {
@@ -26,7 +43,7 @@ async function callAppTool(name, args = {}) {
     });
     if (!resp.ok) {
       const error = await resp.json().catch(() => ({}));
-      if (resp.status === 401) { state.auth.authenticated = false; render(); }
+      if (resp.status === 401) { handleUnauthorized(); }
       throw new Error(error.error || error.content?.[0]?.text || `服务响应异常（HTTP ${resp.status}）`);
     }
     res = await resp.json();
@@ -195,7 +212,9 @@ async function refreshState(silent = true) {
     }
 
     if (!silent || newSig !== prevSig || boardReloaded) {
-      const editingPersonal = Boolean(document.activeElement?.closest?.('.sb-card-editing, .suibi-composer, .cf-note-input, .lg-search-input, .lg-composer-input, .drw-body input, .drw-body textarea, .drw-body select'));
+      const ae = document.activeElement;
+      const isFormInput = Boolean(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable));
+      const editingPersonal = isFormInput || Boolean(ae?.closest?.('.sb-card-editing, .suibi-composer, .cf-note-input, .lg-search-input, .lg-composer-input, .drawer-body input, .drawer-body textarea, .drawer-body select'));
       if (silent && (imeGuard.composing || editingPersonal)) {
         imeGuard.pendingRender = true;
       } else {
@@ -2295,7 +2314,7 @@ document.addEventListener('click', async (ev) => {
           train_worker_token: '',
           proxy_url: cfg.proxy_url ?? 'http://127.0.0.1:10808',
           enable_12306: cfg.enable_12306 !== false,
-          insecure_ssl: cfg.insecure_ssl !== false,
+          insecure_ssl: Boolean(cfg.insecure_ssl),
         };
       }
       render();
@@ -2383,7 +2402,7 @@ document.addEventListener('click', async (ev) => {
           train_worker_token: trainTokArg,
           proxy_url: String(d.proxy_url || '').trim(),
           enable_12306: false,
-          insecure_ssl: d.insecure_ssl !== false,
+          insecure_ssl: Boolean(d.insecure_ssl),
         });
         const sc = res?.structuredContent;
         if (sc?.logistics_board && tid) state.logisticsBoards[tid] = sc.logistics_board;
@@ -2410,7 +2429,7 @@ document.addEventListener('click', async (ev) => {
           worker_url: urlVal,
           worker_token: tokArg,
           proxy_url: String(d.proxy_url || '').trim(),
-          insecure_ssl: d.insecure_ssl !== false,
+          insecure_ssl: Boolean(d.insecure_ssl),
           kind,
         });
         const h = res?.structuredContent?.health || {};
@@ -2767,7 +2786,7 @@ document.addEventListener('click', async (ev) => {
     case 'tf-goto-trips': {
       const tid = target.getAttribute('data-id');
       state.transferMissingModalOpen = false;
-      if (tid) state.projectSubTabByTask[tid] = 'trips';
+      if (tid) state.projectSubTab[tid] = 'trips';
       render();
       break;
     }
@@ -4814,9 +4833,9 @@ document.addEventListener('click', async (ev) => {
 
     case 'open-external-url': {
       const url = target.getAttribute('data-url') || '';
-      if (!url) return;
+      if (!url || !/^https?:\/\//i.test(url)) return;
       if (state.isStandaloneWeb) {
-        if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+        window.open(url, '_blank', 'noopener,noreferrer');
         break;
       }
       try {
@@ -6858,8 +6877,9 @@ document.addEventListener('keydown', (ev) => {
 (() => {
   let _quietRefreshing = false;
   async function quietRefreshBoard() {
-    if (_quietRefreshing || document.hidden) return;
+    if (_quietRefreshing || document.hidden || imeGuard.composing) return;
     const isWeb = state.isStandaloneWeb;
+    if (isWeb && !state.auth?.authenticated) return;
     if (!isWeb && !state.lanMode) return;
     const tid = state.activeProjectId;
     const sub = state.projectSubTab?.[tid] || 'overview';
@@ -6886,12 +6906,13 @@ document.addEventListener('keydown', (ev) => {
 // v1.1.47 Live Master Excel watcher (on window focus + 15s foreground poll)
 let _masterWatchBusy = false;
 async function pollActiveMasterFileLive() {
-  if (_masterWatchBusy) return;
+  if (_masterWatchBusy || imeGuard.composing) return;
+  if (state.isStandaloneWeb && !state.auth?.authenticated) return;
   if (document.visibilityState !== 'visible') return;
   if (state.activeView !== 'project' || !state.activeProjectId) return;
   const tid = state.activeProjectId;
   const proj = (state.tasks || []).find((x) => x.id === tid);
-  if (!proj || proj.running_state === 'running') return;
+  if (!proj || proj.status === 'running') return;
   _masterWatchBusy = true;
   try {
     const res = await callAppTool('app_sync_master_live', { task_id: tid, force: false });
@@ -7290,6 +7311,12 @@ document.addEventListener('input', (ev) => {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
       state.mealsSearch[pid] = el.value;
+      render();
+    }
+  } else if (field === 'transfer-search') {
+    const pid = el.getAttribute('data-id') || '';
+    if (pid) {
+      state.transferSearch[pid] = el.value;
       render();
     }
   }

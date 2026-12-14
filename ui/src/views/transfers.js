@@ -1197,7 +1197,7 @@ function renderScatterTable(projectId, model) {
                       ${isBlockLevel
                         ? (it.blockCount === 1
                           ? `<option value="clear_block">待安排（清除）</option>`
-                          : `<option value="follow" selected>跟随批次(${MODE_META[it.mode]?.short || it.mode})</option>`)
+                          : `<option value="follow" selected>跟随批次(${esc(MODE_META[it.mode]?.short || it.mode)})</option>`)
                         : `<option value="follow" ${!it.mode ? 'selected' : ''}>待安排</option>`}
                       <option value="self" ${it.mode === 'self' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>自行安排</option>
                       <option value="car" ${it.mode === 'car' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>单独派车</option>
@@ -1346,10 +1346,18 @@ function renderMissingTripsModal(projectId, model) {
 
 
 function renderDispatchCardsView(projectId, model) {
-  const blocks = Array.isArray(model?.blocks) ? model.blocks : [];
-  if (blocks.length === 0) {
+  const allBlocks = Array.isArray(model?.blocks) ? model.blocks : [];
+  if (allBlocks.length === 0) {
     return '<div class="lg-empty"><div class="meta-caption">暂无接送机批次数据。</div></div>';
   }
+  const q = String(state.transferSearch?.[projectId] || '').trim().toLowerCase();
+  const blocks = q
+    ? allBlocks.filter((b) => {
+        const gNames = (b.guests || []).map((g) => `${g.name || ''} ${g.dept || ''}`).join(' ');
+        const hay = `${b.day || ''} ${b.code || ''} ${b.station || ''} ${b.vehicleLabel || ''} ${gNames}`.toLowerCase();
+        return hay.includes(q);
+      })
+    : allBlocks;
   const unassigned = blocks.filter((b) => !b.isAssigned);
   const assigned = blocks.filter((b) => b.isAssigned);
 
@@ -1363,6 +1371,21 @@ function renderDispatchCardsView(projectId, model) {
 
   return `
     <div class="tfd-wrap">
+      <div class="lg-filter-bar">
+        <div class="lg-filter-left">
+          <span class="meta-caption tabular">已排 ${assigned.length} 车次 · 待派 ${unassigned.length} 组</span>
+        </div>
+        <div class="lg-filter-right">
+          <input
+            type="text"
+            class="lg-search-input"
+            data-field="transfer-search"
+            data-id="${esc(projectId)}"
+            placeholder="搜姓名 / 航班 / 车辆…"
+            value="${esc(state.transferSearch?.[projectId] || '')}"
+          />
+        </div>
+      </div>
       ${unassigned.length > 0 ? `
         <div class="tfd-pending-box">
           <div class="tfd-pending-head">
@@ -1508,7 +1531,6 @@ export function renderTransfersSubView(project, board) {
           </div>
           <button type="button" class="btn-secondary btn-xs" data-action="tf-toggle-fleet-modal">车队 (${model.fleet.length})</button>
           <button type="button" class="btn-secondary btn-xs ${scatterOpen ? 'is-active' : ''}" data-action="tf-toggle-scatter" data-id="${esc(projectId)}">零散表 (${model.stats.scatterTotal})</button>
-          <button type="button" class="btn-secondary btn-xs" data-action="export-logistics-excel" data-id="${esc(projectId)}" data-kind="transfers">${icon('external')} <span>导出</span></button>
         </div>
       </div>
 

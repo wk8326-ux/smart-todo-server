@@ -242,9 +242,19 @@ export function renderProjectView() {
               data-action="open-sheet-drawer"
               data-id="${esc(project.id)}"
               data-module="${esc(activeSubTab)}"
-              data-tip="在右侧展开本模块标准表单（查看 / 导出 Excel / 按权限导入）"
+              data-tip="在右侧展开本模块标准表单（查看 / 导入）"
             >
               ${icon('sheet')} <span>展开表单</span>
+            </button>
+            <button
+              type="button"
+              class="btn-secondary btn-xs"
+              data-action="export-logistics-excel"
+              data-id="${esc(project.id)}"
+              data-kind="${esc(activeSubTab === 'master' ? 'all' : activeSubTab)}"
+              data-tip="导出当前模块 Excel 表格 (.xlsx)"
+            >
+              ${icon('external')} <span>导出</span>
             </button>
           ` : ''}
           <button
@@ -266,8 +276,8 @@ export function renderProjectView() {
           : activeSubTab === 'master'
             ? renderMasterSubView(project)
             : renderLogisticsSubView(project, activeSubTab)}
-      ${renderFieldReportsModal(project)}
-      ${renderReconcileModal(project)}
+      ${renderFieldReportsModal(project, board)}
+      ${renderReconcileModal(project, board)}
     </div>
   `;
 }
