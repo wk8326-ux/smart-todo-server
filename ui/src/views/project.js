@@ -214,7 +214,7 @@ export function renderProjectView() {
   const board = state.logisticsBoards?.[project.id] || null;
   const rawSub = state.projectSubTab?.[project.id] || 'master';
   const activeSubTab = rawSub === 'overview' ? 'master' : rawSub;
-  const modLabel = MODULE_LABELS[activeSubTab] || (activeSubTab === 'collab' ? '审批流' : '汇总表维护');
+  const modLabel = MODULE_LABELS[activeSubTab] || (activeSubTab === 'collab' ? '变更协同流' : '汇总表维护');
   const pendingCollab = (state.collab?.requestsByProject?.[project.id] || []).filter((r) => r.status === 'pending').length;
   const isTrips = activeSubTab === 'trips';
   const isDash = activeSubTab === 'dashboard';
@@ -254,9 +254,9 @@ export function renderProjectView() {
             class="ui-btn ${state.collabDrawer?.open ? 'is-active' : ''}"
             data-action="open-collab-drawer"
             data-id="${esc(project.id)}"
-            data-tip="打开跨模块审批流与变更提案抽屉"
+            data-tip="打开变更协同流抽屉，查看汇总表变动知会与模块跟进状态"
           >
-            ${icon('bell')}<span>审批</span>
+            ${icon('bell')}<span>协同</span>
             ${pendingCollab > 0 ? `<span class="count-pill tabular">${pendingCollab}</span>` : ''}
           </button>
           <div class="menu-wrap l1-more-wrap">

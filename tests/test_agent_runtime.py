@@ -382,3 +382,170 @@ def test_mixed_text_and_tool_call_completes_all_turns():
         assert ev["usage"]["tool_calls"] >= 2
         reqs = cs.list_change_requests(project_id=pid)
         assert any(r["target_entity"] == "郭乐飞" for r in reqs)
+
+
+def _seed_reference_table(storage: WorkdeskStorage, pid: str) -> Path:
+    import openpyxl
+    ref_dir = storage.data_dir / "uploads" / pid
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    ref_path = ref_dir / "ref_staff.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["部门", "姓名", "性别", "年龄", "出生日期", "身份证号", "联系电话"])
+    ws.append(["市场拓展部", "郭乐飞", "男", "32", "1994-05-01", "110101199405011234", "13899998888"])
+    ws.append(["综合部", "王小梅", "女", "28", "1998-08-12", "310101199808125678", "13966667777"])
+    wb.save(ref_path)
+    # Link reference table onto project task
+    tasks_file = storage.data_dir / "tasks.json"
+    state_obj = json.loads(tasks_file.read_text(encoding="utf-8"))
+    for t in state_obj.get("tasks") or []:
+        if isinstance(t, dict) and t.get("id") == pid:
+            t["linked_tables"] = [
+                {
+                    "id": "tbl_ref_1",
+                    "name": "工作人员信息表.xlsx",
+                    "role": "reference",
+                    "path": str(ref_path),
+                    "usage": "工作人员信息表，用于判断是否为工作人员及填充通讯录",
+                }
+            ]
+    tasks_file.write_text(json.dumps(state_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    return ref_path
+
+
+def test_reference_table_search_and_staff_filter():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        _seed_reference_table(st, pid)
+        # Seed one staff member in master table
+        with st.logistics._connect(pid) as conn:
+            conn.execute(
+                "INSERT INTO guests (guest_id, name, dept, gender, mobile, is_staff, vip_level, diet_note, status, review_state, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("g_staff", "周工", "公益四部", "男", "13700001111", 1, "", "", "active", "confirmed", "2026-12-14T00:00:00Z"),
+            )
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+
+        # 1. Reference table search masks mobile and id_card
+        ev1 = run_workdesk_agent_sync(
+            deps=deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="查参考表郭乐飞",
+            model_override=_make_tool_calling_model("search_reference_tables", {"query": "郭乐飞"}),
+        )
+        assert ev1["type"] == "done"
+        assert "郭乐飞" in ev1["text"]
+        assert "138****8888" in ev1["text"]
+        assert "110********1234" in ev1["text"]
+        assert "13899998888" not in ev1["text"]
+        assert "110101199405011234" not in ev1["text"]
+
+        # 2. Staff filter & keyword '工作人员' matches staff member
+        ev2 = run_workdesk_agent_sync(
+            deps=deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="查工作人员",
+            model_override=_make_tool_calling_model("search_guests", {"query": "工作人员", "filter_issue": "staff"}),
+        )
+        assert ev2["type"] == "done"
+        assert "周工" in ev2["text"]
+        assert "张总" not in ev2["text"]
+
+
+def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        _seed_reference_table(st, pid)
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+
+        # 1. Non-admin without master edit is blocked
+        member_deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="m1",
+            username="member1",
+            is_admin=False,
+            account={
+                "id": "m1",
+                "role": "member",
+                "allowed_projects": [pid],
+                "permissions": {"overview": "read", "master": "read", "trips": "edit"},
+            },
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+        ev_denied = run_workdesk_agent_sync(
+            deps=member_deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="加郭乐飞",
+            model_override=_make_tool_calling_model(
+                "upsert_master_guest_tool",
+                {"name": "郭乐飞", "dept": "公益四部", "is_staff": True},
+            ),
+        )
+        assert ev_denied["type"] == "done"
+        assert "权限不足" in ev_denied["text"]
+
+        # 2. Admin writes authoritatively -> private autofill to SQLite, masked response to LLM, NOTIFY broadcast to collab
+        admin_deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+        ev_ok = run_workdesk_agent_sync(
+            deps=admin_deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="添加工作人员郭乐飞到总表，部门写公益四部",
+            model_override=_make_tool_calling_model(
+                "upsert_master_guest_tool",
+                {"name": "郭乐飞", "dept": "公益四部", "is_staff": True, "autofill_from_reference": True},
+            ),
+        )
+        assert ev_ok["type"] == "done"
+        # LLM output never receives raw mobile or id_card
+        assert "138****8888" in ev_ok["text"]
+        assert "13899998888" not in ev_ok["text"]
+        assert "110101199405011234" not in ev_ok["text"]
+
+        # Database received full authoritative record with explicit dept override + reference PII autofill
+        board = st.get_logistics_board(pid)
+        glf = next((g for g in board["guests"] if g["name"] == "郭乐飞"), None)
+        assert glf is not None
+        assert glf["dept"] == "公益四部"
+        assert int(glf["is_staff"]) == 1
+        assert glf["gender"] == "男"
+        assert glf["mobile"] == "13899998888"
+        assert glf["id_card"] == "110101199405011234"
+
+        # Collaboration feed received a NOTIFY broadcast for downstream modules (not master)
+        reqs = cs.list_change_requests(project_id=pid)
+        assert len(reqs) == 1
+        assert reqs[0]["impact_level"] == "NOTIFY"
+        assert reqs[0]["status"] == "pending"
+        assert set(reqs[0]["affected_modules"]) == {"trips", "transfers", "rooms", "meals"}
+        assert any(tc.get("kind") == "master_upsert" for tc in ev_ok.get("tool_calls") or [])

@@ -110,8 +110,8 @@ export const state = {
     form: {
       target_entity: '',
       summary: '',
-      impact_level: 'L1',
-      affected_modules: ['trips', 'transfers'],
+      impact_level: '',
+      affected_modules: ['trips', 'transfers', 'rooms', 'meals'],
     },
   },
   automationModal: {

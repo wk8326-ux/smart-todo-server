@@ -11,9 +11,11 @@ Design constraints:
 from __future__ import annotations
 
 import asyncio
+import csv
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
 import queue
 import re
 import sqlite3
@@ -53,13 +55,16 @@ COMPACT_TRIGGER_CHARS = 6000
 
 _STATIC_SYSTEM_PROMPT = (
     "你是 zywoo 项目协同工作台的 AI 业务助手，服务于多人协作的活动履约管理"
-    "（汇总表、航班行程、接送机、酒店分房、餐食安排与审批流）。\n"
-    "工作原则：\n"
-    "1. 回答简洁、结构清晰、直接给出可执行结论；严禁编造未查到的嘉宾、航班或房间数据。\n"
-    "2. 涉及项目统计、名单查询、异常排查或项目规范时，优先调用可用工具获取实时确定性数据。\n"
-    "3. 你只具备只读查询与发起 L0/L1 变更草案的权限，绝不能声称已直接修改数据库或表格；"
-    "若用户要求调整安排且你拥有提案工具，请调用 propose_change_request 生成结构化审批草案。\n"
-    "4. 尊重权限边界与隐私脱敏，切勿尝试索取或还原已脱敏的手机号与证件号。"
+    "（汇总表、航班行程、接送机、酒店分房、餐食安排与变更协同流）。\n"
+    "核心工作纪律：\n"
+    "1. 回答简洁、结构清晰、直接给出可执行结论；严禁编造未查到的嘉宾、航班、参考表或房间数据。\n"
+    "2. 涉及项目统计、名单查询、参考表核验、异常排查或项目规范时，必须先调用对应工具获取实时确定性数据。\n"
+    "3. 人员新增/修改铁律（最高权威汇总表原则）：\n"
+    "   - 收到新增或修改人员请求时，必须先调用 search_guests 查汇总表，再调用 search_reference_tables 查项目参考表（如工作人员信息表）；\n"
+    "   - 若当前账号具有汇总表编辑权限（管理员/总表负责人），且在汇总表或参考表中已核实清楚该人员信息且无歧义，直接调用 upsert_master_guest_tool 权威写入汇总表（服务端会自动从参考表安全补齐性别/手机号/证件号，并自动向右侧「变更协同流」广播知会下游模块）；\n"
+    "   - 若汇总表和参考表都查不到该人员，或存在重名/关键信息缺失/歧义，严禁擅自入库或私自发提案！必须先向用户如实汇报核查结果并请示确认，待用户明确确认后再执行写入；\n"
+    "   - 若当前账号无汇总表编辑权限（普通协作者），只能调用 propose_change_request 向负责人提交协同建议，不得声称已修改总表。\n"
+    "4. 尊重权限边界与隐私脱敏，切勿尝试索取、拼接或还原已脱敏的手机号与证件号。"
 )
 
 
@@ -164,6 +169,276 @@ def _filter_board_for_deps(board: dict[str, Any], deps: WorkdeskAgentDeps) -> di
     return out
 
 
+_REF_PHONE_RE = re.compile(r"(手机|电话|mobile|phone|tel|联系方式)", re.IGNORECASE)
+_REF_IDCARD_RE = re.compile(r"(身份证|证件|id_?card)", re.IGNORECASE)
+_REF_NAME_RE = re.compile(r"^(姓名|名字|name|人员|员工姓名)$", re.IGNORECASE)
+_REF_DEPT_RE = re.compile(r"(部门|单位|机构|dept|组织)", re.IGNORECASE)
+_REF_GENDER_RE = re.compile(r"(性别|gender|sex)", re.IGNORECASE)
+_BARE_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
+_BARE_IDCARD_RE = re.compile(r"^\d{17}[\dXx]$")
+
+
+def _get_project_task(storage: Any, project_id: str) -> dict[str, Any] | None:
+    if storage is None or not project_id:
+        return None
+    if hasattr(storage, "get_task"):
+        try:
+            t = storage.get_task(project_id)
+            if isinstance(t, dict):
+                return t
+        except Exception:
+            pass
+    if hasattr(storage, "get_full_state"):
+        try:
+            st = storage.get_full_state() or {}
+            for t in st.get("tasks") or []:
+                if isinstance(t, dict) and str(t.get("id") or "") == project_id:
+                    return t
+        except Exception:
+            pass
+    return None
+
+
+def _resolve_safe_reference_path(storage: Any, raw_path: str) -> Path | None:
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return None
+    try:
+        p = Path(raw).resolve()
+    except Exception:
+        return None
+    if not p.is_file():
+        return None
+    data_dir = getattr(storage, "data_dir", None)
+    if data_dir is not None:
+        try:
+            base = Path(data_dir).resolve()
+            p.relative_to(base)
+        except Exception:
+            return None
+    return p
+
+
+def _list_project_reference_tables(storage: Any, project_id: str) -> list[dict[str, Any]]:
+    task = _get_project_task(storage, project_id)
+    if not isinstance(task, dict):
+        return []
+    out: list[dict[str, Any]] = []
+    for tbl in task.get("linked_tables") or []:
+        if not isinstance(tbl, dict):
+            continue
+        role = str(tbl.get("role") or "").strip().lower()
+        if role == "master":
+            continue
+        raw_path = str(tbl.get("path") or "").strip()
+        resolved = _resolve_safe_reference_path(storage, raw_path)
+        out.append({
+            "id": str(tbl.get("id") or ""),
+            "name": str(tbl.get("name") or (Path(raw_path).name if raw_path else "")),
+            "role": role or "reference",
+            "usage": str(tbl.get("usage") or "").strip(),
+            "path": resolved,
+        })
+    return out
+
+
+def _read_tabular_rows(file_path: Path, *, max_rows: int = 2000) -> tuple[list[str], list[dict[str, str]]]:
+    ext = file_path.suffix.lower()
+    raw_rows: list[list[str]] = []
+    if ext in {".xlsx", ".xlsm"}:
+        import openpyxl
+        wb = openpyxl.load_workbook(str(file_path), read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            for idx, row in enumerate(ws.iter_rows(values_only=True)):
+                if idx >= max_rows + 15:
+                    break
+                vals = [str(v).strip() if v is not None else "" for v in row]
+                if any(vals):
+                    raw_rows.append(vals)
+        finally:
+            wb.close()
+    elif ext == ".csv":
+        text = ""
+        for enc in ("utf-8-sig", "utf-8", "gb18030"):
+            try:
+                text = file_path.read_text(encoding=enc)
+                break
+            except Exception:
+                continue
+        if text:
+            for idx, row in enumerate(csv.reader(text.splitlines())):
+                if idx >= max_rows + 15:
+                    break
+                vals = [str(v).strip() for v in row]
+                if any(vals):
+                    raw_rows.append(vals)
+    if not raw_rows:
+        return [], []
+    # Pick first row with >= 2 non-empty cells (or row containing '姓名') as header
+    hdr_idx = 0
+    for i, r in enumerate(raw_rows[:10]):
+        non_empty = [c for c in r if c]
+        if any("姓名" in c or c.lower() == "name" for c in non_empty):
+            hdr_idx = i
+            break
+        if len(non_empty) >= 2 and hdr_idx == 0:
+            hdr_idx = i
+    raw_hdr = raw_rows[hdr_idx]
+    headers: list[str] = []
+    used: dict[str, int] = {}
+    for ci, h in enumerate(raw_hdr):
+        base = h.strip() or f"列{ci + 1}"
+        cnt = used.get(base, 0)
+        used[base] = cnt + 1
+        headers.append(base if cnt == 0 else f"{base}_{cnt + 1}")
+    records: list[dict[str, str]] = []
+    for r in raw_rows[hdr_idx + 1 : hdr_idx + 1 + max_rows]:
+        rec: dict[str, str] = {}
+        has_any = False
+        for ci, h in enumerate(headers):
+            val = r[ci].strip() if ci < len(r) else ""
+            if val:
+                has_any = True
+            rec[h] = val
+        if has_any:
+            records.append(rec)
+    return headers, records
+
+
+def _extract_standard_fields_from_ref_row(rec: dict[str, str], table_meta: dict[str, Any]) -> dict[str, Any]:
+    name = ""
+    dept = ""
+    gender = ""
+    mobile = ""
+    id_card = ""
+    for k, v in rec.items():
+        val = str(v or "").strip()
+        if not val:
+            continue
+        kl = str(k or "").strip()
+        if not name and (_REF_NAME_RE.match(kl) or "姓名" in kl):
+            name = val
+        elif not dept and _REF_DEPT_RE.search(kl):
+            dept = val
+        elif not gender and _REF_GENDER_RE.search(kl):
+            gender = val
+        elif not mobile and _REF_PHONE_RE.search(kl):
+            mobile = re.sub(r"\s+", "", val)
+        elif not id_card and _REF_IDCARD_RE.search(kl):
+            id_card = re.sub(r"\s+", "", val)
+    tbl_text = f"{table_meta.get('name') or ''} {table_meta.get('usage') or ''}"
+    is_staff_table = any(tok in tbl_text for tok in ("工作人员", "员工", "内部", "staff"))
+    return {
+        "name": name,
+        "dept": dept,
+        "gender": gender,
+        "mobile": mobile,
+        "id_card": id_card,
+        "is_staff_table": is_staff_table,
+    }
+
+
+def _mask_ref_row(rec: dict[str, str]) -> tuple[dict[str, str], bool, bool]:
+    masked: dict[str, str] = {}
+    has_mobile = False
+    has_id_card = False
+    for k, v in rec.items():
+        val = str(v or "").strip()
+        if not val:
+            continue
+        compact = re.sub(r"\s+", "", val)
+        if _REF_PHONE_RE.search(k) or _BARE_MOBILE_RE.match(compact):
+            has_mobile = True
+            masked[k] = mask_phone(compact)
+        elif _REF_IDCARD_RE.search(k) or _BARE_IDCARD_RE.match(compact):
+            has_id_card = True
+            masked[k] = mask_id_card(compact)
+        else:
+            masked[k] = val
+    return masked, has_mobile, has_id_card
+
+
+def _search_reference_table_rows(
+    storage: Any,
+    project_id: str,
+    *,
+    query: str = "",
+    table_name: str = "",
+    limit: int = 15,
+    mask_pii: bool = True,
+    exact_name: bool = False,
+) -> dict[str, Any]:
+    ref_tables = _list_project_reference_tables(storage, project_id)
+    if not ref_tables:
+        return {
+            "tables": [],
+            "total_matched": 0,
+            "matches": [],
+            "note": "当前项目尚未关联任何参考表。",
+        }
+    t_filter = str(table_name or "").strip().lower()
+    selected = [
+        t for t in ref_tables
+        if not t_filter or t_filter in str(t.get("name") or "").lower() or t_filter in str(t.get("usage") or "").lower()
+    ]
+    if not selected:
+        selected = ref_tables
+    q = str(query or "").strip().lower()
+    lim = max(1, min(int(limit or 15), 30))
+
+    table_summaries: list[dict[str, Any]] = []
+    matches: list[dict[str, Any]] = []
+    for tbl in selected:
+        fpath: Path | None = tbl.get("path")
+        info: dict[str, Any] = {
+            "name": tbl["name"],
+            "usage": tbl["usage"],
+            "available": bool(fpath is not None),
+        }
+        if fpath is None:
+            table_summaries.append(info)
+            continue
+        try:
+            headers, records = _read_tabular_rows(fpath)
+        except Exception as exc:
+            info["error"] = f"读取失败: {exc}"
+            table_summaries.append(info)
+            continue
+        info["columns"] = headers
+        info["row_count"] = len(records)
+        table_summaries.append(info)
+        for rec in records:
+            std = _extract_standard_fields_from_ref_row(rec, tbl)
+            if exact_name:
+                if not q or str(std.get("name") or "").strip().lower() != q:
+                    continue
+            elif q:
+                hay = " ".join(str(v) for v in rec.values() if v).lower()
+                if q not in hay:
+                    continue
+            if mask_pii:
+                masked_fields, has_mobile, has_id_card = _mask_ref_row(rec)
+                matches.append({
+                    "table_name": tbl["name"],
+                    "fields": masked_fields,
+                    "has_mobile": has_mobile,
+                    "has_id_card": has_id_card,
+                })
+            else:
+                matches.append({
+                    "table_name": tbl["name"],
+                    "table_usage": tbl["usage"],
+                    "raw_fields": std,
+                })
+    return {
+        "tables": table_summaries,
+        "total_matched": len(matches),
+        "showing": min(len(matches), lim),
+        "matches": matches[:lim],
+    }
+
+
 def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
@@ -191,13 +466,18 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             except Exception:
                 pending_cr = 0
         dash = build_project_dashboard(filtered, project_id=pid, pending_collab_count=pending_cr)
-        task = deps.storage.get_task(pid) if hasattr(deps.storage, "get_task") else None
+        task = _get_project_task(deps.storage, pid)
+        ref_tables = [
+            {"name": rt["name"], "usage": rt["usage"], "available": bool(rt.get("path"))}
+            for rt in _list_project_reference_tables(deps.storage, pid)
+        ] if not _allowed_hotel_set(deps) else []
         return {
             "project_id": pid,
             "project_title": str((task or {}).get("title") or pid),
             "kpi": dash.get("kpi") or {},
             "hotels": (dash.get("hotels") or [])[:12],
             "diet_summary": (dash.get("diet_summary") or [])[:12],
+            "reference_tables": ref_tables,
             "hotel_scoped": bool(_allowed_hotel_set(deps)),
         }
 
@@ -209,12 +489,12 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         project_id: str = "",
         limit: int = 15,
     ) -> dict[str, Any]:
-        """按关键词或异常维度检索嘉宾名单（已脱敏手机号与证件号）。filter_issue 可选: all, missing_trip, missing_room, missing_phone, diet, vip, conflict。"""
+        """按关键词或维度检索汇总表嘉宾/工作人员名单（已脱敏手机号与证件号）。filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。"""
         deps = ctx.deps
         pid, err = _resolve_project_id(deps, project_id)
         if err:
             return {"error": err}
-        if not deps.is_admin and all(_perm_level(deps, m) == "none" for m in ("overview", "trips", "rooms", "transfers", "meals")):
+        if not deps.is_admin and all(_perm_level(deps, m) == "none" for m in ("overview", "master", "trips", "rooms", "transfers", "meals")):
             return {"error": "权限不足：当前账号无权检索嘉宾名单"}
         board = deps.storage.get_logistics_board(pid)
         if not isinstance(board, dict):
@@ -253,10 +533,15 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             diet = str(g.get("diet_note") or "").strip()
             vip_lvl = str(g.get("vip_level") or "").strip()
             phone_raw = str(g.get("mobile") or g.get("phone") or "").strip()
+            is_staff_flag = int(g.get("is_staff") or 0) == 1
             has_trip = bool(trip_by_gid.get(gid))
             has_room = bool(room_by_gid.get(gid))
             has_conflict = gid in conflict_gids
 
+            if fi == "staff" and not is_staff_flag:
+                continue
+            if fi == "client" and is_staff_flag:
+                continue
             if fi == "missing_trip" and has_trip:
                 continue
             if fi == "missing_room" and has_room:
@@ -271,14 +556,17 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 continue
 
             if q:
-                hay = f"{name} {dept} {diet} {vip_lvl} {room_by_gid.get(gid, '')}".lower()
+                role_kw = "工作人员 员工 staff" if is_staff_flag else "客户 嘉宾 client"
+                hay = f"{name} {dept} {diet} {vip_lvl} {role_kw} {room_by_gid.get(gid, '')}".lower()
                 if q not in hay:
                     continue
 
             item: dict[str, Any] = {
+                "guest_id": gid,
                 "name": name,
                 "dept": dept,
                 "gender": str(g.get("gender") or ""),
+                "is_staff": is_staff_flag,
                 "vip_level": vip_lvl,
                 "phone_masked": mask_phone(phone_raw),
                 "has_conflict": has_conflict,
@@ -308,6 +596,34 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "showing": min(len(matched), lim),
             "guests": matched[:lim],
         }
+
+    @agent.tool
+    def search_reference_tables(
+        ctx: RunContext[WorkdeskAgentDeps],
+        query: str = "",
+        table_name: str = "",
+        project_id: str = "",
+        limit: int = 15,
+    ) -> dict[str, Any]:
+        """只读检索本项目关联的参考表（例如工作人员信息表.xlsx）。返回前自动对手机号与身份证号脱敏，绝不泄露明文隐私。"""
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, project_id)
+        if err:
+            return {"error": err}
+        if not deps.is_admin:
+            if _allowed_hotel_set(deps) or (
+                _perm_level(deps, "master") == "none" and _perm_level(deps, "overview") == "none"
+            ):
+                return {"error": "权限不足：仅管理员或具备汇总表/总览权限的成员可检索项目参考表"}
+        return _search_reference_table_rows(
+            deps.storage,
+            pid,
+            query=query,
+            table_name=table_name,
+            limit=limit,
+            mask_pii=True,
+            exact_name=False,
+        )
 
     @agent.tool
     def list_logistics_exceptions(
@@ -452,6 +768,244 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         return {"query": q, "matches": matches[:lim]}
 
     @agent.tool
+    def upsert_master_guest_tool(
+        ctx: RunContext[WorkdeskAgentDeps],
+        name: str,
+        dept: str = "",
+        is_staff: bool | None = None,
+        gender: str = "",
+        vip_level: str = "",
+        diet_note: str = "",
+        arr_date: str = "",
+        arr_flight: str = "",
+        arr_time: str = "",
+        dep_date: str = "",
+        dep_flight: str = "",
+        dep_time: str = "",
+        attendance_status: str = "confirmed",
+        autofill_from_reference: bool = True,
+        notify_modules: list[str] | None = None,
+        change_summary: str = "",
+        guest_id: str = "",
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，并自动从项目参考表安全补齐性别/手机号/身份证号（隐私不外泄），落库后自动向右侧「变更协同流」广播知会下游模块。"""
+        deps = ctx.deps
+        can_master = deps.is_admin or (
+            not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"
+        )
+        if not can_master or deps.ai_access != "propose":
+            return {"error": "权限不足：仅管理员或汇总表可编辑负责人可直接写入汇总表，请改用 propose_change_request 提交协同建议。"}
+        pid, err = _resolve_project_id(deps, project_id)
+        if err:
+            return {"error": err}
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return {"error": "姓名不能为空"}
+        if not hasattr(deps.storage, "logistics"):
+            return {"error": "保障台账存储未就绪"}
+
+        # Check existing master guests to preserve untouched fields on update and prevent accidental duplicate overwrite
+        board = deps.storage.get_logistics_board(pid) or {}
+        existing_guests = board.get("guests") or []
+        existing_row: dict[str, Any] | None = None
+        req_gid = str(guest_id or "").strip()
+        if req_gid:
+            existing_row = next((g for g in existing_guests if str(g.get("guest_id") or "") == req_gid), None)
+        else:
+            same_name = [g for g in existing_guests if str(g.get("name") or "").strip() == clean_name]
+            if len(same_name) == 1:
+                existing_row = same_name[0]
+            elif len(same_name) > 1:
+                if dept.strip():
+                    by_dept = [g for g in same_name if str(g.get("dept") or "").strip() == dept.strip()]
+                    if len(by_dept) == 1:
+                        existing_row = by_dept[0]
+                if existing_row is None:
+                    return {
+                        "error": f"汇总表中存在 {len(same_name)} 位同名人员「{clean_name}」，请先向用户确认部门或具体人员后再操作。",
+                        "needs_confirmation": True,
+                    }
+
+        # Server-side private autofill from reference tables (PII never sent to external LLM)
+        autofilled_fields: list[str] = []
+        ref_source_name = ""
+        ref_fields: dict[str, Any] = {}
+        if autofill_from_reference:
+            ref_res = _search_reference_table_rows(
+                deps.storage,
+                pid,
+                query=clean_name,
+                limit=10,
+                mask_pii=False,
+                exact_name=True,
+            )
+            ref_hits = ref_res.get("matches") or []
+            chosen_ref = None
+            if len(ref_hits) == 1:
+                chosen_ref = ref_hits[0]
+            elif len(ref_hits) > 1:
+                if dept.strip():
+                    by_d = [h for h in ref_hits if str((h.get("raw_fields") or {}).get("dept") or "").strip() == dept.strip()]
+                    if len(by_d) == 1:
+                        chosen_ref = by_d[0]
+                if chosen_ref is None:
+                    return {
+                        "error": f"参考表中存在 {len(ref_hits)} 位同名人员「{clean_name}」，请先向用户核实部门或手机号末四位后再写入。",
+                        "needs_confirmation": True,
+                    }
+            if chosen_ref:
+                ref_source_name = str(chosen_ref.get("table_name") or "")
+                ref_fields = dict(chosen_ref.get("raw_fields") or {})
+
+        # Merge priority: explicit user args > existing master row > reference table autofill
+        ex = existing_row or {}
+        final_dept = str(dept or "").strip() or str(ex.get("dept") or "").strip()
+        if not final_dept and ref_fields.get("dept"):
+            final_dept = str(ref_fields["dept"]).strip()
+            autofilled_fields.append("部门")
+
+        final_gender = str(gender or "").strip() or str(ex.get("gender") or "").strip()
+        if not final_gender and ref_fields.get("gender"):
+            final_gender = str(ref_fields["gender"]).strip()
+            autofilled_fields.append("性别")
+
+        final_mobile = str(ex.get("mobile") or ex.get("phone") or "").strip()
+        if not final_mobile and ref_fields.get("mobile"):
+            final_mobile = str(ref_fields["mobile"]).strip()
+            autofilled_fields.append("手机号")
+
+        final_id_card = str(ex.get("id_card") or "").strip()
+        if not final_id_card and ref_fields.get("id_card"):
+            final_id_card = str(ref_fields["id_card"]).strip()
+            autofilled_fields.append("身份证号")
+
+        if is_staff is not None:
+            final_is_staff = 1 if bool(is_staff) else 0
+        elif existing_row is not None:
+            final_is_staff = int(ex.get("is_staff") or 0)
+        elif ref_fields.get("is_staff_table"):
+            final_is_staff = 1
+            autofilled_fields.append("人员类型(工作人员)")
+        else:
+            final_is_staff = 0
+
+        payload: dict[str, Any] = {
+            "name": clean_name,
+            "dept": final_dept,
+            "gender": final_gender,
+            "mobile": final_mobile,
+            "id_card": final_id_card,
+            "is_staff": final_is_staff,
+            "vip_level": str(vip_level or "").strip() or str(ex.get("vip_level") or "").strip(),
+            "diet_note": str(diet_note or "").strip() or str(ex.get("diet_note") or "").strip(),
+            "inviter": str(ex.get("inviter") or "").strip(),
+            "inviter_phone": str(ex.get("inviter_phone") or "").strip(),
+            "attendance_status": str(attendance_status or "").strip() or str(ex.get("attendance_status") or "confirmed"),
+        }
+        if existing_row is not None:
+            payload["guest_id"] = str(existing_row.get("guest_id") or "")
+        if any((arr_date, arr_flight, arr_time)):
+            payload["arr_date"] = str(arr_date or "").strip()
+            payload["arr_flight"] = str(arr_flight or "").strip()
+            payload["arr_time"] = str(arr_time or "").strip()
+        if any((dep_date, dep_flight, dep_time)):
+            payload["dep_date"] = str(dep_date or "").strip()
+            payload["dep_flight"] = str(dep_flight or "").strip()
+            payload["dep_time"] = str(dep_time or "").strip()
+
+        try:
+            res = deps.storage.logistics.upsert_master_guest(
+                pid,
+                payload,
+                actor=f"AI 协同({deps.username})",
+            )
+        except Exception as exc:
+            return {"error": f"写入汇总表失败：{exc}"}
+
+        created = bool(res.get("created"))
+        role_txt = "工作人员" if final_is_staff == 1 else "客户/嘉宾"
+        target_label = f"{clean_name}（{role_txt}{f' / {final_dept}' if final_dept else ''}）"
+        action_verb = "新增" if created else "更新"
+
+        # Determine downstream modules to notify (exclude master since master is already updated)
+        valid_downstream = {"trips", "transfers", "rooms", "meals"}
+        if notify_modules is not None:
+            downstream = [str(m).strip().lower() for m in notify_modules if str(m).strip().lower() in valid_downstream]
+        elif created:
+            downstream = ["trips", "transfers", "rooms", "meals"]
+        else:
+            downstream = []
+            if any((arr_date, arr_flight, arr_time, dep_date, dep_flight, dep_time)):
+                downstream.extend(["trips", "transfers", "rooms"])
+            if diet_note:
+                downstream.append("meals")
+            if not downstream:
+                downstream = ["trips", "rooms"]
+        # Deduplicate while preserving order
+        seen_m: set[str] = set()
+        clean_downstream: list[str] = []
+        for m in downstream:
+            if m not in seen_m:
+                seen_m.add(m)
+                clean_downstream.append(m)
+
+        auto_note_parts = [f"汇总表已{action_verb}{role_txt}「{clean_name}」"]
+        if final_dept:
+            auto_note_parts.append(f"部门：{final_dept}")
+        if autofilled_fields:
+            auto_note_parts.append(f"已从参考表({ref_source_name})自动补齐：{'、'.join(autofilled_fields)}")
+        if arr_flight or arr_date:
+            auto_note_parts.append(f"去程：{arr_date} {arr_flight} {arr_time}".strip())
+        if dep_flight or dep_date:
+            auto_note_parts.append(f"返程：{dep_date} {dep_flight} {dep_time}".strip())
+        summary_text = str(change_summary or "").strip() or "；".join(auto_note_parts) + "。请相关模块负责人跟进安排。"
+
+        notify_req_id = ""
+        if deps.chat_store is not None and clean_downstream:
+            cr = deps.chat_store.create_change_request(
+                project_id=pid,
+                thread_id=deps.thread_id,
+                proposer_id=deps.account_id,
+                proposer_name=f"{deps.username}（汇总表变更）",
+                target_entity=target_label,
+                summary=summary_text[:500],
+                impact_level="NOTIFY",
+                affected_modules=clean_downstream,
+            )
+            notify_req_id = str(cr.get("req_id") or "")
+
+        deps.tool_events.append({
+            "kind": "master_upsert",
+            "project_id": pid,
+            "guest_id": res.get("guest_id"),
+            "created": created,
+            "target_entity": target_label,
+            "summary": summary_text[:240],
+            "autofilled_fields": autofilled_fields,
+            "notify_req_id": notify_req_id,
+            "notified_modules": clean_downstream,
+        })
+
+        return {
+            "ok": True,
+            "created": created,
+            "guest_id": res.get("guest_id"),
+            "name": clean_name,
+            "dept": final_dept,
+            "gender": final_gender,
+            "is_staff": bool(final_is_staff == 1),
+            "mobile_masked": mask_phone(final_mobile),
+            "id_card_masked": mask_id_card(final_id_card),
+            "autofilled_from_reference": bool(autofilled_fields),
+            "reference_table": ref_source_name,
+            "autofilled_fields": autofilled_fields,
+            "notify_req_id": notify_req_id,
+            "notified_modules": clean_downstream,
+            "message": f"已权威{action_verb}至汇总表并向右侧变更协同流广播知会。",
+        }
+
+    @agent.tool
     def propose_change_request(
         ctx: RunContext[WorkdeskAgentDeps],
         summary: str,
@@ -460,7 +1014,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         impact_level: str = "L1",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """生成结构化 L0/L1 变更草案并送入跨模块审批流（不会直接修改业务数据）。affected_modules 可选: master, trips, transfers, rooms, meals。"""
+        """向右侧「变更协同流」发送一条变更知会（NOTIFY）或协同建议（L1，适用于无汇总表编辑权的协作者）。不会直接修改业务数据。affected_modules 可选: master, trips, transfers, rooms, meals。"""
         deps = ctx.deps
         if deps.ai_access != "propose":
             return {"error": "当前账号仅具 AI 只读问答权限，无权发起变更草案（如需开通请联系管理员在账号权限中调整）"}
@@ -468,20 +1022,26 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if err:
             return {"error": err}
         if deps.chat_store is None:
-            return {"error": "协同审批存储未就绪"}
+            return {"error": "变更协同存储未就绪"}
         clean_mods = [str(m).strip().lower() for m in (affected_modules or []) if str(m).strip().lower() in (CHAT_VALID_MODULES - {"overview"})]
         if not clean_mods:
             clean_mods = ["master"]
-        lvl = "L0" if str(impact_level or "").strip().upper() == "L0" else "L1"
+        raw_lvl = str(impact_level or "").strip().upper()
+        if raw_lvl == "L0":
+            lvl = "L0"
+        elif raw_lvl == "NOTIFY":
+            lvl = "NOTIFY"
+        else:
+            lvl = "L1"
         clean_sum = str(summary or "").strip()[:500]
         clean_target = str(target_entity or "").strip()[:120]
         if not clean_sum:
-            return {"error": "变更摘要不能为空"}
+            return {"error": "变更说明不能为空"}
         cr = deps.chat_store.create_change_request(
             project_id=pid,
             thread_id=deps.thread_id,
             proposer_id=deps.account_id,
-            proposer_name=f"{deps.username} (AI 草案)",
+            proposer_name=f"{deps.username}（AI 协同）",
             target_entity=clean_target or "项目变更",
             summary=clean_sum,
             impact_level=lvl,
@@ -502,7 +1062,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "req_id": cr["req_id"],
             "status": cr["status"],
             "affected_modules": cr["affected_modules"],
-            "message": "已生成审批草案，需对应模块负责人确认后方可执行。",
+            "message": "已发布至右侧变更协同流，相关模块负责人可一键标记跟进。",
         }
 
     return agent

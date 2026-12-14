@@ -774,8 +774,26 @@ class LocalWebBridge:
                 parts.append(f"绑定技能/规范：{pb.get('name', '')}；护栏：{str(pb.get('guardrail', ''))[:300]}")
         linked = proj.get("linked_tables") or []
         if linked:
-            names = [str(x.get("name") or x.get("path") or "") for x in linked[:8] if isinstance(x, dict)]
-            parts.append(f"关联表格：{', '.join(n for n in names if n)}")
+            master_names: list[str] = []
+            ref_descs: list[str] = []
+            for x in linked[:10]:
+                if not isinstance(x, dict):
+                    continue
+                nm = str(x.get("name") or x.get("path") or "").strip()
+                if not nm:
+                    continue
+                role_x = str(x.get("role") or "").strip().lower()
+                usage_x = str(x.get("usage") or "").strip()[:80]
+                if role_x == "master":
+                    master_names.append(nm)
+                else:
+                    ref_descs.append(f"{nm}（用途：{usage_x}）" if usage_x else nm)
+            if master_names:
+                parts.append(f"关联汇总主表：{', '.join(master_names)}")
+            if ref_descs:
+                parts.append(
+                    f"关联参考表（可用 search_reference_tables 脱敏检索）：{'；'.join(ref_descs)}"
+                )
         if hasattr(self.storage, "get_logistics_board"):
             try:
                 board = self.storage.get_logistics_board(project_id)
@@ -791,7 +809,11 @@ class LocalWebBridge:
             except Exception:
                 pass
         if sess.get("is_admin"):
-            parts.append("当前用户权限：管理员（汇总表/航班/接送机/住宿/餐食 5 模块全权可读写）")
+            parts.append(
+                "当前用户权限：管理员（汇总表为最高权威源，5 模块全权可读写；"
+                "核实人员信息无歧义后可调用 upsert_master_guest_tool 直写汇总表并自动广播变更知会；"
+                "若汇总表与参考表均查不到或有歧义，必须先请示确认再写入）"
+            )
             parts.append("模块提示词规范：" + get_module_spec("master")["system_prompt"])
         else:
             acc = sess.get("account") or {}
@@ -799,7 +821,7 @@ class LocalWebBridge:
             read_mods = [m for m in PEER_MODULES if _perm_level(acc, m) == "read"]
             parts.append(
                 f"当前用户权限：可编辑模块={', '.join(edit_mods) or '无'}；只读模块={', '.join(read_mods) or '无'}。"
-                "跨模块变更必须发起审批提案，不得直接越权改写。"
+                "涉及汇总表或跨模块调整时请提交协同建议，不得越权改写。"
             )
             primary_mod = edit_mods[0] if edit_mods else (read_mods[0] if read_mods else "master")
             parts.append("主责模块系统提示词：" + get_module_spec(primary_mod)["system_prompt"])
@@ -2337,6 +2359,37 @@ class LocalWebBridge:
                             task_id=pid_mg,
                             detail={"guest_id": res_mg.get("guest_id"), "created": res_mg.get("created"), "name": guest_payload.get("name")},
                         )
+                        # Broadcast authoritative change notice to downstream collaboration feed
+                        if bridge._chat_store is not None:
+                            try:
+                                g_name = str(guest_payload.get("name") or "").strip()
+                                g_dept = str(guest_payload.get("dept") or "").strip()
+                                is_new_g = bool(res_mg.get("created"))
+                                has_trip_f = any(str(guest_payload.get(k) or "").strip() for k in ("arr_date", "arr_flight", "arr_time", "dep_date", "dep_flight", "dep_time"))
+                                has_diet_f = bool(str(guest_payload.get("diet_note") or "").strip())
+                                notify_mods = ["trips", "transfers", "rooms", "meals"] if is_new_g else (
+                                    ["trips", "transfers", "rooms"] + (["meals"] if has_diet_f else [])
+                                    if has_trip_f else (["meals"] if has_diet_f else ["trips", "rooms"])
+                                )
+                                verb = "新增人员" if is_new_g else "更新人员信息"
+                                note_parts = [f"汇总表已{verb}「{g_name}」"]
+                                if g_dept:
+                                    note_parts.append(f"部门：{g_dept}")
+                                if str(guest_payload.get("arr_flight") or "").strip():
+                                    note_parts.append(f"去程：{guest_payload.get('arr_date') or ''} {guest_payload.get('arr_flight') or ''} {guest_payload.get('arr_time') or ''}".strip())
+                                if str(guest_payload.get("dep_flight") or "").strip():
+                                    note_parts.append(f"返程：{guest_payload.get('dep_date') or ''} {guest_payload.get('dep_flight') or ''} {guest_payload.get('dep_time') or ''}".strip())
+                                bridge._chat_store.create_change_request(
+                                    project_id=pid_mg,
+                                    proposer_id=owner_id,
+                                    proposer_name=f"{owner_name}（汇总表变更）",
+                                    target_entity=f"{g_name}{f'（{g_dept}）' if g_dept else ''}",
+                                    summary="；".join(note_parts) + "。请相关模块负责人跟进处理。",
+                                    impact_level="NOTIFY",
+                                    affected_modules=notify_mods,
+                                )
+                            except Exception:
+                                pass
                         self._send_json({"ok": True, **res_mg, "logistics_board": board_mg}, status=200)
                         return
 

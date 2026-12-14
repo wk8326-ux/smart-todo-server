@@ -98,7 +98,7 @@ export function renderChatView() {
               class="chat-jump-btn is-collab"
               data-action="open-collab-drawer"
               data-id="${esc(project.id)}"
-            >审批流${pendingCollab > 0 ? ` (${pendingCollab})` : ''}</button>
+            >协同流${pendingCollab > 0 ? ` (${pendingCollab})` : ''}</button>
           ` : ''}
           <button
             type="button"
@@ -123,7 +123,7 @@ export function renderChatView() {
               </h1>
               <p class="chat-hero-sub">
                 ${scope === 'project' && project
-                  ? '会话仅对你本人可见，自动按你的模块权限加载项目上下文与系统提示词；跨模块变更通过右上角「审批流」由各负责人确认。'
+                  ? '会话仅对你本人可见，自动按你的模块权限加载项目上下文与参考表；汇总表变动会自动同步到右上角「协同流」知会下游模块跟进。'
                   : '临时会话不挂载任何项目上下文，适合日常问答、文本润色与独立草拟，互不污染项目记忆。'}
               </p>
               ${!c.apiConfigured ? `
@@ -171,22 +171,37 @@ export function renderChatView() {
                         ${tcs.length > 0 ? `
                           <div class="chat-tool-cards">
                             ${tcs.map((tc) => {
-                              if (tc.kind === 'change_request') {
+                              if (tc.kind === 'master_upsert') {
+                                const autoHint = Array.isArray(tc.autofilled_fields) && tc.autofilled_fields.length > 0
+                                  ? ` · 已自动补齐：${tc.autofilled_fields.join('、')}`
+                                  : '';
                                 return `
                                   <div class="chat-tool-pill">
                                     <span class="chat-tool-dot"></span>
-                                    <span>已生成 ${esc(tc.impact_level || 'L1')} 审批草案：<strong>${esc(tc.target_entity || '')}</strong> · ${esc(tc.summary || '')}</span>
-                                    ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看审批流</button>` : ''}
+                                    <span>已${tc.created ? '新增至' : '更新'}汇总表：<strong>${esc(tc.target_entity || '')}</strong>${esc(autoHint)}</span>
+                                    ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看协同流</button>` : ''}
+                                  </div>
+                                `;
+                              }
+                              if (tc.kind === 'change_request') {
+                                const crLbl = tc.impact_level === 'NOTIFY' ? '变更知会' : (tc.impact_level === 'L0' ? '留档记录' : '协同建议');
+                                return `
+                                  <div class="chat-tool-pill">
+                                    <span class="chat-tool-dot"></span>
+                                    <span>已发布${esc(crLbl)}：<strong>${esc(tc.target_entity || '')}</strong> · ${esc(tc.summary || '')}</span>
+                                    ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看协同流</button>` : ''}
                                   </div>
                                 `;
                               }
                               if (tc.kind === 'tool_call') {
                                 const toolNames = {
                                   get_project_overview: '项目态势总览',
-                                  search_guests: '嘉宾名单检索',
+                                  search_guests: '汇总表名单检索',
+                                  search_reference_tables: '项目参考表检索',
+                                  upsert_master_guest_tool: '汇总表权威写入',
                                   list_logistics_exceptions: '异常与冲突排查',
                                   search_project_rules: '项目规则检索',
-                                  propose_change_request: '起草变更提案',
+                                  propose_change_request: '发布变更协同',
                                 };
                                 return `
                                   <div class="chat-tool-pill">
@@ -786,27 +801,31 @@ export function renderSheetImportModal() {
 export function renderCollabSubView(project) {
   const pid = project.id;
   const reqs = state.collab.requestsByProject?.[pid] || [];
-  const form = state.collab.form || { target_entity: '', summary: '', impact_level: 'L1', affected_modules: ['trips', 'transfers'] };
   const lanGuest = isLanGuest();
+  const defaultLvl = lanGuest ? 'L1' : 'NOTIFY';
+  const form = state.collab.form || { target_entity: '', summary: '', impact_level: defaultLvl, affected_modules: ['trips', 'transfers', 'rooms', 'meals'] };
+  const formLvl = form.impact_level || defaultLvl;
 
-  const statusBadge = (st) => {
-    if (st === 'approved') return '<span class="collab-badge is-ok">全部已确认</span>';
-    if (st === 'auto_applied') return '<span class="collab-badge is-muted">L0 静默生效</span>';
-    if (st === 'rejected') return '<span class="collab-badge is-err">已驳回 · 待协调</span>';
-    return '<span class="collab-badge is-pending">待跨模块确认</span>';
+  const statusBadge = (r) => {
+    const st = r.status;
+    const isNotify = r.impact_level === 'NOTIFY';
+    if (st === 'approved') return `<span class="collab-badge is-ok">${isNotify ? '全员已跟进' : '已全部处理'}</span>`;
+    if (st === 'auto_applied') return '<span class="collab-badge is-muted">已留档</span>';
+    if (st === 'rejected') return '<span class="collab-badge is-err">已忽略</span>';
+    return `<span class="collab-badge is-pending">${isNotify ? '已生效 · 待跟进' : '待协同处理'}</span>`;
   };
 
   return `
     <div class="collab-view">
       <div class="collab-head">
         <div>
-          <h2 class="collab-title">跨模块审批流</h2>
-          <p class="collab-sub">L0 基础信息静默生效；L1 涉及汇总表、航班、接送机、住宿或餐食的变更，由各模块负责人一键确认后同步落库。</p>
+          <h2 class="collab-title">变更协同流</h2>
+          <p class="collab-sub">汇总表为最高权威源，变更落库后自动向关联模块广播知会；各模块负责人安排到位后一键点击「已跟进」即可同步状态。</p>
         </div>
         <div class="collab-head-actions">
           <button type="button" class="btn-ghost-xs" data-action="collab-refresh" data-id="${esc(pid)}">刷新</button>
           <button type="button" class="btn-primary btn-xs" data-action="collab-toggle-composer">
-            ${icon('plus')} <span>发起变更提案</span>
+            ${icon('plus')} <span>${lanGuest ? '提交协同建议' : '发布变更知会'}</span>
           </button>
         </div>
       </div>
@@ -815,25 +834,26 @@ export function renderCollabSubView(project) {
         <div class="collab-composer-card">
           <div class="collab-form-row">
             <label class="collab-field">
-              <span>变更对象（人员 / 批次）</span>
-              <input type="text" class="input-sm" data-field="collab-target" placeholder="例如：张三（研发部）" value="${esc(form.target_entity || '')}" />
+              <span>涉及对象（人员 / 批次）</span>
+              <input type="text" class="input-sm collab-input" data-field="collab-target" placeholder="例如：郭乐飞（公益四部）" value="${esc(form.target_entity || '')}" />
             </label>
             <label class="collab-field">
-              <span>影响分级</span>
-              <select class="input-sm" data-field="collab-impact">
-                <option value="L1" ${form.impact_level !== 'L0' ? 'selected' : ''}>L1 · 跨模块人工审批</option>
-                <option value="L0" ${form.impact_level === 'L0' ? 'selected' : ''}>L0 · 基础信息静默生效</option>
+              <span>协同类型</span>
+              <select class="input-sm collab-select" data-field="collab-impact">
+                ${!lanGuest ? `<option value="NOTIFY" ${formLvl === 'NOTIFY' ? 'selected' : ''}>变更知会 · 已生效，通知下游跟进</option>` : ''}
+                <option value="L1" ${formLvl === 'L1' ? 'selected' : ''}>协同建议 · 需负责人核对处理</option>
+                ${!lanGuest ? `<option value="L0" ${formLvl === 'L0' ? 'selected' : ''}>仅留档记录 · 无需跟进回执</option>` : ''}
               </select>
             </label>
           </div>
           <label class="collab-field">
-            <span>变更内容与建议方案</span>
-            <textarea class="input-sm" rows="2" data-field="collab-summary" placeholder="例如：航班改签至明晚 20:00 抵达，建议原 2 号接机车移出并改派 5 号车，同时取消当日晚餐。">${esc(form.summary || '')}</textarea>
+            <span>变动说明与跟进要点</span>
+            <textarea class="input-sm collab-textarea" rows="2" data-field="collab-summary" placeholder="例如：已新增工作人员郭乐飞（公益四部），请跟进航班登记、接送机、住宿与餐食安排。">${esc(form.summary || '')}</textarea>
           </label>
-          ${form.impact_level !== 'L0' ? `
+          ${formLvl !== 'L0' ? `
             <div class="collab-mod-checks">
-              <span class="collab-mod-label">需确认的关联模块：</span>
-              ${['master', 'trips', 'transfers', 'rooms', 'meals'].map((m) => {
+              <span class="collab-mod-label">需知会跟进的模块：</span>
+              ${(formLvl === 'NOTIFY' ? ['trips', 'transfers', 'rooms', 'meals'] : ['master', 'trips', 'transfers', 'rooms', 'meals']).map((m) => {
                 const checked = (form.affected_modules || []).includes(m);
                 return `
                   <label class="collab-chk-pill ${checked ? 'is-checked' : ''}">
@@ -846,7 +866,7 @@ export function renderCollabSubView(project) {
           ` : ''}
           <div class="collab-form-foot">
             <button type="button" class="btn-ghost-xs" data-action="collab-toggle-composer">取消</button>
-            <button type="button" class="btn-primary btn-xs" data-action="collab-submit" data-id="${esc(pid)}">提交协同提案</button>
+            <button type="button" class="btn-primary btn-xs" data-action="collab-submit" data-id="${esc(pid)}">${formLvl === 'NOTIFY' ? '发布知会' : '提交协同'}</button>
           </div>
         </div>
       ` : ''}
@@ -854,43 +874,49 @@ export function renderCollabSubView(project) {
       <div class="collab-list">
         ${reqs.length === 0 ? `
           <div class="collab-empty">
-            <p>当前项目暂无跨模块变更提案。</p>
-            <p class="collab-empty-sub">任意模块负责人或 AI 会话发起跨模块变更后，将统一在此流转确认。</p>
+            <p>当前项目暂无变更协同动态。</p>
+            <p class="collab-empty-sub">在汇总表新增或调整人员信息，或通过 AI 对话更新总表后，变动知会自动汇集于此供各模块跟进。</p>
           </div>
-        ` : reqs.map((r) => `
-          <article class="collab-card">
-            <div class="collab-card-top">
-              <div class="collab-card-title-row">
-                <span class="collab-entity">${esc(r.target_entity || '未命名对象')}</span>
-                ${statusBadge(r.status)}
+        ` : reqs.map((r) => {
+          const isNotify = r.impact_level === 'NOTIFY';
+          return `
+            <article class="collab-card">
+              <div class="collab-card-top">
+                <div class="collab-card-title-row">
+                  <span class="collab-entity">${esc(r.target_entity || '未命名对象')}</span>
+                  ${statusBadge(r)}
+                </div>
+                <span class="collab-meta tabular">${esc(r.proposer_name || '系统')} · ${fmtTs(r.created_at)}</span>
               </div>
-              <span class="collab-meta tabular">发起人：${esc(r.proposer_name || '系统')} · ${fmtTs(r.created_at)}</span>
-            </div>
-            <div class="collab-card-summary">${esc(r.summary || '')}</div>
-            <div class="collab-nodes">
-              ${(r.approvals || []).map((ap) => {
-                const mod = ap.module;
-                const canDecide = ap.status === 'pending' && (!lanGuest || getSubTabPerm(mod) === 'edit');
-                return `
-                  <div class="collab-node is-${esc(ap.status)}">
-                    <div class="collab-node-info">
-                      <span class="collab-node-mod">${esc(MODULE_LABELS[mod] || mod)}</span>
-                      <span class="collab-node-state">
-                        ${ap.status === 'approved' ? `已确认（${esc(ap.approver || '负责人')}）` : ap.status === 'rejected' ? `已驳回（${esc(ap.approver || '负责人')}）` : '待负责人确认'}
-                      </span>
-                    </div>
-                    ${canDecide ? `
-                      <div class="collab-node-actions">
-                        <button type="button" class="btn-primary btn-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="approved">同意并同步</button>
-                        <button type="button" class="btn-ghost-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="rejected">驳回</button>
+              <div class="collab-card-summary">${esc(r.summary || '')}</div>
+              <div class="collab-nodes">
+                ${(r.approvals || []).map((ap) => {
+                  const mod = ap.module;
+                  const canDecide = ap.status === 'pending' && (!lanGuest || getSubTabPerm(mod) === 'edit');
+                  const stateTxt = ap.status === 'approved'
+                    ? (isNotify ? `已跟进（${esc(ap.approver || '负责人')}）` : `已处理（${esc(ap.approver || '负责人')}）`)
+                    : ap.status === 'rejected'
+                      ? `已忽略（${esc(ap.approver || '负责人')}）`
+                      : (isNotify ? '待模块跟进' : '待负责人处理');
+                  return `
+                    <div class="collab-node is-${esc(ap.status)}">
+                      <div class="collab-node-info">
+                        <span class="collab-node-mod">${esc(MODULE_LABELS[mod] || mod)}</span>
+                        <span class="collab-node-state">${stateTxt}</span>
                       </div>
-                    ` : ''}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          </article>
-        `).join('')}
+                      ${canDecide ? `
+                        <div class="collab-node-actions">
+                          <button type="button" class="btn-primary btn-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="approved">${isNotify ? '已跟进' : '已处理'}</button>
+                          ${!isNotify ? `<button type="button" class="btn-ghost-xs" data-action="collab-decide" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="rejected">忽略</button>` : ''}
+                        </div>
+                      ` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </article>
+          `;
+        }).join('')}
       </div>
     </div>
   `;
@@ -991,11 +1017,11 @@ export function renderCollabDrawer() {
   if (!project) return '';
   return `
     <div class="slide-drawer-backdrop" data-action="close-collab-drawer">
-      <aside class="slide-drawer" role="dialog" aria-modal="true" aria-label="跨模块审批流">
+      <aside class="slide-drawer" role="dialog" aria-modal="true" aria-label="变更协同流">
         <div class="slide-drawer-head">
           <div>
-            <h3>${esc(project.title)} · 审批流</h3>
-            <span class="meta-caption">任意模块发起变更提案 · 各负责模块一键拍板同步</span>
+            <h3>${esc(project.title)} · 变更协同流</h3>
+            <span class="meta-caption">汇总表变动自动同步知会 · 各模块负责人一键标记已跟进</span>
           </div>
           <button type="button" class="icon-btn" data-action="close-collab-drawer" aria-label="关闭">${icon('close')}</button>
         </div>

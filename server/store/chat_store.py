@@ -447,9 +447,15 @@ class ChatStore:
         thread_id: str = "",
     ) -> dict[str, Any]:
         pid = str(project_id or "").strip()
-        lvl = "L0" if str(impact_level or "").upper() == "L0" else "L1"
+        raw_lvl = str(impact_level or "").strip().upper()
+        if raw_lvl == "L0":
+            lvl = "L0"
+        elif raw_lvl == "NOTIFY":
+            lvl = "NOTIFY"
+        else:
+            lvl = "L1"
         mods = [m for m in (affected_modules or []) if m in VALID_MODULES]
-        if lvl == "L1" and not mods:
+        if lvl in {"L1", "NOTIFY"} and not mods:
             mods = ["trips"]
         now = int(time.time())
         rid = f"cr_{secrets.token_hex(6)}"

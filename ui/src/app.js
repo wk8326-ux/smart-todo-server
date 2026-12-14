@@ -869,8 +869,10 @@ document.addEventListener('click', async (ev) => {
         if (data.logistics_board) {
           state.logisticsBoards[mm.projectId] = data.logistics_board;
         }
+        const savedPid = mm.projectId;
         state.masterEditModal = null;
-        showToast(mm.isNew ? `已新增「${mm.name}」并同步全模块` : `已保存「${mm.name}」并同步全模块`, 'check');
+        showToast(mm.isNew ? `已新增「${mm.name}」并同步知会下游模块` : `已保存「${mm.name}」并同步知会下游模块`, 'check');
+        loadCollabRequests(savedPid);
         render();
       } catch (err) {
         mm.saving = false;
@@ -7510,10 +7512,12 @@ async function sendChatMessage() {
 
   const toolLabels = {
     get_project_overview: '项目态势总览',
-    search_guests: '嘉宾名单检索',
+    search_guests: '汇总表名单检索',
+    search_reference_tables: '项目参考表检索',
+    upsert_master_guest_tool: '汇总表权威写入',
     list_logistics_exceptions: '异常与冲突排查',
     search_project_rules: '项目规则检索',
-    propose_change_request: '起草变更提案',
+    propose_change_request: '发布变更协同',
   };
 
   state.chat.sending = true;
@@ -7624,6 +7628,14 @@ async function sendChatMessage() {
             list.push(payload.assistant_message);
           }
           state.chat.messagesByThread[tid] = list;
+          const tcs = Array.isArray(payload.assistant_message.tool_calls) ? payload.assistant_message.tool_calls : [];
+          const projId = payload.thread?.project_id || state.chat.activeProjectId || '';
+          if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'change_request'))) {
+            loadCollabRequests(projId);
+            if (tcs.some((x) => x && x.kind === 'master_upsert')) {
+              callAppTool('app_get_logistics_board', { task_id: projId }).catch(() => {});
+            }
+          }
         }
         finalApplied = true;
       }
@@ -7693,21 +7705,21 @@ async function submitCollabRequest(projectId) {
         project_id: projectId,
         target_entity: target,
         summary,
-        impact_level: f.impact_level || 'L1',
-        affected_modules: Array.isArray(f.affected_modules) ? f.affected_modules : ['trips'],
+        impact_level: f.impact_level || (isLanGuest() ? 'L1' : 'NOTIFY'),
+        affected_modules: Array.isArray(f.affected_modules) ? f.affected_modules : ['trips', 'transfers', 'rooms', 'meals'],
       }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      showToast(data.error || '提交提案失败', 'alert');
+      showToast(data.error || '发布变更协同失败', 'alert');
       return;
     }
     state.collab.composerOpen = false;
-    state.collab.form = { target_entity: '', summary: '', impact_level: 'L1', affected_modules: ['trips', 'transfers'] };
-    showToast('协同提案已提交', 'check');
+    state.collab.form = { target_entity: '', summary: '', impact_level: isLanGuest() ? 'L1' : 'NOTIFY', affected_modules: ['trips', 'transfers', 'rooms', 'meals'] };
+    showToast('已发布至变更协同流', 'check');
     await loadCollabRequests(projectId);
   } catch (err) {
-    showToast(err?.message || '提交提案失败', 'alert');
+    showToast(err?.message || '发布变更协同失败', 'alert');
   }
 }
 
@@ -7721,7 +7733,7 @@ async function decideCollabRequest(reqId, module, decision) {
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      showToast(data.error || '审批操作失败', 'alert');
+      showToast(data.error || '更新跟进状态失败', 'alert');
       return;
     }
     const updated = data.request;
@@ -7732,10 +7744,10 @@ async function decideCollabRequest(reqId, module, decision) {
       else arr.unshift(updated);
       state.collab.requestsByProject[updated.project_id] = arr;
     }
-    showToast(decision === 'approved' ? '已确认并同步该模块' : '已驳回该模块变更', 'check');
+    showToast(decision === 'approved' ? '已标记该模块已跟进' : '已忽略该条协同建议', 'check');
     render();
   } catch (err) {
-    showToast(err?.message || '审批操作失败', 'alert');
+    showToast(err?.message || '更新跟进状态失败', 'alert');
   }
 }
 

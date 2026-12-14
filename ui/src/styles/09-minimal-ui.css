@@ -1293,6 +1293,51 @@
   background: var(--bg-btn-hover);
 }
 
+/* Wider Slide Drawer & Non-Wrapping Collaboration Feed Layout */
+.slide-drawer {
+  width: min(640px, 94vw);
+}
+.slide-drawer.slide-drawer-wide {
+  width: min(880px, 95vw);
+}
+.slide-drawer .collab-view {
+  padding: 6px 4px 20px;
+}
+.collab-card-top {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.collab-card-title-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.collab-entity {
+  line-height: 1.4;
+}
+.collab-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.collab-meta {
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.6;
+}
+.collab-node-info {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.collab-node-mod {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.collab-node-actions {
+  flex-shrink: 0;
+}
+
 /* Responsive Alignment */
 @media (max-width: 900px) {
   .me-grid {
