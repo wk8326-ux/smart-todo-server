@@ -153,7 +153,8 @@ export const state = {
   dashboard: {
     customizeOpen: false,
     layout: null,
-    direction: 'arrival',
+    direction: 'all',
+    chartDaysByProject: {},
     selectedDayByProject: {},
     selection: null,
     kpiStyle: 'cards',

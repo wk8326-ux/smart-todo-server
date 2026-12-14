@@ -79,6 +79,16 @@ DASHBOARD_WIDGETS = (
     ('kpi_overview', 12), ('risk_radar', 6), ('flight_spline', 6),
     ('transfer_scatter', 6), ('rooms_donut', 6), ('people_meals', 12),
 )
+DASHBOARD_CHARTS = {'line', 'area', 'scatter', 'bar', 'donut', 'table'}
+DASHBOARD_DEFAULT_CHARTS = {'flight_spline': 'area', 'transfer_scatter': 'scatter',
+                            'rooms_donut': 'line', 'people_meals': 'donut'}
+
+
+def _dashboard_widget(wid, enabled, span, chart=None):
+    result = {'id': wid, 'enabled': enabled, 'span': span}
+    if wid in DASHBOARD_DEFAULT_CHARTS:
+        result['chart'] = chart if isinstance(chart, str) and chart in DASHBOARD_CHARTS else DASHBOARD_DEFAULT_CHARTS[wid]
+    return result
 
 
 def dashboard_modules(account: dict, *, is_admin: bool = False) -> list[str]:
@@ -103,7 +113,7 @@ def dashboard_layout(value=None, *, modules=None) -> list[dict]:
         if not isinstance(wid, str) or wid not in allowed or wid in seen:
             continue
         seen.add(wid)
-        result.append({'id': wid, 'enabled': item.get('enabled') is not False,
-                       'span': item.get('span') if item.get('span') in (6, 12) else defaults[wid]})
-    result.extend({'id': wid, 'enabled': True, 'span': span} for wid, span in DASHBOARD_WIDGETS if wid in allowed and wid not in seen)
+        result.append(_dashboard_widget(wid, item.get('enabled') is not False,
+                       item.get('span') if item.get('span') in (6, 12) else defaults[wid], item.get('chart')))
+    result.extend(_dashboard_widget(wid, True, span) for wid, span in DASHBOARD_WIDGETS if wid in allowed and wid not in seen)
     return result

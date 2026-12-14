@@ -11,9 +11,11 @@ import { renderSidebar } from './views/sidebar.js';
 import { renderTodoListHtml, renderTodoView } from './views/todo.js';
 import { accountStorageKey, restoreNavigation, readLocal, writeLocal } from './navigation.js';
 import { defaultDashboardLayout } from './views/dashboard.js';
+import {chartType} from './views/dashboard_charts.js';
 
 let navigationReady = false;
 let dashboardSaveChain = Promise.resolve();
+let dashboardSaveRevision = 0;
 
 const app = new App(
   { name: 'zywoo-node', version: '1.0.0' },
@@ -68,6 +70,9 @@ function handleUnauthorized() {
   state.dashboard.dataByProject = {};
   state.dashboard.layout = null;
   state.dashboard.drillByProject = {};
+  state.dashboard.selectedDayByProject = {};
+  state.dashboard.chartDaysByProject = {};
+  state.dashboard.selection = null;
   navigationReady = false;
   state.moduleSheetByProject = {};
   state.lanAccess = null;
@@ -1368,9 +1373,8 @@ document.addEventListener('click', async (ev) => {
       document.querySelector('[data-action="dash-custom-open"]')?.focus();
       break;
     case 'dash-direction':
-      state.dashboard.direction = target.dataset.dir === 'departure' ? 'departure' : 'arrival';
+      state.dashboard.direction = ['arrival','departure'].includes(target.dataset.dir) ? target.dataset.dir : 'all';
       state.dashboard.selection = null;
-      state.dashboard.chartDays = {...state.dashboard.chartDays, flight:''};
       render();
       break;
     case 'dash-kpi-style':
@@ -1425,7 +1429,8 @@ document.addEventListener('click', async (ev) => {
       state.dashboard.drillByProject[pid] = {module,key,ids:[...new Set(people.map(g=>g.guest_id))],people,label:target.textContent.trim()};
       if (action === 'dash-hotel') {
         state.roomActiveHotelByTask[pid] = target.dataset.hid;
-        if (data.occupancy_day) state.roomSelectedDayByTask[pid] = data.occupancy_day;
+        const day = target.dataset.day || state.dashboard.selectedDayByProject[pid] || data.occupancy_day;
+        if (day) state.roomSelectedDayByTask[pid] = day;
       }
       if (module === 'transfers') {state.transferScatterOpenByTask[pid]=true;state.transferSearch[pid]='';}
       if (module === 'master') {state.masterFilter[pid]='all';state.masterSearch[pid]='';}
@@ -8235,24 +8240,34 @@ async function loadProjectDashboard(projectId) {
 
 
 function saveDashboardLayout() {
+  const revision = ++dashboardSaveRevision;
   const layout = (state.dashboard.layout || []).map(w => ({...w}));
   const owner = accountStorageKey(state.auth, 'dashboard');
   writeLocal(owner, layout);
   state.dashboard.saveStatus = '保存中…';
   dashboardSaveChain = dashboardSaveChain.catch(() => {}).then(async () => {
-    if (owner !== accountStorageKey(state.auth, 'dashboard') || !state.auth.authenticated) return;
+    if (revision !== dashboardSaveRevision || owner !== accountStorageKey(state.auth, 'dashboard') || !state.auth.authenticated) return;
     try {
-      const response = await fetch('/api/dashboard/preferences', {method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({layout})});
+      const response = await fetch('/api/dashboard/preferences', {method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({layout})});
       if (!response.ok) throw new Error('save failed');
-      if (owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存到当前账号';
+      if (revision === dashboardSaveRevision && owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存到当前账号';
     } catch {
-      if (owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存在此设备，服务器暂未保存';
+      if (revision === dashboardSaveRevision && owner === accountStorageKey(state.auth, 'dashboard')) state.dashboard.saveStatus = '已保存在此设备，服务器暂未保存';
     }
-    if (state.dashboard.customizeOpen) render();
+    if (revision === dashboardSaveRevision) render();
   });
 }
 
 document.addEventListener('change', ev => {
+  const wid = ev.target?.dataset?.dashboardChart;
+  if (wid) {
+    const data = state.dashboard.dataByProject[state.activeProjectId];
+    state.dashboard.layout = (state.dashboard.layout || data?.layout || []).map(w=>w.id===wid?{...w,chart:chartType(wid,ev.target.value)}:{...w});
+    state.dashboard.selection = null;
+    saveDashboardLayout();render();
+    document.querySelector(`[data-dashboard-chart="${wid}"]`)?.focus();
+    return;
+  }
   const kind = ev.target?.dataset?.dashboardDate;
   if (!kind) return;
   state.dashboard.selection = null;
@@ -8260,7 +8275,8 @@ document.addEventListener('change', ev => {
     state.dashboard.selectedDayByProject[state.activeProjectId] = ev.target.value;
     loadProjectDashboard(state.activeProjectId);
   } else {
-    state.dashboard.chartDays = {...state.dashboard.chartDays, [kind]:ev.target.value};
+    const pid = state.activeProjectId;
+    state.dashboard.chartDaysByProject[pid] = {...state.dashboard.chartDaysByProject[pid], [kind]:ev.target.value};
     render();
   }
 });
@@ -8268,12 +8284,12 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && state.dashboard.fullscreen) {state.dashboard.fullscreen=false;render();}
 });
 document.addEventListener('keydown', ev => {
-  const node = ev.target?.closest?.('.db-chart [role="button"]');
+  const node = ev.target?.closest?.('.db-chart-interactive [role="button"]');
   if (node && ['Enter',' '].includes(ev.key)) {ev.preventDefault();node.dispatchEvent(new MouseEvent('click',{bubbles:true}));}
   if (!state.dashboard.customizeOpen) return;
   if (ev.key === 'Escape') {state.dashboard.customizeOpen=false;render();document.querySelector('[data-action="dash-custom-open"]')?.focus();}
   if (ev.key === 'Tab') {
-    const controls = [...document.querySelectorAll('.db-customizer button:not([disabled])')];
+    const controls = [...document.querySelectorAll('.db-customizer button:not([disabled]), .db-customizer select')];
     const at = controls.indexOf(document.activeElement);
     if (ev.shiftKey && at <= 0) {ev.preventDefault();controls.at(-1)?.focus();}
     else if (!ev.shiftKey && at === controls.length-1) {ev.preventDefault();controls[0]?.focus();}

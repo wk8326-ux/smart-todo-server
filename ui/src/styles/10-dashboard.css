@@ -45,6 +45,22 @@ body { font-variant-numeric: tabular-nums; }
 .db-chart g[role="button"] { cursor: pointer; }
 .db-chart g[role="button"]:focus { outline: none; }
 .db-chart g[role="button"]:focus-visible circle:last-of-type { stroke: var(--text-1); stroke-width: 3; }
+.db-chart-interactive g[role="button"] { cursor: pointer; }
+.db-chart-interactive g[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.db-chart-interactive text { pointer-events: none; }
+.db-chart-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; font-size: 11px; color: var(--text-2); }
+.db-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.db-chart-legend i { width: 7px; height: 7px; border-radius: 2px; }
+.db-chart-picker select:focus-visible, .db-date select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.db-people-chart { min-width: 0; }
+.db-data-table { overflow: auto; max-height: 360px; margin: 14px 0; font-size: 11px; }
+.db-data-table table { width: 100%; border-collapse: collapse; }
+.db-data-table th, .db-data-table td { padding: 7px 8px; text-align: left; white-space: nowrap; font-weight: 400; }
+.db-data-table th { color: var(--text-2); }
+.db-data-table thead { position: sticky; top: 0; background: var(--bg-card); }
+.db-data-table tbody tr:nth-child(odd) { background: var(--bg-surface); }
+.db-details { max-height: 430px; overflow-y: auto; }
+.db-hotels { margin-top: 16px; }
 .db-chart .db-bubble-label { fill: var(--bg-canvas); font-weight: 700; font-size: 9px; pointer-events: none; }
 .db-date { color: var(--text-3); font-size: 11px; display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .db-date select, .db-date input { min-width: 0; max-width: 150px; background: var(--bg-surface); color: var(--text-2); border: 0; padding: 5px; border-radius: 5px; font: inherit; color-scheme: dark; }

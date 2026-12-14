@@ -1,29 +1,19 @@
 import { icon } from '../icons.js';
 import { esc, state } from '../state.js';
+import {chartPicker, chartType, DEFAULT_CHARTS, renderChart, palette} from './dashboard_charts.js';
 
 export const WIDGETS = [
   ['kpi_overview','全局就绪总览',12],['risk_radar','风险与待办雷达',6],
   ['flight_spline','航班波峰曲线',6],['transfer_scatter','接送机运力分布',6],
   ['rooms_donut','住宿水位结构',6],['people_meals','人员构成与餐食忌口',12],
 ];
-export const defaultDashboardLayout = modules => WIDGETS.filter(([id]) => id === 'kpi_overview' || id === 'risk_radar' || id === 'flight_spline' && modules.includes('trips') || id === 'transfer_scatter' && modules.includes('transfers') || id === 'rooms_donut' && modules.includes('rooms') || id === 'people_meals' && modules.some(m => ['master','meals'].includes(m))).map(([id,,span])=>({id,enabled:true,span}));
+export const defaultDashboardLayout = modules => WIDGETS.filter(([id]) => id === 'kpi_overview' || id === 'risk_radar' || id === 'flight_spline' && modules.includes('trips') || id === 'transfer_scatter' && modules.includes('transfers') || id === 'rooms_donut' && modules.includes('rooms') || id === 'people_meals' && modules.some(m => ['master','meals'].includes(m))).map(([id,,span])=>({id,enabled:true,span,...(DEFAULT_CHARTS[id]?{chart:DEFAULT_CHARTS[id]}:{})}));
 const n = v => Math.max(0, Number(v) || 0);
 const empty = text => `<p class="db-empty">${esc(text)}</p>`;
 const attrs = (action, extra={}) => `data-action="${action}" ${Object.entries(extra).map(([k,v])=>`data-${k}="${esc(String(v))}"`).join(' ')}`;
 const btn = (label,action,extra={}, cls='') => `<button type="button" class="db-btn ${cls}" ${attrs(action,extra)}>${label}</button>`;
 const progress = (value,color='var(--accent)') => `<span class="db-track"><span style="width:${Math.min(100,n(value))}%;background:${color}"></span></span>`;
 const jump = (label,key,cls='') => btn(esc(label),'dash-drill',{key},cls);
-const colors = ['var(--accent)','var(--db-info)','var(--db-violet)','var(--text-3)'];
-
-function donut(parts, label, keyPrefix) {
-  const total = parts.reduce((sum,p)=>sum+n(p.count),0);
-  let offset=0;
-  const arcs = parts.map((p,i)=>{
-    const fraction=total?n(p.count)/total:0, start=offset; offset+=fraction*100;
-    return `<circle cx="80" cy="80" r="59" pathLength="100" fill="none" stroke="${colors[i%colors.length]}" stroke-width="13" stroke-dasharray="${fraction*100} ${100-fraction*100}" stroke-dashoffset="${-start}" transform="rotate(-90 80 80)"/>`;
-  }).join('');
-  return `<div class="db-donut-wrap"><svg class="db-donut" viewBox="0 0 160 160" role="img" aria-label="${esc(parts.map(p=>`${p.label} ${n(p.count)}`).join('，'))}"><circle cx="80" cy="80" r="59" fill="none" stroke="var(--bg-surface)" stroke-width="13"/>${arcs}<text x="80" y="80" class="db-donut-number">${total}</text><text x="80" y="102" class="db-donut-label">${esc(label)}</text></svg><div class="db-legend">${parts.map((p,i)=>btn(`<i style="background:${colors[i%colors.length]}"></i><span>${esc(p.label)}</span><strong>${n(p.count)}</strong>`,keyPrefix?'dash-drill':'dash-room-segment',keyPrefix?{key:keyPrefix+p.key}:{key:p.key},'db-legend-row')).join('')}</div></div>`;
-}
 
 function kpis(d) {
   const k=d.kpi, mods=d.modules || [];
@@ -42,59 +32,94 @@ function risks(d) {
   if(mods.includes('trips'))rows.push(['多航段待核对',k.multileg_review_count,'trips:multileg']);
   return `<h2>风险与待办雷达</h2><div class="db-risks">${rows.map(([label,count,key])=>btn(`<span>${label}</span><strong class="${n(count)?'db-warning':''}">${n(count)}</strong>`,'dash-drill',{key},'db-risk')).join('')}</div>${details(d,'conflicts')}`;
 }
+const chartFor = (id,d) => chartType(id,(state.dashboard.layout||d.layout)?.find(w=>w.id===id)?.chart);
+const stamp = (day,time='00:00') => Date.parse(day+'T'+time+':00Z');
+const shortDay = day => day.slice(5).replace('-','/');
+function cycleDays(days) {
+  if(!days.length)return [];
+  const start=stamp(days[0]),end=stamp(days.at(-1)),length=Math.round((end-start)/86400000)+1;
+  if(!Number.isFinite(length)||length<1||length>3661)return days;
+  return Array.from({length},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
+}
 function dateControls(d,widget,days) {
-  const saved=state.dashboard.chartDays?.[widget];
-  const day=days.includes(saved)?saved:days[0]||'';
-  return {day,html:days.length>1?`<label class="db-date">日期<select aria-label="${widget==='flight'?'航班':'接送'}日期" data-dashboard-date="${widget}">${days.map(v=>`<option ${v===day?'selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select></label>`:`<span class="db-caption">${esc(day||'尚无日期')}</span>`};
+  const saved=widget==='rooms'?state.dashboard.selectedDayByProject[d.project_id]:state.dashboard.chartDaysByProject?.[d.project_id]?.[widget];
+  const day=days.includes(saved)?saved:'';
+  return {day,html:`<label class="db-date">范围<select aria-label="${{flight:'航班',transfer:'接送',rooms:'住宿'}[widget]}范围" data-dashboard-date="${widget}"><option value="" ${!day?'selected':''}>全周期${days.length?' · '+days.length+'天':''}</option>${days.map(v=>`<option ${v===day?'selected':''} value="${esc(v)}">${esc(v)}</option>`).join('')}</select></label>`};
 }
 function flight(d) {
-  const dir=state.dashboard.direction, data=d[dir==='departure'?'departure_peaks':'arrival_peaks']||[];
-  const {day,html}=dateControls(d,'flight',[...new Set(data.map(p=>p.date))].sort());
-  const records=data.filter(p=>p.date===day);
-  const first=Math.min(...records.map(p=>Number(p.hour.slice(0,2)))), last=Math.max(...records.map(p=>Number(p.hour.slice(0,2))));
-  const peaks=records.length?Array.from({length:last-first+1},(_,i)=>records.find(p=>Number(p.hour.slice(0,2))===first+i)||{date:day,hour:String(first+i).padStart(2,'0')+':00',count:0,flights:[]}):[];
-  const top=`<div class="db-section-top"><h2>航班波峰曲线</h2><div class="db-inline">${btn('去程','dash-direction',{dir:'arrival'},dir==='arrival'?'is-active':'')}${btn('返程','dash-direction',{dir:'departure'},dir==='departure'?'is-active':'')}</div></div><div class="db-section-top"><span class="db-caption">${dir==='arrival'?'抵达':'离港'}人数 · 点击时段看名单</span>${html}</div>`;
-  if(!peaks.length)return top+empty('暂无有效航班时刻');
-  const max=Math.max(1,...peaks.map(p=>n(p.count)));
-  const hours=peaks.map(p=>Number(p.hour.slice(0,2))), lo=Math.max(0,Math.min(...hours)-1), hi=Math.min(23,Math.max(...hours)+1);
-  const points=peaks.map((p,i)=>({x:42+(hours[i]-lo)/Math.max(1,hi-lo)*458,y:156-n(p.count)/max*120,p}));
-  let path=`M ${points[0].x} ${points[0].y}`;
-  for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i],mid=(a.x+b.x)/2;path+=` C ${mid} ${a.y}, ${mid} ${b.y}, ${b.x} ${b.y}`;}
-  const area=path+` L ${points.at(-1).x} 156 L ${points[0].x} 156 Z`;
-  return top+`<svg class="db-chart" viewBox="0 0 540 196" aria-label="${esc(day)}航班波峰"><path d="${area}" fill="var(--accent-bg)"/><path d="${path}" stroke="var(--accent)" stroke-width="2" fill="none"/>${[0,max].map(v=>`<text x="28" y="${160-v/max*120}" text-anchor="end">${v}</text>`).join('')}${points.map(({x,y,p},i)=>`<g role="button" tabindex="0" aria-label="${esc(p.hour)} ${p.count} 人，展开班次" ${attrs('dash-select',{kind:'flight',key:dir+'|'+day+'|'+p.hour})}><circle cx="${x}" cy="${y}" r="15" fill="transparent"/><circle cx="${x}" cy="${y}" r="4" fill="var(--accent)"/><text x="${x}" y="${y-13}" text-anchor="middle">${p.count}</text>${(i%Math.max(1,Math.ceil(points.length/5))===0&&points.length-1-i>=Math.ceil(points.length/5))||i===points.length-1?`<text x="${x}" y="184" text-anchor="middle">${esc(p.hour)}</text>`:''}</g>`).join('')}</svg><div class="db-point-list">${records.map(p=>btn(`${esc(p.hour)} · ${p.count}人`,'dash-select',{kind:'flight',key:dir+'|'+day+'|'+p.hour},'db-chip')).join('')}</div>`+details(d,'flight');
+  const dir=state.dashboard.direction||'all',type=chartFor('flight_spline',d);
+  const directions=dir==='all'?['arrival','departure']:[dir];
+  const peaks=directions.flatMap(direction=>(d[direction+'_peaks']||[]).map(p=>({...p,direction})));
+  const days=cycleDays([...new Set(peaks.map(p=>p.date))].sort());
+  const {day,html}=dateControls(d,'flight',days);
+  const series=directions.map((direction,i)=>({label:direction==='arrival'?'去程抵达':'返程离港',color:palette[direction==='arrival'?0:1]}));
+  let buckets;
+  if(day) {
+    buckets=Array.from({length:24},(_,hour)=>({label:day+' '+String(hour).padStart(2,'0')+':00',tick:String(hour).padStart(2,'0')+':00',key:String(hour).padStart(2,'0')+':00',date:day}));
+  } else if(days.length) {
+    buckets=cycleDays(days).map(date=>({label:date,tick:shortDay(date),key:'all',date}));
+  } else buckets=[];
+  const rows=buckets.map(b=>{const values=directions.map(direction=>peaks.filter(p=>p.date===b.date&&p.direction===direction&&(!day||p.hour===b.key)).reduce((sum,p)=>sum+n(p.count),0));return {...b,values,value:values.reduce((a,b)=>a+b,0),x:stamp(b.date,day?b.key:'00:00'),extra:{kind:'flight',key:dir+'|'+b.date+'|'+b.key}};});
+  const donutRows=directions.map((direction,i)=>({label:series[i].label,value:peaks.filter(p=>p.direction===direction&&(!day||p.date===day)).reduce((sum,p)=>sum+n(p.count),0),color:series[i].color,extra:{kind:'flight',key:direction+'|'+(day||'all')+'|all'}}));
+  return `<div class="db-section-top"><h2>航班波峰曲线</h2>${chartPicker('flight_spline',type)}</div><div class="db-section-top"><div class="db-inline">${[['all','去返程'],['arrival','去程'],['departure','返程']].map(([key,label])=>btn(label,'dash-direction',{dir:key},dir===key?'is-active':'')).join('')}</div>${html}</div><p class="db-caption">${day?'按小时':'全周期按日期'} · 人次（去返程分别计入） · 点击节点看班次</p>`+renderChart({type,rows,series,unit:'人次',donutRows,ariaLabel:'航班'+(day||'全周期')})+details(d,'flight');
 }
 function scatter(d) {
-  const data=d.transfer_scatter_points||[];
-  const {day,html}=dateControls(d,'transfer',[...new Set(data.map(p=>p.date))].sort());
-  const points=data.filter(p=>p.date===day);
-  const clock=p=>{const m=/^(\d{2}):(\d{2})/.exec(p.depart_time||p.time);return m?Number(m[1])+Number(m[2])/60:null;};
-  const times=points.map(clock).filter(v=>v!==null),lo=Math.min(8,...times),hi=Math.max(22,...times),max=Math.max(1,...points.map(p=>p.count));
-  const shade=p=>p.status==='conflict'?'var(--danger)':p.assigned?'var(--ok-text)':'var(--db-violet)';
-  return `<div class="db-section-top"><h2>接送机运力分布</h2>${html}</div><p class="db-caption">绿：已安排 · 红：超载/撞车 · 紫：待并散客</p>${!points.length?empty('暂无接送批次'):`<svg class="db-chart" viewBox="0 0 540 204" aria-label="接送时段与批次人数">${[0,max].map(v=>`<text x="28" y="${163-v/max*120}" text-anchor="end">${v}</text>`).join('')}${[lo,(lo+hi)/2,hi].map(h=>`<text x="${48+(h-lo)/(hi-lo)*442}" y="194" text-anchor="middle">${String(Math.floor(h)).padStart(2,'0')}:00</text>`).join('')}${points.filter(p=>clock(p)!==null).map(p=>`<g tabindex="0" role="button" aria-label="${esc(p.code)} ${p.count} 人 ${esc(p.vehicle)}" ${attrs('dash-select',{kind:'transfer',key:p.id})}><circle cx="${48+(clock(p)-lo)/(hi-lo)*442}" cy="${160-p.count/max*120}" r="${Math.max(9,Math.sqrt(p.count/max)*19)}" fill="${shade(p)}" fill-opacity=".66"/><text x="${48+(clock(p)-lo)/(hi-lo)*442}" y="${164-p.count/max*120}" text-anchor="middle" class="db-bubble-label">${p.count}</text></g>`).join('')}</svg><div class="db-point-list">${points.map(p=>btn(`${esc(p.depart_time||p.time||'时刻待定')} · ${esc(p.code)} · ${p.count}人`,'dash-select',{kind:'transfer',key:p.id},'db-chip')).join('')}</div>`}${details(d,'transfer')}`;
+  const type=chartFor('transfer_scatter',d),data=d.transfer_scatter_points||[];
+  const days=cycleDays([...new Set(data.map(p=>p.date))].sort());
+  const {day,html}=dateControls(d,'transfer',days),points=data.filter(p=>!day||p.date===day);
+  const status=p=>p.status==='conflict'?'conflict':p.assigned?'assigned':'pending';
+  const statusRows=[['assigned','已安排','var(--ok-text)'],['conflict','超载 / 撞车','var(--danger)'],['pending','待派车 / 待并散客','var(--db-violet)']];
+  const series=statusRows.map(([,label,color])=>({label,color}));
+  const clock=p=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.depart_time||p.time||'')?p.depart_time||p.time:'';
+  const scatterRows=points.filter(p=>clock(p)).map(p=>({label:p.date+' '+clock(p)+' '+p.code+' · '+(p.vehicle||'待派车')+' · '+(p.direction==='arrival'?'接机':'送机')+' · '+statusRows.find(([key])=>key===status(p))[1],tick:day?clock(p):shortDay(p.date),x:stamp(p.date,clock(p)),value:p.count,color:statusRows.find(([key])=>key===status(p))[2],extra:{kind:'transfer',key:p.id}})).sort((a,b)=>a.x-b.x);
+  const buckets=day?Array.from({length:24},(_,hour)=>({date:day,time:String(hour).padStart(2,'0')+':00'})):days.map(date=>({date,time:''}));
+  const grouped=buckets.map(({date,time})=>{const values=statusRows.map(([key])=>points.filter(p=>p.date===date&&status(p)===key&&(!time||clock(p).slice(0,2)===time.slice(0,2))).reduce((sum,p)=>sum+n(p.count),0));return {label:date+(time?' '+time:''),tick:time||shortDay(date),x:stamp(date,time||'00:00'),values,value:values.reduce((a,b)=>a+b,0),extra:{kind:'transfer-day',key:date+(time?'|'+time:'')}};});
+  const tableRows=points.map(p=>({label:p.date+' '+(clock(p)||'时刻待定')+' '+p.code+' · '+(p.vehicle||'待派车')+' · '+statusRows.find(([key])=>key===status(p))[1],value:p.count,extra:{kind:'transfer',key:p.id}}));
+  const donutRows=statusRows.map(([key,label,color])=>({label,color,value:points.filter(p=>status(p)===key).reduce((sum,p)=>sum+n(p.count),0),extra:{kind:'transfer-status',key:key+'|'+(day||'all')}}));
+  return `<div class="db-section-top"><h2>接送机运力分布</h2>${chartPicker('transfer_scatter',type)}</div><div class="db-section-top"><span class="db-caption">${day?'单日时段':'全周期日期与时段'} · 人次 · 点击看批次</span>${html}</div>`+renderChart({type,rows:type==='scatter'?scatterRows:type==='table'?tableRows:grouped,series:['scatter','table'].includes(type)?[{label:'绿：已安排 · 红：超载/撞车 · 紫：待安排',color:'var(--text-3)'}]:series,unit:'人次',donutRows,ariaLabel:'接送机'+(day||'全周期')})+(points.some(p=>!clock(p))?`<p class="db-caption">以下批次时刻待定，未放入时间散点图</p><div class="db-point-list">${points.filter(p=>!clock(p)).map(p=>btn(esc(p.date+' '+p.code+' · '+p.count+'人'),'dash-select',{kind:'transfer',key:p.id},'db-chip')).join('')}</div>`:'')+details(d,'transfer')+details(d,'transfer-day')+details(d,'transfer-status');
 }
 function rooms(d) {
-  const day=d.occupancy_day,hotels=d.hotels||[];
-  return `<div class="db-section-top"><h2>住宿水位结构</h2><label class="db-date">住宿夜<input type="date" aria-label="住宿统计日期" data-dashboard-date="rooms" value="${esc(day||'')}"/></label></div><p class="db-caption">${esc(day||'暂无住宿日期')} 当晚床位 · 已分房按有效人员去重</p><div class="db-room-layout">${donut(d.room_waterline||[],'床位','')}<div class="db-hotels">${hotels.map(h=>`<button type="button" class="db-hotel" ${attrs('dash-hotel',{hid:h.id})}><span class="db-hotel-top"><span>${esc(h.name)}</span><strong>${h.occupied_beds}/${h.inventory_beds} 床</strong></span>${progress(h.pct,'var(--ok-text)')}<span class="db-hotel-sub">${h.inventory_rooms} 房 · 待入住 ${h.awaiting_beds} · ${h.closed?'已封账':'未封账'}${h.overbooked_beds?' · 超额 '+h.overbooked_beds:''}</span></button>`).join('')||empty('尚未录入酒店房间库存')}</div></div>${details(d,'rooms')}`;
+  const type=chartFor('rooms_donut',d),timeline=d.room_timeline||[];
+  const {day,html}=dateControls(d,'rooms',timeline.map(p=>p.date));
+  const facts=timeline.filter(p=>!day||p.date===day),unit=day?'床':'床晚';
+  const segments=[['checked_in_beds','已分入住中','checked_in'],['awaiting_beds','已分待入住','awaiting'],['available_beds','空余可调床位','available'],['reserved_beds','预留床位','reserved']];
+  const donutRows=segments.map(([field,label,key],i)=>({label,value:facts.reduce((sum,p)=>sum+n(p[field]),0),color:palette[i],extra:{kind:'rooms',key:key+'|'+(day||'all')}}));
+  const rows=facts.map(p=>({label:p.date,tick:shortDay(p.date),x:stamp(p.date),value:p.occupied_beds,values:[p.occupied_beds,p.inventory_beds],extra:{kind:'room-night',key:p.date}}));
+  const hotels=(d.hotels||[]).map(h=>{const nights=facts.flatMap(p=>p.hotels||[]).filter(p=>p.id===h.id);const sum=field=>nights.reduce((s,p)=>s+n(p[field]),0);return {...h,occupied_beds:sum('occupied_beds'),inventory_beds:sum('inventory_beds'),awaiting_beds:sum('awaiting_beds'),closed_nights:nights.filter(p=>p.closed).length,overbooked_beds:sum('overbooked_beds'),pct:100*sum('occupied_beds')/Math.max(1,sum('inventory_beds'))};});
+  return `<div class="db-section-top"><h2>住宿水位结构</h2>${chartPicker('rooms_donut',type)}</div><div class="db-section-top"><span class="db-caption">${day?day+' 当晚':`全周期 ${facts.length} 天`} · ${type==='donut'?'结构按'+unit+'累计':'逐晚床位'}</span>${html}</div>${d.room_timeline_warning?`<p class="db-error">${esc(d.room_timeline_warning)}</p>`:''}`+renderChart({type,rows,series:[{label:'已安排床位',color:palette[0]},{label:'库存床位',color:palette[3]}],unit:'床',donutRows,donutUnit:unit,ariaLabel:'住宿'+(day||'全周期')})+`<div class="db-hotels">${hotels.map(h=>`<button type="button" class="db-hotel" ${attrs('dash-hotel',{hid:h.id,day})}><span class="db-hotel-top"><span>${esc(h.name)}</span><strong>${h.occupied_beds}/${h.inventory_beds} ${unit}</strong></span>${progress(h.pct,'var(--ok-text)')}<span class="db-hotel-sub">${n(h.inventory_rooms)} 房 · 待入住 ${h.awaiting_beds} ${unit} · ${h.closed_nights?'封账 '+h.closed_nights+' 天':'未封账'}${h.overbooked_beds?' · 超额 '+h.overbooked_beds+' '+unit:''}</span></button>`).join('')||empty('尚未录入酒店房间库存')}</div>`+details(d,'rooms')+details(d,'room-night');
 }
 function people(d) {
-  const demo=d.demographics, k=d.kpi;
-  return `<h2>人员构成与餐食忌口</h2><div class="db-people-layout">${demo?donut(demo.people_split||[],'有效人员','master:'):''}${demo?`<div class="db-departments"><div class="db-section-top"><h3>部门 Top 8</h3><span class="db-caption">金：客户 · 紫：工作人员</span></div>${(demo.top_depts||[]).map(p=>`<button type="button" class="db-department" title="客户 ${n(p.clients)} · 工作人员 ${n(p.staff)}" aria-label="${esc(p.name)}，共${p.count}人，客户${n(p.clients)}，工作人员${n(p.staff)}" ${attrs('dash-drill',{key:'master:dept:'+p.name})}><span class="db-dept-label"><span title="${esc(p.name)}">${esc(p.name)}</span><strong>${p.count}</strong></span><span class="db-dept-track"><i style="width:${100*n(p.clients)/Math.max(1,...demo.top_depts.map(d=>n(d.count)))}%;background:var(--accent)"></i><i style="width:${100*n(p.staff)/Math.max(1,...demo.top_depts.map(d=>n(d.count)))}%;background:var(--db-violet)"></i></span></button>`).join('')||empty('暂无部门数据')}</div>`:''}${(d.modules||[]).includes('meals')?`<div class="db-meal-summary"><h3>餐食安排</h3>${jump('待排桌 '+n(k.meal_pending_count)+' 人','meals:pending','db-meal-pending')}<p class="db-caption">特殊忌口 · 同一人员可有多项</p><div class="db-diets">${(d.diet_breakdown||[]).map(p=>jump(p.label+' '+p.count,'meals:diet:'+p.label,'db-chip')).join('')||empty('暂无特殊忌口')}</div></div>`:''}</div>`;
+  const demo=d.demographics, k=d.kpi, type=chartFor('people_meals',d);
+  const rows=(demo?.people_split||[]).map((p,i)=>({label:p.label,value:p.count,color:palette[i],action:'dash-drill',extra:{key:'master:'+p.key}}));
+  return `<div class="db-section-top"><h2>人员构成与餐食忌口</h2>${demo?chartPicker('people_meals',type):''}</div><div class="db-people-layout">${demo?`<div class="db-people-chart"><p class="db-caption">人员类别 · 人数</p>${renderChart({type,rows,unit:'人',categorical:true,ariaLabel:'人员构成'})}</div>`:''}${demo?`<div class="db-departments"><div class="db-section-top"><h3>部门 Top 8</h3><span class="db-caption">金：客户 · 紫：工作人员</span></div>${(demo.top_depts||[]).map(p=>`<button type="button" class="db-department" title="客户 ${n(p.clients)} · 工作人员 ${n(p.staff)}" aria-label="${esc(p.name)}，共${p.count}人，客户${n(p.clients)}，工作人员${n(p.staff)}" ${attrs('dash-drill',{key:'master:dept:'+p.name})}><span class="db-dept-label"><span title="${esc(p.name)}">${esc(p.name)}</span><strong>${p.count}</strong></span><span class="db-dept-track"><i style="width:${100*n(p.clients)/Math.max(1,...demo.top_depts.map(d=>n(d.count)))}%;background:var(--accent)"></i><i style="width:${100*n(p.staff)/Math.max(1,...demo.top_depts.map(d=>n(d.count)))}%;background:var(--db-violet)"></i></span></button>`).join('')||empty('暂无部门数据')}</div>`:''}${(d.modules||[]).includes('meals')?`<div class="db-meal-summary"><h3>餐食安排</h3>${jump('待排桌 '+n(k.meal_pending_count)+' 人','meals:pending','db-meal-pending')}<p class="db-caption">特殊忌口 · 同一人员可有多项</p><div class="db-diets">${(d.diet_breakdown||[]).map(p=>jump(p.label+' '+p.count,'meals:diet:'+p.label,'db-chip')).join('')||empty('暂无特殊忌口')}</div></div>`:''}</div>`;
 }
 export function dashboardDetails(d,kind,key) {
   if(kind==='flight') {
     const [dir,day,hour]=key.split('|');
-    const peak=(d[dir==='departure'?'departure_peaks':'arrival_peaks']||[]).find(p=>p.date===day&&p.hour===hour);
-    return {title:`${day} ${hour} · ${peak?.count||0} 人`,groups:(peak?.flights||[]).map(p=>({title:p.code+' '+p.time,guests:p.guests}))};
+    const dirs=dir==='all'?['arrival','departure']:[dir];
+    const peaks=dirs.flatMap(direction=>(d[direction+'_peaks']||[]).filter(p=>(day==='all'||p.date===day)&&(hour==='all'||p.hour===hour)).map(p=>({...p,direction})));
+    return {title:`${day==='all'?'全周期':day} ${hour==='all'?'':hour} · ${peaks.reduce((sum,p)=>sum+n(p.count),0)} 人次`,groups:peaks.flatMap(p=>(p.flights||[]).map(f=>({title:p.date+' '+(p.direction==='arrival'?'抵达':'离港')+' '+f.code+' '+f.time,guests:f.guests})))};
+  }
+  if(kind==='transfer-day'||kind==='transfer-status') {
+    const [status,day,hour]=kind==='transfer-status'?key.split('|'):['all',...key.split('|')];
+    const points=(d.transfer_scatter_points||[]).filter(p=>(day==='all'||p.date===day)&&(!hour||(p.depart_time||p.time||'').slice(0,2)===hour.slice(0,2))&&(status==='all'||(p.status==='conflict'?'conflict':p.assigned?'assigned':'pending')===status));
+    return {title:(day==='all'?'全周期':day)+' · '+points.reduce((sum,p)=>sum+n(p.count),0)+' 人次',groups:points.map(p=>({title:p.date+' '+(p.depart_time||p.time||'时刻待定')+' '+p.code+' · '+p.vehicle+' · '+(p.direction==='arrival'?'接机':'送机'),guests:p.guests}))};
   }
   if(kind==='transfer') {
     const p=(d.transfer_scatter_points||[]).find(p=>p.id===key);
     return {title:p?`${p.code} · ${p.vehicle} · ${p.count} 人`: '批次不存在',groups:p?[{title:`${p.date} ${p.depart_time||p.time||'时刻待定'} · ${p.direction==='arrival'?'接机':'送机'} · ${p.station}${p.overcapacity?' · 超载：拼车 '+p.pooled_riders+' / '+p.seats+' 座':''}${p.schedule_conflict?' · 车辆时段冲突':''}`,guests:p.guests}]:[]};
   }
   if(kind==='conflicts') return {title:'数据冲突告警',groups:(d.conflict_details||[]).map(c=>({title:c.desc,guests:[]}))};
+  if(kind==='room-night') {
+    const night=(d.room_timeline||[]).find(p=>p.date===key);
+    return {title:key+' · 当晚床位',groups:(night?.hotels||[]).map(h=>({title:`${h.name} · 已安排 ${h.occupied_beds}/${h.inventory_beds} 床 · 待入住 ${h.awaiting_beds} · 空余 ${h.available_beds}${h.closed?' · 已封账':''}`,guests:[],hotel:h.id,day:key}))};
+  }
   if(kind==='rooms') {
+    const [segment,day]=key.split('|');
     const labels={checked_in:'已分入住中',awaiting:'已分待入住',available:'空余可调床位',reserved:'预留床位'};
-    const field={checked_in:'checked_in_beds',awaiting:'awaiting_beds',available:'available_beds',reserved:'reserved_beds'}[key];
-    return {title:`${d.occupancy_day||'暂无日期'} · ${labels[key]||''}`,groups:(d.hotels||[]).map(h=>({title:`${h.name} · ${n(h[field])} 床${h.closed?' · 已封账':''}`,guests:[]}))};
+    const field={checked_in:'checked_in_beds',awaiting:'awaiting_beds',available:'available_beds',reserved:'reserved_beds'}[segment];
+    const facts=(d.room_timeline||[]).filter(p=>day==='all'||p.date===day);
+    return {title:`${day==='all'?'全周期':day} · ${labels[segment]||''}`,groups:facts.flatMap(p=>(p.hotels||[]).map(h=>({title:`${p.date} ${h.name} · ${n(h[field])} 床${h.closed?' · 已封账':''}`,guests:[],hotel:h.id,day:p.date})))};
   }
   return {title:'',groups:[]};
 }
@@ -102,12 +127,12 @@ function details(d,kind) {
   const sel=state.dashboard.selection;
   if(!sel||sel.kind!==kind)return '';
   const content=dashboardDetails(d,kind,sel.key);
-  return `<div class="db-details" aria-live="polite"><div class="db-section-top"><strong>${esc(content.title)}</strong>${btn('收起','dash-select',{kind:'',key:''})}</div>${content.groups.map(g=>`<div class="db-detail-group"><span>${esc(g.title)}</span><div class="db-name-list">${(g.guests||[]).map(p=>`<span title="${esc(p.dept||'')}">${esc(p.name)}</span>`).join('')}</div></div>`).join('')}</div>`;
+  return `<div class="db-details" aria-live="polite"><div class="db-section-top"><strong>${esc(content.title)}</strong>${btn('收起','dash-select',{kind:'',key:''})}</div>${content.groups.map(g=>`<div class="db-detail-group"><span>${esc(g.title)}</span>${g.hotel?btn('查看酒店','dash-hotel',{hid:g.hotel,day:g.day},'db-chip'):''}<div class="db-name-list">${(g.guests||[]).map(p=>`<span title="${esc(p.dept||'')}">${esc(p.name)}</span>`).join('')}</div></div>`).join('')}</div>`;
 }
 function customizer(d) {
   if(!state.dashboard.customizeOpen)return '';
   const layout=state.dashboard.layout||d.layout||[];
-  return `<div class="db-drawer-backdrop" data-action="dash-custom-close"><aside class="db-customizer" role="dialog" aria-modal="true" aria-label="自定义看板" data-dashboard-drawer><div class="db-section-top"><h2>自定义看板</h2>${btn('关闭','dash-custom-close')}</div><p class="db-caption">按当前账号保存，权限变化后自动过滤。</p><div class="db-custom-list">${layout.map((w,i)=>`<div class="db-custom-row"><button type="button" class="db-widget-toggle" aria-pressed="${w.enabled}" ${attrs('dash-layout',{op:'toggle',wid:w.id})}>${icon(w.enabled?'check':'plus')}<span>${esc(WIDGETS.find(x=>x[0]===w.id)?.[1]||w.id)}</span></button><div class="db-inline">${btn('↑','dash-layout',{op:'up',wid:w.id},i===0?'is-disabled':'')}${btn('↓','dash-layout',{op:'down',wid:w.id},i===layout.length-1?'is-disabled':'')}${btn(w.span===12?'通栏':'半宽','dash-layout',{op:'span',wid:w.id})}</div></div>`).join('')}</div><p class="db-caption" role="status">${esc(state.dashboard.saveStatus||'')}</p>${btn('恢复默认','dash-layout',{op:'reset'})}</aside></div>`;
+  return `<div class="db-drawer-backdrop" data-action="dash-custom-close"><aside class="db-customizer" role="dialog" aria-modal="true" aria-label="自定义看板" data-dashboard-drawer><div class="db-section-top"><h2>自定义看板</h2>${btn('关闭','dash-custom-close')}</div><p class="db-caption">按当前账号保存，权限变化后自动过滤。</p><div class="db-custom-list">${layout.map((w,i)=>`<div class="db-custom-row"><button type="button" class="db-widget-toggle" aria-pressed="${w.enabled}" ${attrs('dash-layout',{op:'toggle',wid:w.id})}>${icon(w.enabled?'check':'plus')}<span>${esc(WIDGETS.find(x=>x[0]===w.id)?.[1]||w.id)}</span></button><div class="db-inline">${btn('↑','dash-layout',{op:'up',wid:w.id},i===0?'is-disabled':'')}${btn('↓','dash-layout',{op:'down',wid:w.id},i===layout.length-1?'is-disabled':'')}${btn(w.span===12?'通栏':'半宽','dash-layout',{op:'span',wid:w.id})}${DEFAULT_CHARTS[w.id]?chartPicker(w.id,w.chart):''}</div></div>`).join('')}</div><p class="db-caption" role="status">${esc(state.dashboard.saveStatus||'')}</p>${btn('恢复默认','dash-layout',{op:'reset'})}</aside></div>`;
 }
 export function renderDashboardSubView(project) {
   const pid=project.id,d=state.dashboard.dataByProject[pid],error=state.dashboard.errorByProject[pid];
@@ -116,5 +141,5 @@ export function renderDashboardSubView(project) {
   const live=state.dashboard.mode==='live';
   const shown=layout.filter(w=>w.enabled&&renderers[w.id]);
   const ordered=live?[...shown].sort((a,b)=>['risk_radar','transfer_scatter','flight_spline','rooms_donut','kpi_overview','people_meals'].indexOf(a.id)-['risk_radar','transfer_scatter','flight_spline','rooms_donut','kpi_overview','people_meals'].indexOf(b.id)):shown;
-  return `<div class="db-dashboard ${state.dashboard.fullscreen?'is-fullscreen':''}"><div class="db-toolbar"><div class="db-inline">${btn(icon('grid')+'<span>筹备汇报</span>','dash-set-mode',{mode:'prep'},!live?'is-active':'')}${btn(icon('radar')+'<span>现场调度</span>','dash-set-mode',{mode:'live'},live?'is-active':'')}</div><div class="db-inline"><span class="db-updated">${state.dashboard.loading?'更新中…':new Date(d.generated_at*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 更新'}</span>${btn(icon('settings')+'<span>自定义看板</span>','dash-custom-open')}${btn(icon('screen')+`<span>${state.dashboard.fullscreen?'退出投屏':'投屏'}</span>`,'dash-toggle-fullscreen')}</div></div>${error?`<p role="alert" class="db-error">${esc(error)}</p>`:''}<div class="db-grid">${ordered.map(w=>`<section class="db-widget span-${w.span===6?6:12}" data-widget="${w.id}">${renderers[w.id](d)}</section>`).join('')||empty('所有积木已隐藏，可在自定义看板中恢复。')}</div>${customizer(d)}</div>`;
+  return `<div class="db-dashboard ${state.dashboard.fullscreen?'is-fullscreen':''}"><div class="db-toolbar"><div class="db-inline">${btn(icon('grid')+'<span>筹备汇报</span>','dash-set-mode',{mode:'prep'},!live?'is-active':'')}${btn(icon('radar')+'<span>现场调度</span>','dash-set-mode',{mode:'live'},live?'is-active':'')}</div><div class="db-inline"><span class="db-updated">${state.dashboard.loading?'更新中…':new Date(d.generated_at*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 更新'}</span>${state.dashboard.saveStatus?`<span class="db-caption" role="status">${esc(state.dashboard.saveStatus)}</span>`:''}${btn(icon('settings')+'<span>自定义看板</span>','dash-custom-open')}${btn(icon('screen')+`<span>${state.dashboard.fullscreen?'退出投屏':'投屏'}</span>`,'dash-toggle-fullscreen')}</div></div>${error?`<p role="alert" class="db-error">${esc(error)}</p>`:''}<div class="db-grid">${ordered.map(w=>`<section class="db-widget span-${w.span===6?6:12}" data-widget="${w.id}">${renderers[w.id](d)}</section>`).join('')||empty('所有积木已隐藏，可在自定义看板中恢复。')}</div>${customizer(d)}</div>`;
 }

@@ -110,7 +110,7 @@ def filter_dashboard_payload(payload, modules):
     allowed = {'pending_collab_count', 'conflicts_count'} | set().union(*(fields[m] for m in mods))
     payload['kpi'] = {k:v for k,v in payload['kpi'].items() if k in allowed}
     for module, keys in {'master':['demographics'], 'trips':['arrival_peaks','departure_peaks','flight_groups'],
-                         'rooms':['hotels','room_waterline','occupancy_day','occupancy_days'],
+                         'rooms':['hotels','room_waterline','occupancy_day','occupancy_days','room_timeline','room_period','room_timeline_warning'],
                          'transfers':['transfer_schedule','transfer_scatter_points'], 'meals':['diet_summary','diet_breakdown']}.items():
         if module not in mods:
             for key in keys:
@@ -160,7 +160,7 @@ def enrich_dashboard(payload, board, is_vip, is_staff):
     ready = {d:{gid for gid in ids if by_guest[gid].get(d,{}).get('code') not in (None,'','未填车次')} for d in ('arrival','departure')}
     pct = lambda n,d: round(n*100/d) if d else 0
     missing_phone = {gid for gid,g in guests.items() if not str(g.get('mobile') or g.get('phone') or '').strip()}
-    k.update(missing_dep_trip_count=len(ids-ready['departure']),roundtrip_ready_count=len(ready['arrival'] & ready['departure']),
+    k.update(missing_trip_count=len(ids-ready['arrival']),missing_dep_trip_count=len(ids-ready['departure']),roundtrip_ready_count=len(ready['arrival'] & ready['departure']),
              roundtrip_ready_pct=pct(len(ready['arrival'] & ready['departure']),len(ids)),missing_phone_count=len(missing_phone),multileg_review_count=len(review_ids))
     drill = {'master:all':ids,'master:missing_phone':missing_phone,'trips:missing_trip':ids-ready['arrival'],
              'trips:missing_dep_trip':ids-ready['departure'],'trips:incomplete':ids-(ready['arrival'] & ready['departure']), 'trips:multileg':review_ids}
@@ -261,12 +261,38 @@ def _room_facts(payload,b,guests,by_guest,drill,pct):
     rooms = {r['room_id']:r for r in b.get('rooms',[]) if r.get('room_id') and str(r.get('room_no') or '').strip()}
     stays = [s for s in b.get('room_stays',[]) if s.get('guest_id') in ids and s.get('room_id') in rooms and s.get('status') != 'cancelled']
     days = set()
+    def add_interval(start, end):
+        length = (end-start).days
+        if length > 3660:
+            payload['room_timeline_warning'] = '住宿日期跨度超过十年，请核对日期；该异常区间未纳入逐晚统计。'
+            return
+        days.update((start+timedelta(days=i)).isoformat() for i in range(max(0,length)))
     for s in stays:
         try:
             start,end = date.fromisoformat(s['check_in']),date.fromisoformat(s['check_out'])
-            days.update((start+timedelta(days=i)).isoformat() for i in range(max(0,min(90,(end-start).days))))
+            add_interval(start,end)
         except (ValueError,KeyError,TypeError):
             pass
+    # Infer unassigned accommodation nights too; departure is an exclusive checkout.
+    for directions in by_guest.values():
+        try:
+            arrival = date.fromisoformat(directions.get('arrival', {}).get('date', ''))
+            departure = date.fromisoformat(directions.get('departure', {}).get('date', ''))
+            if departure > arrival:
+                add_interval(arrival,departure)
+            else:
+                days.add(arrival.isoformat())
+        except (ValueError, TypeError):
+            try:
+                days.add(date.fromisoformat(directions.get('arrival', {}).get('date', '')).isoformat())
+            except (ValueError, TypeError):
+                pass
+    if days:
+        first, last = date.fromisoformat(min(days)), date.fromisoformat(max(days))
+        if (last-first).days <= 3660:
+            days = {(first + timedelta(days=i)).isoformat() for i in range((last-first).days+1)}
+        else:
+            payload['room_timeline_warning'] = '项目日期跨度超过十年，请核对日期；仅展示有业务记录的日期。'
     today = datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
     day = str(b.get('selected_day') or (today if today in days else min(days) if days else ''))
     payload.update(occupancy_day=day,occupancy_days=sorted(days))
@@ -285,13 +311,11 @@ def _room_facts(payload,b,guests,by_guest,drill,pct):
         hid = str(r.get('hotel_id') or r.get('hotel_name') or r.get('hotel') or '未命名酒店')
         names.setdefault(hid,str(r.get('hotel_name') or r.get('hotel') or hid))
         hotel_rooms[hid].append(r)
-    hotels = []
-    for hid,name in names.items():
-        stock = hotel_rooms.get(hid,[])
+    def snapshot(hid, name, stock, night):
         rids = {r['room_id'] for r in stock}
-        active = [s for s in stays if s['room_id'] in rids and day and s.get('check_in','')<=day<s.get('check_out','')]
+        active = [s for s in stays if s['room_id'] in rids and night and s.get('check_in','')<=night<s.get('check_out','')]
         bed_people = {(s['room_id'],s['guest_id']) for s in active}
-        checked = {(s['room_id'],s['guest_id']) for s in active if day in _list(s.get('checked_in_days') or s.get('checked_in_days_json')) or s.get('status')=='checked_in'}
+        checked = {(s['room_id'],s['guest_id']) for s in active if night in _list(s.get('checked_in_days') or s.get('checked_in_days_json')) or s.get('status')=='checked_in'}
         placeholders = 0
         for r in stock:
             for slot in r.get('slots',[]):
@@ -300,15 +324,29 @@ def _room_facts(payload,b,guests,by_guest,drill,pct):
                 elif slot.get('type')=='placeholder':
                     placeholders += 1
         beds = sum(max(0,int(r.get('capacity') or 0)+int(r.get('extra_cap') or 0)) for r in stock)
-        assigned_ids = {s['guest_id'] for s in stays if s['room_id'] in rids} | {gid for rid,gid in bed_people}
         closure = (b.get('closed_days_by_hotel') or b.get('closes_by_hotel') or {}).get(hid, {})
-        closed = bool(day and (day in (b.get('closed_days') or b.get('closes') or {}) or day in closure))
-        hotels.append({'id':hid,'name':name,'inventory_rooms':len(stock),'inventory_beds':beds,
-                       'occupied_rooms':len({rid for rid,gid in bed_people}),'occupied_beds':len(bed_people),
-                       'checked_in_beds':len(checked),'awaiting_beds':len(bed_people-checked), 'reserved_beds':placeholders,
-                       'available_beds':max(0,beds-len(bed_people)-placeholders), 'overbooked_beds':max(0,len(bed_people)+placeholders-beds),
-                       'occupancy_day':day,'closed':closed,'pct':pct(len(bed_people)+placeholders,beds),
-                       'assigned_people':len(assigned_ids),'guests':len(assigned_ids),'rooms':len({s['room_id'] for s in stays if s['room_id'] in rids})})
+        closed = bool(night and (night in (b.get('closed_days') or b.get('closes') or {}) or night in closure))
+        return {'id':hid,'name':name,'inventory_rooms':len(stock),'inventory_beds':beds,
+                'occupied_rooms':len({rid for rid,gid in bed_people}),'occupied_beds':len(bed_people),
+                'checked_in_beds':len(checked),'awaiting_beds':len(bed_people-checked), 'reserved_beds':placeholders,
+                'available_beds':max(0,beds-len(bed_people)-placeholders), 'overbooked_beds':max(0,len(bed_people)+placeholders-beds),
+                'occupancy_day':night,'closed':closed,'pct':pct(len(bed_people)+placeholders,beds)}
+
+    hotels = []
+    for hid,name in names.items():
+        stock = hotel_rooms.get(hid,[])
+        rids = {r['room_id'] for r in stock}
+        assigned_ids = {s['guest_id'] for s in stays if s['room_id'] in rids} | {slot.get('guest_id') for r in stock for slot in r.get('slots',[]) if slot.get('guest_id') in legacy}
+        hotels.append({**snapshot(hid,name,stock,day), 'assigned_people':len(assigned_ids),
+                       'guests':len(assigned_ids),'rooms':len({s['room_id'] for s in stays if s['room_id'] in rids})})
         drill['rooms:hotel:'+hid] = assigned_ids | {gid for gid,g in guests.items() if g.get('assigned_hotel_id')==hid}
     payload['hotels'] = hotels
     payload['room_waterline'] = [{'label':label,'count':sum(h[field] for h in hotels),'key':key} for label,field,key in [('已分入住中','checked_in_beds','checked_in'),('已分待入住','awaiting_beds','awaiting'),('空余可调床位','available_beds','available'),('预留床位','reserved_beds','reserved')]]
+    fields = ('inventory_beds','occupied_beds','checked_in_beds','awaiting_beds','reserved_beds','available_beds','overbooked_beds')
+    timeline = []
+    for night in sorted(days):
+        facts = [snapshot(hid,name,hotel_rooms.get(hid,[]),night) for hid,name in names.items()]
+        timeline.append({'date':night, 'hotels':facts, **{field:sum(h[field] for h in facts) for field in fields}})
+    payload['room_timeline'] = timeline
+    payload['room_period'] = {'start':min(days) if days else '', 'end':max(days) if days else '', 'nights':len(days),
+                              **{field:sum(t[field] for t in timeline) for field in fields}}
