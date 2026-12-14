@@ -188,7 +188,7 @@ def build_module_sheet_rows(board: dict[str, Any] | None, module: str) -> list[d
             arr_tr = arr_trip_by_gid.get(gid) or {}
             dep_tr = dep_trip_by_gid.get(gid) or {}
             att = str(g.get("attendance_status") or "confirmed").strip().lower()
-            rows.append({
+            row_m: dict[str, str] = {
                 "姓名": name,
                 "部门": dept,
                 "性别": str(g.get("gender") or g.get("sex") or ""),
@@ -207,7 +207,13 @@ def build_module_sheet_rows(board: dict[str, Any] | None, module: str) -> list[d
                 "饮食禁忌/备注": str(g.get("diet_note") or g.get("diet") or ""),
                 "出席状态": "未成行" if att == "cancelled" else "正常出席",
                 "备注": str(g.get("source_note") or g.get("note") or g.get("remarks") or ""),
-            })
+            }
+            ef = g.get("extra_fields") if isinstance(g.get("extra_fields"), dict) else {}
+            for ec in (b.get("master_extra_columns") or []):
+                ec_s = str(ec or "").strip()
+                if ec_s and ec_s not in row_m:
+                    row_m[ec_s] = str(ef.get(ec_s) or "")
+            rows.append(row_m)
         elif mod == "trips":
             arr_tr = arr_trip_by_gid.get(gid) or {}
             dep_tr = dep_trip_by_gid.get(gid) or {}

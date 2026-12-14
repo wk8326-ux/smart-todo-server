@@ -817,7 +817,7 @@ function renderRoomsV2(project, board, guestMap) {
           </button>
         `;
       }).join('')}
-      ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="rm2-hotel-add-btn" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="add" data-tip="添加新酒店与房型配额">${ICON_PLUS_SM}</button>` : ''}
+      ${(canEditRooms && !isLanGuest()) ? `<button type="button" class="rm2-hotel-add-btn" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="add" data-tip="添加新酒店与房型配额（管理员）">${ICON_PLUS_SM}</button>` : ''}
     </div>
   `;
 
@@ -1087,7 +1087,7 @@ function renderRoomsV2(project, board, guestMap) {
           </div>
           <div class="rm2-modal-foot">
             <div style="display:flex;align-items:center;gap:8px;">
-              ${hm.mode === 'edit' ? (
+              ${hm.mode === 'edit' && !isLanGuest() ? (
                 hm.confirmDelete
                   ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="rm2-hm-confirm-del" data-id="${esc(project.id)}">确认删除此酒店？</button>`
                   : `<button type="button" class="btn-ghost-danger btn-xs" data-action="rm2-hm-arm-del">删除酒店</button>`

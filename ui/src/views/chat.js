@@ -461,7 +461,8 @@ export function renderMasterSubView(project) {
     if (filterKey === 'diet' && !x.diet) return false;
     if (filterKey === 'conflict' && !x.hasConflict) return false;
     if (q) {
-      const hay = `${x.g.name || ''} ${x.g.dept || x.g.department || ''} ${x.phone} ${x.arrF} ${x.depF} ${x.hotelLbl} ${x.g.inviter || ''} ${x.vipText} ${x.diet} ${x.g.source_note || ''}`.toLowerCase();
+      const extraVals = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? Object.values(x.g.extra_fields).join(' ') : '';
+      const hay = `${x.g.name || ''} ${x.g.dept || x.g.department || ''} ${x.phone} ${x.arrF} ${x.depF} ${x.hotelLbl} ${x.g.inviter || ''} ${x.vipText} ${x.diet} ${x.g.source_note || ''} ${extraVals}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -473,8 +474,17 @@ export function renderMasterSubView(project) {
     return String(a.g.name || '').localeCompare(String(b.g.name || ''), 'zh-Hans-CN');
   });
 
+  const extraColNames = Array.isArray(board?.master_extra_columns)
+    ? board.master_extra_columns.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+  const coreLabels = new Set(MASTER_COLUMNS.map((c) => c.label));
+  const dynamicExtraCols = extraColNames
+    .filter((lbl) => !coreLabels.has(lbl))
+    .map((lbl) => ({ key: `extra:${lbl}`, label: lbl, extraName: lbl }));
+  const allMasterCols = [...MASTER_COLUMNS, ...dynamicExtraCols];
+
   const hiddenSet = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
-  const visibleCols = MASTER_COLUMNS.filter((c) => !hiddenSet.has(c.key));
+  const visibleCols = allMasterCols.filter((c) => !hiddenSet.has(c.key));
   const colMenuOpen = Boolean(state.masterColMenuOpen);
 
   const triageBtn = (key, label, cnt, warn = false) => `
@@ -484,8 +494,12 @@ export function renderMasterSubView(project) {
   `;
   const masterQ = String(state.masterSearch?.[pid] || '');
 
-  const renderCell = (colKey, x) => {
-    switch (colKey) {
+  const renderCell = (col, x) => {
+    if (col.extraName) {
+      const val = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields[col.extraName] || '') : '';
+      return `<td class="master-note-cell" title="${esc(val)}">${val ? esc(val) : '<span class="meta-caption">—</span>'}</td>`;
+    }
+    switch (col.key) {
       case 'dept': return `<td class="lg-nowrap">${esc(x.g.dept || x.g.department || '—')}</td>`;
       case 'gender': return `<td class="lg-nowrap">${esc(x.g.gender || x.g.sex || '—')}</td>`;
       case 'mobile': return `<td class="tabular lg-nowrap">${x.phone ? esc(x.phone) : '<span class="mv-miss-txt">待补</span>'}</td>`;
@@ -513,7 +527,11 @@ export function renderMasterSubView(project) {
           </td>
         `;
       }
-      case 'note': return `<td class="master-note-cell">${esc(x.g.source_note || x.g.note || x.g.remarks || '—')}</td>`;
+      case 'note': {
+        const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
+        const noteVal = efNote || x.g.source_note || x.g.note || x.g.remarks || '';
+        return `<td class="master-note-cell" title="${esc(noteVal)}">${esc(noteVal || '—')}</td>`;
+      }
       default: return '<td>—</td>';
     }
   };
@@ -552,27 +570,30 @@ export function renderMasterSubView(project) {
             </button>
           ` : ''}
           <div class="menu-wrap master-col-wrap">
-            <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列">
-              ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${MASTER_COLUMNS.length - hiddenSet.size}/${MASTER_COLUMNS.length})` : ''}</span>
+            <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列（含原表全部字段）">
+              ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${visibleCols.length}/${allMasterCols.length})` : ''}</span>
             </button>
             <div class="popover-menu master-col-menu ${colMenuOpen ? 'is-open' : ''}" data-stop-prop="1">
               <div class="master-col-head">
-                <span>选择展示字段</span>
+                <span>选择展示字段（共 ${allMasterCols.length} 列）</span>
                 ${hiddenSet.size > 0 ? `<button type="button" class="btn-ghost-xs" data-action="master-reset-cols">全部显示</button>` : ''}
               </div>
               <div class="master-col-grid">
-                ${MASTER_COLUMNS.map((c) => {
+                ${allMasterCols.map((c) => {
                   const visible = !hiddenSet.has(c.key);
                   return `
                     <button type="button" class="pop-item master-col-opt ${visible ? 'is-checked' : ''}" data-action="master-toggle-col" data-col="${esc(c.key)}">
                       <span class="master-col-chk">${visible ? icon('checkSm') : ''}</span>
-                      <span>${esc(c.label)}</span>
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.label)}</span>
                     </button>
                   `;
                 }).join('')}
               </div>
             </div>
           </div>
+          <button type="button" class="ui-btn" data-action="sheet-export-standard" data-id="${esc(pid)}" data-module="master" data-tip="下载含原表全部字段的标准 Excel 表格">
+            ${icon('exportUp')}<span>导出</span>
+          </button>
           ${canEditMaster ? `
             <button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master" data-tip="导出修改后严格校验导入回写">
               ${icon('paperclip')}<span>导入</span>
@@ -610,7 +631,7 @@ export function renderMasterSubView(project) {
                       ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
                     </div>
                   </td>
-                  ${visibleCols.map((c) => renderCell(c.key, x)).join('')}
+                  ${visibleCols.map((c) => renderCell(c, x)).join('')}
                   <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
                     ${canEditMaster ? `
                       <button
@@ -704,6 +725,18 @@ export function renderMasterEditModal() {
           <label class="me-field"><span>返程时刻</span><input type="text" class="rm2-input tabular" data-me-field="dep_time" value="${esc(mm.dep_time || '')}" placeholder="如：12:25-17:10" /></label>
           <label class="me-field"><span>返程航线</span><input type="text" class="rm2-input" data-me-field="dep_route" value="${esc(mm.dep_route || '')}" placeholder="如：黑河-北京大兴" /></label>
         </div>
+
+        ${Array.isArray(mm.extraCols) && mm.extraCols.length > 0 ? `
+          <div class="me-sec-title">原表扩展字段（与导入表格列同步）</div>
+          <div class="me-grid">
+            ${mm.extraCols.map((colLbl) => `
+              <label class="me-field">
+                <span>${esc(colLbl)}</span>
+                <input type="text" class="rm2-input" data-me-extra="${esc(colLbl)}" value="${esc((mm.extra_fields && mm.extra_fields[colLbl]) || '')}" placeholder="选填" />
+              </label>
+            `).join('')}
+          </div>
+        ` : ''}
 
         <div class="modal-actions-row">
           <button type="button" class="btn-secondary" data-action="close-master-edit">取消</button>

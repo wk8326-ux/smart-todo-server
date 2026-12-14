@@ -372,8 +372,38 @@ def authorize_lan_tool_call(
             return err
         if _perm_level(account, "rooms") != "edit":
             return "权限不足：住宿分房板块当前为只读状态"
-        if account.get("allowed_hotels"):
-            return "权限不足：仅全局分房管理员可修改全部酒店结构"
+        # Hotel managers (rooms=edit) can edit their managed hotels (rooms/types/prices/dates),
+        # while adding or deleting hotels is reserved for administrators.
+        if storage is not None and hasattr(storage, "get_logistics_board"):
+            try:
+                board_hc = storage.get_logistics_board(task_id) or {}
+                existing_hotels = [
+                    h for h in (board_hc.get("hotels_config") or board_hc.get("hotels") or [])
+                    if isinstance(h, dict) and str(h.get("id") or "").strip()
+                ]
+                existing_ids = {str(h["id"]).strip() for h in existing_hotels}
+                allowed_set = {str(x).strip() for x in (account.get("allowed_hotels") or []) if str(x).strip()}
+                scope_ids = (existing_ids & allowed_set) if allowed_set else existing_ids
+
+                raw_cfg = arguments.get("hotels_config")
+                if isinstance(raw_cfg, str):
+                    raw_cfg = json.loads(raw_cfg)
+                if not isinstance(raw_cfg, list):
+                    return "参数无效：缺少有效的酒店配置列表"
+                submitted_ids: set[str] = set()
+                for item in raw_cfg:
+                    if not isinstance(item, dict):
+                        continue
+                    hid = str(item.get("id") or "").strip()
+                    if not hid or hid not in existing_ids:
+                        return "权限不足：添加新酒店仅限系统管理员操作"
+                    if allowed_set and hid not in allowed_set:
+                        return "权限不足：无权修改非管辖酒店的配置"
+                    submitted_ids.add(hid)
+                if not scope_ids.issubset(submitted_ids):
+                    return "权限不足：删除酒店仅限系统管理员操作"
+            except Exception:
+                return "校验酒店配置权限失败，请重试"
         return None
 
     if name in (
@@ -1510,6 +1540,15 @@ class LocalWebBridge:
                         if not sess_ms["is_admin"] and isinstance(board_data, dict):
                             board_data = _filter_logistics_board_for_account(board_data, acc_m)
                         spec = get_module_spec(mod_m)
+                        extra_cols_m = [
+                            str(c).strip()
+                            for c in ((board_data or {}).get("master_extra_columns") or [])
+                            if str(c).strip()
+                        ] if mod_m == "master" else []
+                        base_req = list(spec["required_columns"])
+                        base_opt = list(spec["optional_columns"])
+                        seen_c = set(base_req) | set(base_opt)
+                        merged_opt = base_opt + [c for c in extra_cols_m if c not in seen_c]
                         rows = build_module_sheet_rows(board_data, mod_m)
                         if not sess_ms["is_admin"] and acc_m.get("allowed_hotels") and mod_m == "rooms" and isinstance(board_data, dict):
                             allowed_hnames = {
@@ -1531,9 +1570,9 @@ class LocalWebBridge:
                             "module": spec["key"],
                             "label": spec["label"],
                             "export_kind": spec["export_kind"],
-                            "required_columns": spec["required_columns"],
-                            "optional_columns": spec["optional_columns"],
-                            "columns": list(spec["required_columns"]) + list(spec["optional_columns"]),
+                            "required_columns": base_req,
+                            "optional_columns": merged_opt,
+                            "columns": base_req + merged_opt,
                             "system_prompt": spec["system_prompt"],
                             "can_edit": can_edit,
                             "total": len(rows),
@@ -1567,9 +1606,17 @@ class LocalWebBridge:
                             board_e = _filter_logistics_board_for_account(board_e, acc_e)
                         spec_e = get_module_spec(mod_e)
                         cols_e = list(spec_e["required_columns"]) + list(spec_e["optional_columns"])
+                        if mod_e == "master" and isinstance(board_e, dict):
+                            seen_ce = set(cols_e)
+                            for ec in (board_e.get("master_extra_columns") or []):
+                                ec_s = str(ec or "").strip()
+                                if ec_s and ec_s not in seen_ce:
+                                    seen_ce.add(ec_s)
+                                    cols_e.append(ec_s)
                         rows_e = build_module_sheet_rows(board_e, mod_e)
                         import openpyxl
                         from openpyxl.styles import Font, PatternFill
+                        from openpyxl.utils import get_column_letter
                         wb_e = openpyxl.Workbook()
                         ws_e = wb_e.active
                         ws_e.title = spec_e["label"][:31]
@@ -1584,20 +1631,21 @@ class LocalWebBridge:
                             ws_e.append([rr.get(c, "") for c in cols_e])
                         ws_e.freeze_panes = "A2"
                         for ci, col_name in enumerate(cols_e, start=1):
-                            col_letter = openpyxl.utils.get_column_letter(ci)
+                            col_letter = get_column_letter(ci)
                             ws_e.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
                         buf_e = io.BytesIO()
                         wb_e.save(buf_e)
                         xlsx_bytes = buf_e.getvalue()
                         from urllib.parse import quote as _url_quote
                         fname_e = f"{spec_e['label']}_标准表.xlsx"
-                        self.send_response(HTTPStatus.OK)
-                        self._send_security_headers()
-                        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-                        self.send_header("Content-Disposition", f"attachment; filename=\"sheet.xlsx\"; filename*=UTF-8''{_url_quote(fname_e)}")
-                        self.send_header("Content-Length", str(len(xlsx_bytes)))
-                        self.end_headers()
-                        self.wfile.write(xlsx_bytes)
+                        self._send_bytes(
+                            xlsx_bytes,
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            status=200,
+                            extra_headers={
+                                "Content-Disposition": f'attachment; filename="sheet.xlsx"; filename*=UTF-8\'\'{_url_quote(fname_e)}',
+                            },
+                        )
                         return
 
                     if parsed.path == "/api/auth/me":
@@ -2668,6 +2716,22 @@ class LocalWebBridge:
                             )
                             self._send_json(_err_payload(deny_msg), status=200)
                             return
+                        # Scoped merge for hotel managers saving their managed hotel(s) without overwriting other hotels
+                        if name == "app_save_hotels_config" and bridge.storage is not None and tid_arg:
+                            allowed_h_list = [str(x).strip() for x in ((sess.get("account") or {}).get("allowed_hotels") or []) if str(x).strip()]
+                            if allowed_h_list:
+                                try:
+                                    full_board = bridge.storage.get_logistics_board(tid_arg) or {}
+                                    all_h = [dict(h) for h in (full_board.get("hotels_config") or full_board.get("hotels") or []) if isinstance(h, dict)]
+                                    sub_raw = arguments.get("hotels_config")
+                                    sub_list = json.loads(sub_raw) if isinstance(sub_raw, str) else sub_raw
+                                    if isinstance(sub_list, list):
+                                        sub_by_id = {str(h.get("id") or "").strip(): h for h in sub_list if isinstance(h, dict) and str(h.get("id") or "").strip() in allowed_h_list}
+                                        merged_h = [sub_by_id.get(str(h.get("id") or "").strip(), h) for h in all_h]
+                                        arguments = dict(arguments)
+                                        arguments["hotels_config"] = merged_h
+                                except Exception:
+                                    pass
 
                     t0 = time.monotonic()
                     result = invoke_registered_tool(bridge.tool_registry, name, arguments)

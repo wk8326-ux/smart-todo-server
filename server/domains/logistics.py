@@ -2233,6 +2233,8 @@ class LogisticsStore:
             conn.execute("ALTER TABLE guests ADD COLUMN attendance_status TEXT DEFAULT 'confirmed'")
         if "assigned_hotel_id" not in guest_cols:
             conn.execute("ALTER TABLE guests ADD COLUMN assigned_hotel_id TEXT DEFAULT ''")
+        if "extra_fields_json" not in guest_cols:
+            conn.execute("ALTER TABLE guests ADD COLUMN extra_fields_json TEXT DEFAULT '{}'")
         if "assigned_hotel_from" not in guest_cols:
             conn.execute("ALTER TABLE guests ADD COLUMN assigned_hotel_from TEXT DEFAULT ''")
         if "inviter" not in guest_cols:
@@ -2363,6 +2365,45 @@ class LogisticsStore:
             return True
         return False
 
+    @staticmethod
+    def _clean_extra_header(raw: Any) -> str:
+        s = re.sub(r"\s+", " ", str(raw or "")).strip()
+        return s
+
+    @classmethod
+    def _extract_master_extra_headers(cls, headers: list[str], core_mapped_headers: set[str]) -> list[tuple[str, str]]:
+        """Return [(raw_header, clean_label), ...] for non-core custom columns from original master Excel."""
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for h in headers:
+            if not h or h in core_mapped_headers:
+                continue
+            cl = cls._clean_extra_header(h)
+            if not cl:
+                continue
+            # Skip pure index/serial columns and trip columns already synced into trips table
+            if cl in {"序号", "编号", "No", "NO", "no", "#"}:
+                continue
+            if any(k in cl for k in ("去程时间", "去程日期", "去程航班", "返程时间", "返程日期", "返程航班", "抵达日期", "抵达航班", "离程日期")):
+                continue
+            if cl not in seen:
+                seen.add(cl)
+                out.append((h, cl))
+        return out
+
+    @staticmethod
+    def _parse_extra_fields(raw: Any) -> dict[str, str]:
+        if isinstance(raw, dict):
+            return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip() and v is not None}
+        if isinstance(raw, str) and raw.strip():
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    return {str(k).strip(): str(v).strip() for k, v in obj.items() if str(k).strip() and v is not None}
+            except Exception:
+                pass
+        return {}
+
     def sync_guests_from_master(
         self,
         task_id: str,
@@ -2400,6 +2441,12 @@ class LogisticsStore:
             or _find_col(staff_candidates, ("身份", "角色", "类别", "类型", "性质"))
         )
         diet_col = _find_col(headers, ("忌口", "饮食", "用餐备注"))
+        core_mapped_headers = {
+            c for c in (name_col, dept_col, sex_col, mob_col, id_col, staff_col, diet_col, inviter_col, inviter_phone_col)
+            if c
+        }
+        extra_col_pairs = self._extract_master_extra_headers(headers, core_mapped_headers)
+        extra_col_labels = [lbl for _, lbl in extra_col_pairs]
 
         now = _now_iso()
         added = 0
@@ -2431,10 +2478,16 @@ class LogisticsStore:
             diet = str(r.get(diet_col, "")).strip() if diet_col else ""
             inviter = str(r.get(inviter_col, "")).strip() if inviter_col else ""
             inviter_phone = str(r.get(inviter_phone_col, "")).strip() if inviter_phone_col else ""
+            extra_map: dict[str, str] = {}
+            for raw_h, clean_lbl in extra_col_pairs:
+                val_x = str(r.get(raw_h, "")).strip()
+                if val_x:
+                    extra_map[clean_lbl] = val_x
             parsed_rows.append({
                 "nm": nm, "dp": dp, "gid": _make_guest_id(nm, dp),
                 "sex": sex, "mob": mob, "idv": idv, "is_staff": is_staff,
                 "diet": diet, "inviter": inviter, "inviter_phone": inviter_phone,
+                "extra": extra_map,
             })
 
         # Pre-flight mass-change guard (>20 diff) before mutating DB
@@ -2489,6 +2542,15 @@ class LogisticsStore:
             backup_path = self.backup_db(task_id, reason="master_sync")
 
         with self._connect(task_id) as conn:
+            if extra_col_labels:
+                prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
+                merged_ec = list(extra_col_labels)
+                for c_old in (prev_ec if isinstance(prev_ec, list) else []):
+                    cs = str(c_old or "").strip()
+                    if cs and cs not in merged_ec:
+                        merged_ec.append(cs)
+                self._save_meta_json(conn, "master_extra_columns", merged_ec)
+
             for pr in parsed_rows:
                 nm = pr["nm"]
                 dp = pr["dp"]
@@ -2500,39 +2562,51 @@ class LogisticsStore:
                 diet = pr["diet"]
                 inviter = pr["inviter"]
                 inviter_phone = pr["inviter_phone"]
+                extra_map = pr.get("extra") or {}
 
                 cur = None
                 if len(idv) >= 10:
                     cur = conn.execute(
-                        "SELECT guest_id, review_state, status, id_card FROM guests WHERE id_card = ? AND id_card != ''",
+                        "SELECT guest_id, review_state, status, id_card, extra_fields_json FROM guests WHERE id_card = ? AND id_card != ''",
                         (idv,),
                     ).fetchone()
                     if cur is not None:
                         gid = cur["guest_id"]
                 if cur is None:
-                    cur = conn.execute("SELECT guest_id, review_state, status, id_card FROM guests WHERE guest_id = ?", (gid,)).fetchone()
+                    cur = conn.execute("SELECT guest_id, review_state, status, id_card, extra_fields_json FROM guests WHERE guest_id = ?", (gid,)).fetchone()
                 if cur is None:
                     conn.execute(
                         """
                         INSERT INTO guests(
                             guest_id, name, dept, gender, mobile, id_card,
-                            is_staff, diet_note, inviter, inviter_phone, status, review_state, source_note, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'confirmed', '主表同步', ?)
+                            is_staff, diet_note, inviter, inviter_phone, extra_fields_json, status, review_state, source_note, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'confirmed', '主表同步', ?)
                         """,
-                        (gid, nm, dp, sex, mob, idv, is_staff, diet, inviter, inviter_phone, now),
+                        (gid, nm, dp, sex, mob, idv, is_staff, diet, inviter, inviter_phone, json.dumps(extra_map, ensure_ascii=False), now),
                     )
                     added += 1
                 elif cur["review_state"] == "human_edited":
-                    # Even if human_edited, backfill empty id_card so future syncs match by ID card reliably
+                    # Preserve human edits, but backfill empty id_card and empty extra fields non-destructively
+                    cur_extra = self._parse_extra_fields(cur["extra_fields_json"])
+                    extra_changed = False
+                    for ek, ev in extra_map.items():
+                        if ev and not cur_extra.get(ek):
+                            cur_extra[ek] = ev
+                            extra_changed = True
                     if len(idv) >= 10 and not str(cur["id_card"] or "").strip():
                         conn.execute(
-                            "UPDATE guests SET status = 'active', id_card = ?, updated_at = ? WHERE guest_id = ?",
-                            (idv, now, gid),
+                            "UPDATE guests SET status = 'active', id_card = ?, extra_fields_json = ?, updated_at = ? WHERE guest_id = ?",
+                            (idv, json.dumps(cur_extra, ensure_ascii=False), now, gid),
                         )
-                    elif cur["status"] != "active":
-                        conn.execute("UPDATE guests SET status = 'active', updated_at = ? WHERE guest_id = ?", (now, gid))
+                    elif extra_changed or cur["status"] != "active":
+                        conn.execute(
+                            "UPDATE guests SET status = 'active', extra_fields_json = ?, updated_at = ? WHERE guest_id = ?",
+                            (json.dumps(cur_extra, ensure_ascii=False), now, gid),
+                        )
                     skipped_locked += 1
                 else:
+                    cur_extra = self._parse_extra_fields(cur["extra_fields_json"])
+                    cur_extra.update(extra_map)
                     conn.execute(
                         """
                         UPDATE guests
@@ -2546,10 +2620,11 @@ class LogisticsStore:
                             diet_note = CASE WHEN ? != '' THEN ? ELSE diet_note END,
                             inviter = CASE WHEN ? != '' THEN ? ELSE inviter END,
                             inviter_phone = CASE WHEN ? != '' THEN ? ELSE inviter_phone END,
+                            extra_fields_json = ?,
                             updated_at = ?
                         WHERE guest_id = ?
                         """,
-                        (nm, nm, dp, dp, sex, sex, mob, mob, idv, idv, 1 if staff_col else 0, is_staff, diet, diet, inviter, inviter, inviter_phone, inviter_phone, now, gid),
+                        (nm, nm, dp, dp, sex, sex, mob, mob, idv, idv, 1 if staff_col else 0, is_staff, diet, diet, inviter, inviter, inviter_phone, inviter_phone, json.dumps(cur_extra, ensure_ascii=False), now, gid),
                     )
                     updated += 1
                 if gid not in master_guest_id_set:
@@ -3148,22 +3223,8 @@ class LogisticsStore:
         for tr in trips:
             trips_by_guest[tr["guest_id"]].append(tr)
 
-        # 1. Late arrival (>20:00) for active confirmed guests (missing trip is a neutral gap, NOT a red conflict)
-        for gid, g in guests.items():
-            if g.get("attendance_status") == "cancelled":
-                continue
-            g_trips = trips_by_guest.get(gid, [])
-            arr_trips = [t for t in g_trips if t["direction"] == "arrival" and t.get("transport_no")]
-            for at in arr_trips:
-                dt = _parse_arrival_dt(at.get("eta", ""))
-                if dt and dt.hour >= 20:
-                    alerts.append({
-                        "id": f"late_arr_{at['trip_id']}",
-                        "module": "rooms",
-                        "target_id": gid,
-                        "severity": "conflict",
-                        "desc": f"「{g['name']}」预计晚到（{at.get('eta')}），请确认酒店晚到留房与晚餐安排",
-                    })
+        # 1. Late arrivals (>=20:00) are operational reminders (hotel late check-in / dinner), NOT red conflicts.
+        # Keep scan_conflicts strictly focused on true data/capacity/schedule contradictions.
 
         # 2. Transfer capacity, time spread > 90min, or flight arriving after depart_time
         picked_guests: set[str] = set()
@@ -7182,6 +7243,12 @@ class LogisticsStore:
         hotels_config: list[dict[str, Any]] = []
         with self._connect(task_id) as conn:
             guests = [dict(r) for r in conn.execute("SELECT * FROM guests WHERE status = 'active' ORDER BY dept, name").fetchall()]
+            for g_row in guests:
+                g_row["extra_fields"] = self._parse_extra_fields(g_row.get("extra_fields_json"))
+            master_extra_columns = self._load_meta_json(conn, "master_extra_columns", [])
+            if not isinstance(master_extra_columns, list):
+                master_extra_columns = []
+            master_extra_columns = [str(c).strip() for c in master_extra_columns if str(c).strip()]
             trips = [dict(r) for r in conn.execute("SELECT * FROM trips ORDER BY trip_date, trip_time, eta, guest_id").fetchall()]
             for tr in trips:
                 td, tt, ev, rt, rk = _normalize_trip_fields(tr)
@@ -7527,6 +7594,7 @@ class LogisticsStore:
             "mixed_gender_approvals": mixed_gender_approvals,
             "hotel_cap_conflicts": hotel_cap_conflicts,
             "hotel_night_stats": hotel_night_stats,
+            "master_extra_columns": master_extra_columns,
             "guests": guests,
             "trips": trips,
             "transfers": transfers,
@@ -7969,14 +8037,37 @@ class LogisticsStore:
             is_new = existing is None
             eff_staff = (staff_val if staff_val is not None else (int(existing["is_staff"] or 0) if existing else 0))
             eff_note = source_note or (str(existing["source_note"] or "") if existing else actor)
+            cur_extra = self._parse_extra_fields(existing["extra_fields_json"]) if existing else {}
+            in_extra = payload.get("extra_fields")
+            if isinstance(in_extra, dict):
+                for ek, ev in in_extra.items():
+                    ek_s = self._clean_extra_header(ek)
+                    if not ek_s:
+                        continue
+                    ev_s = str(ev or "").strip()
+                    if ev_s:
+                        cur_extra[ek_s] = ev_s
+                    else:
+                        cur_extra.pop(ek_s, None)
+                new_keys = [self._clean_extra_header(k) for k in in_extra.keys() if self._clean_extra_header(k)]
+                if new_keys:
+                    prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
+                    merged_ec = [str(c).strip() for c in (prev_ec if isinstance(prev_ec, list) else []) if str(c).strip()]
+                    changed_ec = False
+                    for nk in new_keys:
+                        if nk not in merged_ec:
+                            merged_ec.append(nk)
+                            changed_ec = True
+                    if changed_ec:
+                        self._save_meta_json(conn, "master_extra_columns", merged_ec)
 
             conn.execute(
                 """
                 INSERT INTO guests(
                     guest_id, name, dept, gender, mobile, id_card, is_staff, vip_level,
-                    diet_note, inviter, inviter_phone, status, attendance_status,
+                    diet_note, inviter, inviter_phone, extra_fields_json, status, attendance_status,
                     review_state, source_note, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 'human_edited', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 'human_edited', ?, ?)
                 ON CONFLICT(guest_id) DO UPDATE SET
                     name=excluded.name,
                     dept=excluded.dept,
@@ -7988,6 +8079,7 @@ class LogisticsStore:
                     diet_note=excluded.diet_note,
                     inviter=excluded.inviter,
                     inviter_phone=excluded.inviter_phone,
+                    extra_fields_json=excluded.extra_fields_json,
                     attendance_status=excluded.attendance_status,
                     review_state='human_edited',
                     source_note=excluded.source_note,
@@ -7995,7 +8087,8 @@ class LogisticsStore:
                 """,
                 (
                     gid, name, dept, gender, mobile, id_card, eff_staff, vip_level,
-                    diet_note, inviter, inviter_phone, attendance_status, eff_note, now,
+                    diet_note, inviter, inviter_phone, json.dumps(cur_extra, ensure_ascii=False),
+                    attendance_status, eff_note, now,
                 ),
             )
 
@@ -8070,6 +8163,73 @@ class LogisticsStore:
 
         return {"ok": True, "guest_id": gid, "created": is_new}
 
+    def backfill_master_extra_fields(self, task_id: str, master_path: str | Path) -> dict[str, Any]:
+        """Non-destructively backfill original Excel extra columns onto existing guests without overwriting core edits."""
+        headers, rows = read_sheet_table(master_path)
+        if not headers:
+            return {"ok": False, "error": "未能读取主表表头"}
+        name_col = _find_col(headers, ("姓名", "名字"))
+        if not name_col:
+            return {"ok": False, "error": "主表缺少姓名列"}
+        dept_col = _find_col(headers, ("部门", "部局"))
+        sex_col = _find_col(headers, ("性别",))
+        inviter_phone_col = _find_col(headers, ("邀请人电话", "邀请人手机", "对接人电话", "联络人电话", "邀请人联系方式"))
+        mob_candidates = [h for h in headers if h != inviter_phone_col and not any(k in h for k in ("邀请人", "对接人", "联络人"))]
+        mob_col = _find_col(mob_candidates, ("手机", "电话", "联系方式")) or _find_col(headers, ("手机", "电话", "联系方式"))
+        inviter_col = _find_col(
+            [h for h in headers if h != inviter_phone_col and not any(k in h for k in ("电话", "手机"))],
+            ("邀请人", "对接人", "联络人", "联系人", "接待人", "负责员工", "邀请方"),
+        )
+        id_col = _find_col(headers, ("身份证", "证件号"))
+        _staff_exclude = ("身份证", "证件", "房型", "房间", "航班", "车次", "票", "餐")
+        staff_candidates = [h for h in headers if h != id_col and not any(ex in h for ex in _staff_exclude)]
+        staff_col = (
+            _find_col(staff_candidates, ("工作人员", "是否工作", "人员类型", "人员类别", "人员属性", "参会身份"))
+            or _find_col(staff_candidates, ("身份", "角色", "类别", "类型", "性质"))
+        )
+        diet_col = _find_col(headers, ("忌口", "饮食", "用餐备注"))
+        core_mapped = {c for c in (name_col, dept_col, sex_col, mob_col, id_col, staff_col, diet_col, inviter_col, inviter_phone_col) if c}
+        extra_pairs = self._extract_master_extra_headers(headers, core_mapped)
+        extra_labels = [lbl for _, lbl in extra_pairs]
+        updated = 0
+        with self._connect(task_id) as conn:
+            if extra_labels:
+                self._save_meta_json(conn, "master_extra_columns", extra_labels)
+            all_g = [dict(r) for r in conn.execute("SELECT guest_id, name, dept, id_card, extra_fields_json FROM guests").fetchall()]
+            by_idcard = {str(g["id_card"]).strip(): g for g in all_g if len(str(g.get("id_card") or "").strip()) >= 10}
+            by_nd = {(str(g["name"]).strip(), str(g.get("dept") or "").strip()): g for g in all_g}
+            by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for g in all_g:
+                by_name[str(g["name"]).strip()].append(g)
+            for r in rows:
+                nm = str(r.get(name_col, "")).strip()
+                if not nm or self._is_summary_row_name(nm):
+                    continue
+                dp = str(r.get(dept_col, "")).strip() if dept_col else ""
+                idv = str(r.get(id_col, "")).strip() if id_col else ""
+                target_g = by_idcard.get(idv) if len(idv) >= 10 else None
+                if target_g is None:
+                    target_g = by_nd.get((nm, dp))
+                if target_g is None and len(by_name.get(nm) or []) == 1:
+                    target_g = by_name[nm][0]
+                if target_g is None:
+                    continue
+                cur_ef = self._parse_extra_fields(target_g.get("extra_fields_json"))
+                changed = False
+                for raw_h, clean_lbl in extra_pairs:
+                    val_x = str(r.get(raw_h, "")).strip()
+                    if val_x and not cur_ef.get(clean_lbl):
+                        cur_ef[clean_lbl] = val_x
+                        changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE guests SET extra_fields_json = ? WHERE guest_id = ?",
+                        (json.dumps(cur_ef, ensure_ascii=False), target_g["guest_id"]),
+                    )
+                    target_g["extra_fields_json"] = json.dumps(cur_ef, ensure_ascii=False)
+                    updated += 1
+        return {"ok": True, "extra_columns": extra_labels, "updated_guests": updated}
+
     @staticmethod
     def _parse_uploaded_tabular(file_bytes: bytes, filename: str) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
         """Parse .xlsx/.xlsm/.csv bytes into (headers, [(excel_row_num, row_dict), ...])."""
@@ -8118,11 +8278,11 @@ class LogisticsStore:
         # Auto-locate header row within first 5 rows (must contain 姓名/名字)
         header_idx = 0
         for r_i, rr in enumerate(raw_rows[:5]):
-            vals = [str(c or "").strip() for c in rr]
-            if any(v in {"姓名", "名字", "嘉宾姓名", "人员姓名"} for v in vals):
+            vals = [re.sub(r"\s+", " ", str(c or "")).strip() for c in rr]
+            if any(("姓名" in v or v in {"名字", "嘉宾姓名", "人员姓名"}) for v in vals):
                 header_idx = r_i
                 break
-        headers = [str(c or "").strip() for c in raw_rows[header_idx]]
+        headers = [re.sub(r"\s+", " ", str(c or "")).strip() for c in raw_rows[header_idx]]
         out_rows = []
         for idx, rr in enumerate(raw_rows[header_idx + 1 :], start=header_idx + 2):
             if not any(c is not None and str(c).strip() != "" for c in rr):
@@ -8174,15 +8334,38 @@ class LogisticsStore:
         header_to_field: dict[str, str] = {}
         matched_fields: set[str] = set()
         for h in headers:
-            h_clean = h.strip()
+            h_clean = self._clean_extra_header(h)
             for fkey, aliases in alias_map.items():
                 if h_clean in aliases and fkey not in matched_fields:
                     header_to_field[h_clean] = fkey
                     matched_fields.add(fkey)
                     break
+        # Fallback substring match for headers like "志愿者 姓名" or "邀请人（部门）"
+        if "name" not in matched_fields:
+            for h in headers:
+                hc = self._clean_extra_header(h)
+                if "姓名" in hc and "邀请人" not in hc and hc not in header_to_field:
+                    header_to_field[hc] = "name"
+                    matched_fields.add("name")
+                    break
+        if "dept" not in matched_fields:
+            for h in headers:
+                hc = self._clean_extra_header(h)
+                if "部门" in hc and hc not in header_to_field:
+                    header_to_field[hc] = "dept"
+                    matched_fields.add("dept")
+                    break
 
         if "name" not in matched_fields:
             raise ValueError(f"表头缺少必填列「姓名」（当前表头：{', '.join(headers[:12])}）")
+
+        extra_import_cols = [
+            self._clean_extra_header(h)
+            for h in headers
+            if self._clean_extra_header(h)
+            and self._clean_extra_header(h) not in header_to_field
+            and self._clean_extra_header(h) not in {"序号", "编号", "No", "NO", "no", "#"}
+        ]
 
         board = self.get_board(task_id)
         existing_guests = board.get("guests") or []
@@ -8301,6 +8484,12 @@ class LogisticsStore:
                 clean["dep_route"] = str(mapped.get("dep_route") or "").strip()
             if "dep_remark" in matched_fields:
                 clean["dep_remark"] = str(mapped.get("dep_remark") or "").strip()
+            if extra_import_cols:
+                row_extra = {
+                    ec: str(raw_d.get(ec, "") or "").strip()
+                    for ec in extra_import_cols
+                }
+                clean["extra_fields"] = row_extra
 
             # Match existing guest safely
             matched_g = None
@@ -8358,6 +8547,11 @@ class LogisticsStore:
                     merged_payload["dep_time"] = clean.get("dep_time", cur_dep.get("trip_time", ""))
                     merged_payload["dep_route"] = clean.get("dep_route", cur_dep.get("route", ""))
                     merged_payload["dep_remark"] = clean.get("dep_remark", cur_dep.get("remark", ""))
+                cur_ef = matched_g.get("extra_fields") if isinstance(matched_g.get("extra_fields"), dict) else {}
+                if isinstance(clean.get("extra_fields"), dict):
+                    merged_ef = dict(cur_ef)
+                    merged_ef.update(clean["extra_fields"])
+                    merged_payload["extra_fields"] = merged_ef
 
                 diffs: list[str] = []
                 cur_flat = {
@@ -8381,6 +8575,11 @@ class LogisticsStore:
                 for fk in cur_flat:
                     if fk in clean and str(merged_payload.get(fk, "")) != str(cur_flat[fk]):
                         diffs.append(f"{field_cn.get(fk, fk)}: {cur_flat[fk] or '空'} → {merged_payload.get(fk) or '空'}")
+                if isinstance(clean.get("extra_fields"), dict):
+                    for ek, ev in clean["extra_fields"].items():
+                        old_ev = str(cur_ef.get(ek) or "")
+                        if str(ev or "") != old_ev:
+                            diffs.append(f"{ek}: {old_ev or '空'} → {ev or '空'}")
 
                 if diffs:
                     to_update.append({"row": row_num, "name": name, "dept": merged_payload["dept"], "changes": diffs})
@@ -8392,7 +8591,8 @@ class LogisticsStore:
             "ok": True,
             "module": mod,
             "filename": filename,
-            "columns_detected": [field_cn.get(f, f) for f in matched_fields if f in field_cn],
+            "columns_detected": [field_cn.get(f, f) for f in matched_fields if f in field_cn] + extra_import_cols,
+            "extra_columns_detected": extra_import_cols,
             "total_rows": len(raw_rows),
             "to_add_count": len(to_add),
             "to_update_count": len(to_update),

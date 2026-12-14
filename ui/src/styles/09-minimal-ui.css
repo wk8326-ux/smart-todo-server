@@ -1054,7 +1054,7 @@
 
 /* Master Column Visibility Menu */
 .master-col-menu {
-  width: 290px;
+  width: 320px;
   padding: 8px;
 }
 
@@ -1072,6 +1072,8 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .master-col-opt {

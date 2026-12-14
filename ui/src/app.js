@@ -785,6 +785,10 @@ document.addEventListener('click', async (ev) => {
       const g = gid ? (board?.guests || []).find((x) => x.guest_id === gid) : null;
       const arrTr = gid ? (board?.trips || []).find((t) => t.guest_id === gid && t.direction !== 'departure') : null;
       const depTr = gid ? (board?.trips || []).find((t) => t.guest_id === gid && t.direction === 'departure') : null;
+      const extraCols = Array.isArray(board?.master_extra_columns)
+        ? board.master_extra_columns.map((c) => String(c || '').trim()).filter((c) => c && c !== '备注')
+        : [];
+      const extraFields = g?.extra_fields && typeof g.extra_fields === 'object' ? { ...g.extra_fields } : {};
       state.masterEditModal = {
         projectId: pid,
         isNew: !g,
@@ -811,6 +815,8 @@ document.addEventListener('click', async (ev) => {
         dep_time: depTr?.trip_time || depTr?.eta || '',
         dep_route: depTr?.route || '',
         dep_remark: depTr?.remark || '',
+        extraCols,
+        extra_fields: extraFields,
         saving: false,
         error: '',
       };
@@ -831,6 +837,12 @@ document.addEventListener('click', async (ev) => {
         const k = el.getAttribute('data-me-field');
         if (k && typeof el.value === 'string') mm[k] = el.value;
       });
+      const extraPayload = mm.extra_fields && typeof mm.extra_fields === 'object' ? { ...mm.extra_fields } : {};
+      document.querySelectorAll('[data-me-extra]').forEach((el) => {
+        const ek = el.getAttribute('data-me-extra');
+        if (ek && typeof el.value === 'string') extraPayload[ek] = el.value.trim();
+      });
+      mm.extra_fields = extraPayload;
       if (!String(mm.name || '').trim()) {
         mm.error = '姓名不能为空';
         render();
@@ -870,6 +882,7 @@ document.addEventListener('click', async (ev) => {
               dep_time: String(mm.dep_time || '').trim(),
               dep_route: String(mm.dep_route || '').trim(),
               dep_remark: String(mm.dep_remark || '').trim(),
+              extra_fields: mm.extra_fields || {},
             },
           }),
         });

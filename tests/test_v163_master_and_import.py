@@ -126,3 +126,174 @@ def test_strict_sheet_import_blocks_invalid_and_commits_valid() -> None:
         assert by_nm["王五"]["dept"] == "三部"
         tr_z = next(t for t in board["trips"] if t["guest_id"] == by_nm["张三"]["guest_id"] and t["direction"] == "arrival")
         assert tr_z["transport_no"] == "CZ8949"
+
+
+def test_late_arrival_is_not_red_conflict_and_extra_fields_export_works():
+    import http.client
+    from unittest.mock import patch
+    from storage import WorkdeskStorage
+    from web_bridge import LocalWebBridge
+
+    with tempfile.TemporaryDirectory() as td:
+        data_dir = Path(td) / "data"
+        st = WorkdeskStorage(data_dir)
+        task = st.create_task(title="黑河测试")
+        tid = task["id"]
+
+        # Upsert guest with 20:35 late arrival + custom original Excel columns
+        st.logistics.upsert_master_guest(
+            tid,
+            {
+                "name": "杜文华",
+                "dept": "公益三部三局",
+                "gender": "女",
+                "mobile": "13311516296",
+                "arr_date": "2026-12-23",
+                "arr_flight": "CZ6657",
+                "arr_time": "17:35-20:35",
+                "extra_fields": {
+                    "单位全称": "昌平中西医结合医院",
+                    "医院级别": "三级",
+                    "衣服尺码": "XL",
+                },
+            },
+        )
+        board = st.get_logistics_board(tid)
+        # Late arrival must NOT be counted as a red conflict
+        assert not any("预计晚到" in str(c.get("desc") or "") for c in (board.get("conflicts") or []))
+        assert "单位全称" in (board.get("master_extra_columns") or [])
+        assert "衣服尺码" in (board.get("master_extra_columns") or [])
+
+        # HTTP export must return valid 200 .xlsx including custom extra columns
+        html = Path(td) / "app.html"
+        html.write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+        bridge = LocalWebBridge(html, {}, storage=st, data_dir=data_dir, preferred_port=0)
+        bridge.start(bind_host="127.0.0.1")
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=10)
+            conn.request("GET", f"/api/module/sheet/export?project_id={tid}&module=master")
+            resp = conn.getresponse()
+            raw = resp.read()
+            ctype = resp.getheader("Content-Type", "")
+            conn.close()
+            assert resp.status == 200
+            assert "spreadsheetml.sheet" in ctype
+            wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+            ws = wb.active
+            rows = list(ws.iter_rows(values_only=True))
+            headers = [str(x or "") for x in rows[0]]
+            assert "单位全称" in headers
+            assert "衣服尺码" in headers
+            assert "昌平中西医结合医院" in [str(x or "") for x in rows[1]]
+            wb.close()
+        finally:
+            bridge.stop()
+
+
+def test_hotel_manager_can_edit_own_hotel_but_cannot_add_or_delete_hotels():
+    import http.client
+    import json
+    from unittest.mock import patch
+    from storage import WorkdeskStorage
+    from web_bridge import LocalWebBridge, authorize_lan_tool_call
+
+    with tempfile.TemporaryDirectory() as td:
+        data_dir = Path(td) / "data"
+        st = WorkdeskStorage(data_dir)
+        task = st.create_task(title="分房权限测试")
+        tid = task["id"]
+        init_hotels = [
+            {"id": "h1", "name": "1号酒店", "roomTypes": [{"id": "rt1", "name": "标间", "cap": 2, "count": 5, "unit_price": 300}]},
+            {"id": "h2", "name": "2号酒店", "roomTypes": [{"id": "rt2", "name": "标间", "cap": 2, "count": 4, "unit_price": 320}]},
+        ]
+        st.logistics.save_hotels_config(tid, init_hotels, sync_rooms=True)
+
+        mgr_acc = {
+            "id": "acc_h1",
+            "username": "h1mgr",
+            "role": "member",
+            "allowed_projects": [tid],
+            "allowed_hotels": ["h1"],
+            "permissions": {"rooms": "edit"},
+        }
+        # 1. Editing own hotel h1 (adding rooms) is ALLOWED
+        assert authorize_lan_tool_call(
+            "app_save_hotels_config",
+            {"task_id": tid, "hotels_config": [{"id": "h1", "name": "1号酒店", "roomTypes": [{"id": "rt1", "name": "标间", "cap": 2, "count": 8, "unit_price": 300}]}]},
+            mgr_acc,
+            storage=st,
+        ) is None
+
+        # 2. Adding a new hotel is DENIED
+        deny_add = authorize_lan_tool_call(
+            "app_save_hotels_config",
+            {"task_id": tid, "hotels_config": [init_hotels[0], {"id": "h3", "name": "私自新增酒店", "roomTypes": []}]},
+            mgr_acc,
+            storage=st,
+        )
+        assert deny_add and "管理员" in deny_add
+
+        # 3. Deleting own hotel is DENIED
+        deny_del = authorize_lan_tool_call(
+            "app_save_hotels_config",
+            {"task_id": tid, "hotels_config": []},
+            mgr_acc,
+            storage=st,
+        )
+        assert deny_del and "删除酒店" in deny_del
+
+        # 4. End-to-end /api/tool scoped merge keeps h2 untouched when h1 manager adds rooms
+        cfg = st.get_lan_access_config().get("accounts") or []
+        cfg.append({
+            "username": "h1mgr",
+            "display_name": "1号店负责人",
+            "password": "mgr-pass-1234",
+            "role": "member",
+            "allowed_projects": [tid],
+            "allowed_hotels": ["h1"],
+            "permissions": {"rooms": "edit"},
+        })
+        st.save_lan_access_config(accounts=cfg)
+
+        def _tool_save_hotels(task_id: str, hotels_config, sync_rooms: bool = True):
+            st.logistics.save_hotels_config(task_id, hotels_config, sync_rooms=sync_rooms)
+            return {"content": [], "structuredContent": {"ok": True, "logistics_board": st.get_logistics_board(task_id)}}
+
+        html = Path(td) / "app.html"
+        html.write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
+        with patch.dict("os.environ", {"WORKDESK_SERVER_MODE": "1", "WORKDESK_PUBLIC_ORIGIN": "https://test.example"}):
+            bridge = LocalWebBridge(html, {"app_save_hotels_config": _tool_save_hotels}, storage=st, data_dir=data_dir, preferred_port=0)
+            bridge.start(bind_host="127.0.0.1")
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=10)
+                conn.request("POST", "/api/auth/login", json.dumps({"username": "h1mgr", "password": "mgr-pass-1234"}).encode(), {"Content-Type": "application/json"})
+                resp_l = conn.getresponse()
+                resp_l.read()
+                cookie = resp_l.getheader("Set-Cookie", "").split(";")[0]
+                conn.close()
+
+                # Manager submits ONLY h1 (with count increased 5 -> 9)
+                payload = {
+                    "name": "app_save_hotels_config",
+                    "arguments": {
+                        "task_id": tid,
+                        "hotels_config": [{"id": "h1", "name": "1号酒店", "roomTypes": [{"id": "rt1", "name": "标间", "cap": 2, "count": 9, "unit_price": 300}]}],
+                        "sync_rooms": True,
+                    },
+                }
+                conn = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=10)
+                conn.request("POST", "/api/tool", json.dumps(payload).encode(), {"Content-Type": "application/json", "Cookie": cookie})
+                resp_t = conn.getresponse()
+                body_t = json.loads(resp_t.read().decode("utf-8"))
+                conn.close()
+                assert resp_t.status == 200
+                assert not body_t.get("isError")
+
+                # Full DB must now have h1=9 rooms AND h2 still intact with 4 rooms
+                full_b = st.get_logistics_board(tid)
+                h_by_id = {h["id"]: h for h in full_b["hotels_config"]}
+                assert set(h_by_id.keys()) == {"h1", "h2"}
+                assert h_by_id["h1"]["roomTypes"][0]["count"] == 9
+                assert h_by_id["h2"]["roomTypes"][0]["count"] == 4
+            finally:
+                bridge.stop()
