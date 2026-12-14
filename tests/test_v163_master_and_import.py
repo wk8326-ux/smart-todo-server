@@ -29,8 +29,14 @@ def _make_xlsx_bytes(headers: list[str], rows: list[list[object]]) -> bytes:
 
 
 def test_openai_model_sets_cumulative_streaming_usage() -> None:
-    model = _create_openai_model("https://api.siliconflow.cn/v1", "sk-test", "deepseek-ai/DeepSeek-V3")
-    assert model.profile.get("openai_chat_streaming_repeats_usage_totals") is True
+    import asyncio
+    import httpx
+
+    async def check():
+        async with httpx.AsyncClient() as client:
+            model = _create_openai_model("https://api.siliconflow.cn/v1", "sk-test", "deepseek-ai/DeepSeek-V3", http_client=client)
+            assert model.profile.get("openai_chat_streaming_repeats_usage_totals") is True
+    asyncio.run(check())
 
 
 def test_master_authoritative_upsert_syncs_trips_and_clears_alert() -> None:

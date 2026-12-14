@@ -1421,6 +1421,12 @@ function renderAccountSettingsTab() {
             <input type="number" min="0" step="1000" class="form-input mono" style="max-width:220px;" data-lan-draft="daily_token_warn" placeholder="0（如 50000）" value="${Number(draft.daily_token_warn || 0) || ''}" />
           </div>
 
+          <div class="lan-draft-sec">
+            <label class="lan-draft-lbl" for="daily-token-limit">日 Token 硬上限（北京时间重置；默认 200000，0 = 关闭）</label>
+            <input id="daily-token-limit" type="number" min="0" step="1000" class="form-input mono" style="max-width:220px;" data-lan-draft="daily_token_limit" value="${Number(draft.daily_token_limit ?? 200000)}" />
+            <div class="meta-caption">每次模型请求先预留额度；不足即停止。断流、失败或未返回用量时保守计入预留额度，次日重置。</div>
+          </div>
+
           <div class="modal-actions-row">
             <button type="button" class="btn-secondary btn-xs" data-action="lan-cancel-account">取消</button>
             <button type="button" class="btn-primary btn-xs" data-action="lan-save-account">${icon('check')} <span>保存账号</span></button>
@@ -1456,6 +1462,7 @@ function renderAccountSettingsTab() {
                   ${a.enabled === false ? '<span class="lan-lock-pill">已停用</span>' : ''}
                   ${isWarn ? '<span class="lan-lock-pill" style="color:var(--warn,#f59e0b);border-color:rgba(245,158,11,0.45);">今日用量已达关注值</span>' : ''}
                 </div>
+                <div class="lan-acc-meta">日 AI 硬上限：${Number(a.daily_token_limit ?? 200000) > 0 ? Number(a.daily_token_limit ?? 200000).toLocaleString() : '关闭'}</div>
                 <div class="lan-acc-meta">项目：${a.role === 'admin' ? '全部项目（管理员）' : projNames.length ? esc(projNames.join('、')) : '未分配'}</div>
                 <div class="lan-acc-meta">权限：${a.role === 'admin' ? '全部板块及账号管理' : permSummary.length ? esc(permSummary.join(' · ')) : '全部隐藏'}${a.role !== 'admin' && hotelIds.length ? ` · 限定 ${hotelIds.length} 家酒店` : ''}</div>
                 <div class="lan-acc-meta tabular">AI 助手：${esc(aiLbl)} · 今日 ${todayTok.toLocaleString()} tok${warnLim > 0 ? ` / 关注 ${warnLim.toLocaleString()}` : ''} · 累计 ${totalTok.toLocaleString()} tok</div>
@@ -1533,8 +1540,9 @@ function renderOpsAuditSettingsTab() {
             <span class="lan-sec-title">按账号 AI Token 用量监控（近 7 天 ${Number(ops.aiUsage.totals?.week_tokens || 0).toLocaleString()} · 累计 ${Number(ops.aiUsage.totals?.total_tokens || 0).toLocaleString()} tok）</span>
           </div>
           ${(ops.aiUsage.by_account || []).length > 0 ? `
+            <div class="meta-caption">含进行中预留及未返回完整用量的保守估算；次数按上游模型请求统计，含上下文压缩。北京时间次日恢复日额度。</div>
             <table class="ops-audit-table">
-              <thead><tr><th>账号</th><th>AI 权限</th><th>今日 Token</th><th>近 7 天</th><th>累计</th><th>关注阈值</th></tr></thead>
+              <thead><tr><th>账号</th><th>AI 权限</th><th>今日 Token</th><th>近 7 天</th><th>累计</th><th>关注阈值</th><th>日硬上限</th></tr></thead>
               <tbody>
                 ${(ops.aiUsage.by_account || []).map((u) => {
                   const aiLbl = { none: '关闭', read: '只读问答', propose: '问答+草案' }[u.ai_access] || u.ai_access || '只读问答';
@@ -1547,6 +1555,7 @@ function renderOpsAuditSettingsTab() {
                       <td class="tabular">${Number(u.week_tokens || 0).toLocaleString()}</td>
                       <td class="tabular">${Number(u.total_tokens || 0).toLocaleString()}</td>
                       <td class="tabular">${warn > 0 ? `<span class="ops-badge ${u.warn_exceeded ? 'is-denied' : 'is-ok'}">${warn.toLocaleString()}${u.warn_exceeded ? ' · 已达' : ''}</span>` : '<span class="meta-caption">仅监控</span>'}</td>
+                      <td class="tabular">${Number(u.daily_token_limit) > 0 ? Number(u.daily_token_limit).toLocaleString() : '关闭'}${u.limit_exceeded ? ' · 已达' : ''}</td>
                     </tr>
                   `;
                 }).join('')}

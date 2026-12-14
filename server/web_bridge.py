@@ -2199,7 +2199,7 @@ class LocalWebBridge:
                                     f"已记录你的消息并写入 Agent 队列{f'（`{job_id}`）' if job_id else ''}。\n\n"
                                     "如需在此对话区直接获得实时流式回复，请在左下角 **工作台设置 → 常规与模型** 中填写硅基流动 / DeepSeek / OpenAI 兼容 API（Base URL 与 API Key）。"
                                 )
-                            elif mode_status == "usage_limit":
+                            elif mode_status in {"usage_limit", "daily_budget", "runtime_unavailable"}:
                                 rtxt = err_detail or "本轮工具调用次数已达防循环上限，已自动中止。"
                             else:
                                 rtxt = f"上游模型服务调用失败：{err_detail or '请稍后重试或检查 API 配置'}"
@@ -2213,6 +2213,7 @@ class LocalWebBridge:
                             ) or amsg
 
                         if is_stream:
+                            self.connection.settimeout(15.0)
                             self.close_connection = True
                             self.send_response(HTTPStatus.OK)
                             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -2234,10 +2235,11 @@ class LocalWebBridge:
                                     updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
                                     _send_sse("done", {"ok": True, "thread": updated_thr, "user_message": user_msg, "assistant_message": amsg})
                                     return
+                                agent_events = None
                                 try:
                                     final_amsg: dict[str, Any] | None = None
                                     final_status = "done"
-                                    for ev in stream_workdesk_agent(
+                                    agent_events = stream_workdesk_agent(
                                         deps=deps,
                                         thread=thr,
                                         prior_history=prior_history,
@@ -2246,9 +2248,10 @@ class LocalWebBridge:
                                         requested_model=req_model,
                                         project_context=proj_ctx,
                                         model_override=bridge._agent_model_override,
-                                    ):
+                                    )
+                                    for ev in agent_events:
                                         et = ev.get("type")
-                                        if et in {"tool_start", "tool_done", "delta"}:
+                                        if et in {"tool_start", "tool_done", "delta", "heartbeat"}:
                                             _send_sse(et, ev)
                                         elif et == "not_configured":
                                             final_amsg = _enqueue_fallback("not_configured")
@@ -2293,8 +2296,10 @@ class LocalWebBridge:
                                         "assistant_message": final_amsg,
                                     })
                                 finally:
+                                    if agent_events is not None:
+                                        agent_events.close()
                                     bridge._chat_slots.release()
-                            except (BrokenPipeError, ConnectionResetError):
+                            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                                 pass
                             return
 

@@ -1636,6 +1636,7 @@ document.addEventListener('click', async (ev) => {
         allowed_hotels: [],
         ai_access: 'read',
         daily_token_warn: 0,
+        daily_token_limit: 200000,
       };
       render();
       break;
@@ -1659,6 +1660,7 @@ document.addEventListener('click', async (ev) => {
         system_only: Boolean(acc.system_only),
         ai_access: acc.role === 'admin' ? 'propose' : (acc.ai_access || 'read'),
         daily_token_warn: Number(acc.daily_token_warn || 0),
+        daily_token_limit: Number(acc.daily_token_limit ?? 200000),
       };
       render();
       break;
@@ -1791,6 +1793,7 @@ document.addEventListener('click', async (ev) => {
         allowed_hotels: d.allowed_hotels || [],
         ai_access: d.role === 'admin' ? 'propose' : (d.ai_access || 'read'),
         daily_token_warn: Math.max(0, Number(d.daily_token_warn || 0) || 0),
+        daily_token_limit: Math.max(0, Math.floor(Number(d.daily_token_limit ?? 200000) || 0)),
       };
       if (idx >= 0) list[idx] = nextItem;
       else list.push(nextItem);

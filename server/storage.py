@@ -738,6 +738,10 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             daily_warn = max(0, int(acc.get("daily_token_warn") or 0))
         except (TypeError, ValueError):
             daily_warn = 0
+        try:
+            daily_limit = max(0, int(acc.get("daily_token_limit", 200000)))
+        except (TypeError, ValueError):
+            daily_limit = 200000
         out: dict[str, Any] = {
             "id": str(acc.get("id") or ""),
             "username": str(acc.get("username") or "").strip(),
@@ -752,6 +756,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             "allowed_hotels": [str(x).strip() for x in (acc.get("allowed_hotels") or []) if str(x).strip()],
             "ai_access": ai_access,
             "daily_token_warn": daily_warn,
+            "daily_token_limit": daily_limit,
         }
         if include_hash:
             out["password_hash"] = str(acc.get("password_hash") or "")
@@ -830,6 +835,11 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                         daily_warn = max(0, int(raw_warn or 0))
                     except (TypeError, ValueError):
                         daily_warn = 0
+                    raw_limit = raw_a.get("daily_token_limit", old.get("daily_token_limit", 200000))
+                    try:
+                        daily_limit = max(0, int(raw_limit))
+                    except (TypeError, ValueError):
+                        raise ValueError("日 Token 硬上限必须为非负整数")
                     next_accs.append({
                         "id": aid,
                         "username": uname,
@@ -844,6 +854,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                         "allowed_hotels": [str(x).strip() for x in (raw_a.get("allowed_hotels") or []) if str(x).strip()],
                         "ai_access": ai_access,
                         "daily_token_warn": daily_warn,
+                        "daily_token_limit": daily_limit,
                     })
 
             had_admin = any(isinstance(a, dict) and a.get("role") == "admin" and a.get("enabled", True) for a in prev_accs)

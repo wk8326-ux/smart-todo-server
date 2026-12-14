@@ -984,7 +984,7 @@
 .input-sm,
 .form-input,
 .form-textarea,
-.rm2-input,
+.rm2-input:not(.rm2-pool-search-inp),
 .lg-select,
 .tf-input {
   background: var(--bg-input) !important;
@@ -1007,7 +1007,7 @@
 .collab-select:focus,
 .form-input:focus,
 .form-textarea:focus,
-.rm2-input:focus,
+.rm2-input:not(.rm2-pool-search-inp):focus,
 .tf-input:focus {
   border-color: var(--accent) !important;
   background: var(--bg-surface) !important;
@@ -1208,15 +1208,16 @@
   gap: 6px;
 }
 .rm2-pool-search-inp {
-  height: 30px !important;
-  padding: 0 50px 0 10px !important;
-  border-radius: var(--radius-sm) !important;
-  background: var(--bg-surface) !important;
-  border: 1px solid transparent !important;
+  color: var(--text-1);
+  height: 30px;
+  padding: 0 50px 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid transparent;
 }
 .rm2-pool-search-inp:focus {
-  border-color: var(--accent-border) !important;
-  background: var(--bg-input) !important;
+  border-color: var(--accent-border);
+  background: var(--bg-input);
 }
 .rm2-pool-search-clear {
   position: absolute;

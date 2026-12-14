@@ -592,6 +592,47 @@ class ChatStore:
                     (str(summary_text or "")[:6000], max(0, int(summary_msg_count or 0)), tid),
                 )
 
+    def reserve_token_budget(self, *, account_id: str, limit: int, input_estimate: int,
+                             output_limit: int, **metadata: Any) -> tuple[str, int]:
+        """Reserve before sending, atomically across connections/processes. Pending rows fail closed after crashes."""
+        now = int(time.time())
+        day_start = ((now + 8 * 3600) // 86400) * 86400 - 8 * 3600
+        lid = f"tok_{now}_{secrets.token_hex(8)}"
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            used = conn.execute(
+                "SELECT COALESCE(SUM(total_tokens),0) FROM token_usage_logs WHERE account_id=? AND created_at>=? AND created_at<?",
+                (account_id, day_start, day_start + 86400),
+            ).fetchone()[0]
+            if limit > 0:
+                output_limit = min(output_limit, limit - used - input_estimate)
+                if output_limit < 1:
+                    return "", 0
+            reserved = input_estimate + output_limit if limit > 0 else 0
+            conn.execute(
+                """INSERT INTO token_usage_logs
+                   (log_id,account_id,username,project_id,thread_id,model,effort,call_kind,
+                    total_tokens,requests,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,1,'reserved',?)""",
+                (lid, account_id, str(metadata.get('username') or '')[:80],
+                 str(metadata.get('project_id') or '')[:80], str(metadata.get('thread_id') or '')[:80],
+                 str(metadata.get('model') or '')[:120], str(metadata.get('effort') or '')[:32],
+                 str(metadata.get('call_kind') or 'chat')[:32], reserved, now),
+            )
+        return lid, output_limit
+
+    def settle_token_budget(self, log_id: str, *, usage: dict[str, int], status: str,
+                            complete: bool, latency_ms: int = 0) -> None:
+        """Unknown/partial usage retains the reservation, never making failed retries free."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """UPDATE token_usage_logs SET input_tokens=?, output_tokens=?, cached_tokens=?,
+                   total_tokens=CASE WHEN ? THEN ? ELSE MAX(total_tokens, ?) END,
+                   tool_calls=?, latency_ms=?, status=? WHERE log_id=?""",
+                (usage['input_tokens'], usage['output_tokens'], usage['cached_tokens'], complete,
+                 usage['total_tokens'], usage['total_tokens'], usage['tool_calls'], latency_ms,
+                 status if complete else 'estimated_' + status, log_id),
+            )
+
     def record_token_usage(
         self,
         *,
@@ -682,6 +723,7 @@ class ChatStore:
                     "role": str(a.get("role") or "member"),
                     "ai_access": str(a.get("ai_access") or ("propose" if a.get("role") == "admin" else "read")),
                     "daily_token_warn": max(0, int(a.get("daily_token_warn") or 0)),
+                    "daily_token_limit": max(0, int(a.get("daily_token_limit", 200000))),
                 }
 
         with self._lock:
@@ -750,6 +792,7 @@ class ChatStore:
                     "role": "admin" if aid == "local_admin" else "member",
                     "ai_access": "propose" if aid == "local_admin" else "read",
                     "daily_token_warn": 0,
+                    "daily_token_limit": 200000,
                 }
                 by_acc_map[aid] = entry
             entry["today_tokens"] = int(d.get("today_tokens") or 0)
@@ -761,6 +804,10 @@ class ChatStore:
             entry["last_used_at"] = int(d.get("last_used_at") or 0)
             warn = int(entry.get("daily_token_warn") or 0)
             entry["warn_exceeded"] = bool(warn > 0 and entry["today_tokens"] >= warn)
+
+        for entry in by_acc_map.values():
+            limit = entry["daily_token_limit"]
+            entry["limit_exceeded"] = bool(limit > 0 and entry["today_tokens"] >= limit)
 
         by_account = sorted(
             by_acc_map.values(),

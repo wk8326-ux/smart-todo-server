@@ -16,6 +16,7 @@ import asyncio
 import csv
 from dataclasses import dataclass, field
 import json
+import logging
 import os
 from pathlib import Path
 import queue
@@ -29,23 +30,31 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 import httpx
-from pydantic_ai import Agent, RunContext
-from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import (
-    FunctionToolCallEvent,
-    FunctionToolResultEvent,
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    PartDeltaEvent,
-    PartStartEvent,
-    TextPart,
-    TextPartDelta,
-    UserPromptPart,
-)
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
-from pydantic_ai.usage import RunUsage, UsageLimits
+try:
+    from pydantic_ai import Agent, RunContext
+    from pydantic_ai.exceptions import UsageLimitExceeded
+    from pydantic_ai.messages import (
+        FunctionToolCallEvent,
+        FunctionToolResultEvent,
+        ModelMessage,
+        ModelRequest,
+        ModelResponse,
+        PartDeltaEvent,
+        PartStartEvent,
+        TextPart,
+        TextPartDelta,
+        UserPromptPart,
+    )
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+    from pydantic_ai.usage import RunUsage, UsageLimits
+
+    from agent_budget import BudgetedModel, DailyBudgetExceeded
+    AI_RUNTIME_AVAILABLE = True
+except ImportError:
+    AI_RUNTIME_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
 
 from domains.dashboard_stats import build_project_dashboard
 from store.chat_store import VALID_MODULES as CHAT_VALID_MODULES
@@ -82,6 +91,7 @@ class WorkdeskAgentDeps:
     thread_id: str = ""
     ai_access: str = "read"  # none | read | propose
     tool_events: list[dict[str, Any]] = field(default_factory=list)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
 
 
 def mask_phone(raw: Any) -> str:
@@ -129,7 +139,13 @@ def _allowed_hotel_set(deps: WorkdeskAgentDeps) -> set[str]:
     return {str(x).strip() for x in (deps.account.get("allowed_hotels") or []) if str(x).strip()}
 
 
+def _ensure_active(deps: WorkdeskAgentDeps) -> None:
+    if deps.cancel_event.is_set():
+        raise RuntimeError("Agent run cancelled")
+
+
 def _resolve_project_id(deps: WorkdeskAgentDeps, requested_pid: str) -> tuple[str, str | None]:
+    _ensure_active(deps)
     try:
         deps.account, deps.is_admin = BusinessService(deps.storage)._actor(deps.account, deps.is_admin)
         if deps.account.get('id'):
@@ -405,9 +421,11 @@ def _search_reference_table_rows(
 def _submit_agent_plan(deps, pid, kind, data, notification_mode='notify'):
     if deps.ai_access != 'propose':
         raise PermissionError('当前账号 AI 为只读模式')
+    _ensure_active(deps)
     service = BusinessService(deps.storage)
     plan = service.prepare(pid, kind, data, account=deps.account, is_admin=deps.is_admin, notification_mode=notification_mode, origin='agent')
     if not plan['requires_review']:
+        _ensure_active(deps)
         plan = service.execute(pid, plan['id'], account=deps.account, is_admin=deps.is_admin)
     deps.tool_events.append({'kind':'business_plan','plan_id':plan['id'],'status':plan['status'],'summary':plan['review_reasons']})
     return {'plan':plan,'message':'已执行并同步' if plan['status']=='applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改'}
@@ -453,6 +471,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if err: return {'error':err}
         try:
             if d.ai_access!='propose': raise PermissionError('AI 仅可只读查询')
+            _ensure_active(d)
             p=BusinessService(d.storage).prepare(pid,kind,data,account=d.account,is_admin=d.is_admin,notification_mode=notification_mode,origin='agent')
             d.tool_events.append({'kind':'business_plan','plan_id':p['id'],'status':p['status']})
             return p
@@ -467,6 +486,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if err: return {'error':err}
         try:
             if d.ai_access!='propose': raise PermissionError('AI 仅可只读查询')
+            _ensure_active(d)
             p=BusinessService(d.storage).execute(pid,plan_id,account=d.account,is_admin=d.is_admin)
             d.tool_events.append({'kind':'business_plan','plan_id':p['id'],'status':p['status']})
             return p
@@ -1046,6 +1066,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         clean_target = str(target_entity or "").strip()[:120]
         if not clean_sum:
             return {"error": "变更说明不能为空"}
+        _ensure_active(deps)
         cr = deps.chat_store.create_change_request(
             project_id=pid,
             thread_id=deps.thread_id,
@@ -1077,13 +1098,13 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     return agent
 
 
-_WORKDESK_AGENT = _build_agent()
+_WORKDESK_AGENT = _build_agent() if AI_RUNTIME_AVAILABLE else None
 
 _EPHEMERAL_AGENT: Agent[WorkdeskAgentDeps, str] = Agent(
     deps_type=WorkdeskAgentDeps,
     instructions="你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。",
     retries=1,
-)
+) if AI_RUNTIME_AVAILABLE else None
 
 
 def _usage_to_dict(usage: RunUsage | None) -> dict[str, int]:
@@ -1165,14 +1186,15 @@ def _build_runtime_instructions(
     return "\n\n".join(lines)
 
 
-def _create_openai_model(base_url: str, api_key: str, model_name: str, timeout: float = 45.0) -> OpenAIChatModel:
+def _create_openai_model(base_url: str, api_key: str, model_name: str, *, http_client: httpx.AsyncClient) -> OpenAIChatModel:
     resolved_url = _resolve_openai_base_url(base_url)
-    http_client = httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0))
     provider = OpenAIProvider(
         base_url=resolved_url,
         api_key=api_key,
         http_client=http_client,
     )
+    # Hidden transport retries can consume a second paid request under one reservation.
+    provider.client.max_retries = 0
     base_prof = provider.model_profile(model_name)
     merged_prof = dict(base_prof) if isinstance(base_prof, dict) else {}
     # SiliconFlow and many OpenAI-compatible gateways repeat cumulative usage on every SSE chunk;
@@ -1189,6 +1211,7 @@ async def _compact_if_needed(
     base_url: str,
     api_key: str,
     fast_model_name: str,
+    http_client: httpx.AsyncClient,
     model_override: Any = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Compress early conversation history with the fast model when long, persisting to chat_threads."""
@@ -1217,9 +1240,9 @@ async def _compact_if_needed(
         "待处理问题与用户偏好，省略寒暄和重复内容：\n\n" + "\n".join(fold_lines)
     )
 
-    t0 = time.monotonic()
     try:
-        comp_model = model_override or _create_openai_model(base_url, api_key, fast_model_name, timeout=25.0)
+        comp_model = model_override or _create_openai_model(base_url, api_key, fast_model_name, http_client=http_client)
+        comp_model = BudgetedModel(comp_model, deps=deps, model_name=fast_model_name, effort="fast", call_kind="compact")
         comp_agent: Agent[None, str] = Agent(model=comp_model, instructions="你是严谨的对话摘要压缩助手。")
         res = await comp_agent.run(
             prompt,
@@ -1232,27 +1255,11 @@ async def _compact_if_needed(
                 summary_text=new_summary,
                 summary_msg_count=cutoff,
             )
-            u = _usage_to_dict(res.usage)
-            deps.chat_store.record_token_usage(
-                account_id=deps.account_id,
-                username=deps.username,
-                project_id=deps.project_id,
-                thread_id=deps.thread_id,
-                model=fast_model_name,
-                effort="fast",
-                call_kind="compact",
-                input_tokens=u["input_tokens"],
-                output_tokens=u["output_tokens"],
-                cached_tokens=u["cached_tokens"],
-                total_tokens=u["total_tokens"],
-                requests=u["requests"],
-                tool_calls=0,
-                latency_ms=int((time.monotonic() - t0) * 1000),
-                status="ok",
-            )
             return new_summary, recent_slice
+    except DailyBudgetExceeded:
+        raise
     except Exception:
-        pass
+        logger.exception("Agent history compaction failed")
     return existing_summary, recent_slice
 
 
@@ -1285,6 +1292,28 @@ def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort:
     }
 
 
+def _public_agent_error(exc: Exception) -> tuple[str, str]:
+    """Only fixed messages cross the trust boundary; exception bodies stay in server logs."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    cause = exc
+    for _ in range(4):
+        if isinstance(cause, (httpx.TimeoutException, TimeoutError)) or type(cause).__name__ == "APITimeoutError":
+            return "upstream_timeout", "模型服务响应超时，请稍后重试。"
+        cause = cause.__cause__
+        if cause is None:
+            break
+    if status == 429:
+        return "upstream_rate_limit", "模型服务请求过于频繁，请稍后重试。"
+    if status in (401, 403):
+        return "upstream_auth", "模型服务鉴权失败，请联系管理员检查配置。"
+    return "upstream_unavailable", "模型服务暂时不可用，请稍后重试或联系管理员。"
+
+
+SSE_HEARTBEAT_SECONDS = 1.0
+
+
 def stream_workdesk_agent(
     *,
     deps: WorkdeskAgentDeps,
@@ -1295,170 +1324,173 @@ def stream_workdesk_agent(
     requested_model: str = "",
     project_context: str = "",
     model_override: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Bridge async PydanticAI streaming into a synchronous event iterator for ThreadingHTTPServer SSE."""
+    """Closing this iterator cancels its worker, including silent upstream waits."""
+    if not AI_RUNTIME_AVAILABLE:
+        yield {"type": "error", "code": "runtime_unavailable", "error": "AI 运行组件未安装，请联系管理员；其他业务功能可正常使用。"}
+        return
     llm_cfg = resolve_agent_llm_config(deps.storage, requested_model=requested_model, effort=effort)
     if model_override is None and not llm_cfg["configured"]:
         yield {"type": "not_configured", "model": llm_cfg["model"]}
         return
+    deps.cancel_event = cancel_event if cancel_event is not None else threading.Event()
+    ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=512)
+    finished = threading.Event()
 
-    ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    def emit(event):
+        if deps.cancel_event.is_set():
+            raise asyncio.CancelledError()
+        try:
+            ev_q.put_nowait(event)
+        except queue.Full:
+            # A stalled consumer must not leave an unbounded transcript or paid worker.
+            deps.cancel_event.set()
+            raise asyncio.CancelledError()
 
     async def _runner() -> None:
         t0 = time.monotonic()
         chosen_model = llm_cfg["model"]
-        usage_dict = _usage_to_dict(None)
-        status = "ok"
         try:
-            summary_txt, trimmed_history = await _compact_if_needed(
-                deps=deps,
-                thread=thread,
-                prior_history=prior_history,
-                base_url=llm_cfg["base_url"],
-                api_key=llm_cfg["api_key"],
-                fast_model_name=llm_cfg["fast_model"],
-                model_override=model_override,
-            )
-            msg_history = _history_to_model_messages(trimmed_history, summary_text=summary_txt)
-            instructions = _build_runtime_instructions(deps, effort=effort, project_context=project_context)
-            model = model_override or _create_openai_model(
-                llm_cfg["base_url"],
-                llm_cfg["api_key"],
-                chosen_model,
-                timeout=60.0 if effort == "deep" else 40.0,
-            )
-            max_steps = llm_cfg["max_tool_steps"]
-            limits = UsageLimits(
-                request_limit=max_steps + 2,
-                tool_calls_limit=max_steps,
-            )
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(60.0 if effort == "deep" else 40.0, connect=10.0),
+            ) as http_client:
+                summary_txt, trimmed_history = await _compact_if_needed(
+                    deps=deps,
+                    thread=thread,
+                    prior_history=prior_history,
+                    base_url=llm_cfg["base_url"],
+                    api_key=llm_cfg["api_key"],
+                    fast_model_name=llm_cfg["fast_model"],
+                    model_override=model_override,
+                    http_client=http_client,
+                )
+                msg_history = _history_to_model_messages(trimmed_history, summary_text=summary_txt)
+                instructions = _build_runtime_instructions(deps, effort=effort, project_context=project_context)
+                model = model_override or _create_openai_model(
+                    llm_cfg["base_url"],
+                    llm_cfg["api_key"],
+                    chosen_model,
+                    http_client=http_client,
+                )
+                model = BudgetedModel(model, deps=deps, model_name=chosen_model, effort=effort, call_kind="chat")
+                max_steps = llm_cfg["max_tool_steps"]
+                limits = UsageLimits(
+                    request_limit=max_steps + 2,
+                    tool_calls_limit=max_steps,
+                )
 
-            chunks: list[str] = []
-            had_text_before_tool = False
-            needs_sep_before_next_text = False
-            active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
-            run_instructions = instructions if deps.project_id else (
-                "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
-                + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
-            )
-            async with active_agent.iter(
-                user_prompt,
-                deps=deps,
-                model=model,
-                instructions=run_instructions,
-                message_history=msg_history,
-                usage_limits=limits,
-            ) as agent_run:
-                async for node in agent_run:
-                    if Agent.is_model_request_node(node):
-                        async with node.stream(agent_run.ctx) as req_stream:
-                            async for ev in req_stream:
-                                delta_txt = ""
-                                if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                                    delta_txt = str(ev.part.content or "")
-                                elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
-                                    delta_txt = str(ev.delta.content_delta or "")
-                                if delta_txt:
-                                    if needs_sep_before_next_text:
-                                        chunks.append("\n\n")
-                                        ev_q.put({"type": "delta", "text": "\n\n"})
-                                        needs_sep_before_next_text = False
-                                    chunks.append(delta_txt)
-                                    had_text_before_tool = True
-                                    ev_q.put({"type": "delta", "text": delta_txt})
-                    elif Agent.is_call_tools_node(node):
-                        if had_text_before_tool:
-                            needs_sep_before_next_text = True
-                        async with node.stream(agent_run.ctx) as tool_stream:
-                            async for ev in tool_stream:
-                                if isinstance(ev, FunctionToolCallEvent):
-                                    tname = str(getattr(ev.part, "tool_name", "") or "tool")
-                                    ev_q.put({"type": "tool_start", "tool": tname})
-                                elif isinstance(ev, FunctionToolResultEvent):
-                                    part = getattr(ev, "part", None) or getattr(ev, "result", None)
-                                    tname = str(getattr(part, "tool_name", "") or "tool")
-                                    deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
-                                    ev_q.put({"type": "tool_done", "tool": tname})
+                chunks: list[str] = []
+                had_text_before_tool = False
+                needs_sep_before_next_text = False
+                active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
+                run_instructions = instructions if deps.project_id else (
+                    "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
+                    + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
+                )
+                async with active_agent.iter(
+                    user_prompt,
+                    deps=deps,
+                    model=model,
+                    instructions=run_instructions,
+                    message_history=msg_history,
+                    usage_limits=limits,
+                ) as agent_run:
+                    async for node in agent_run:
+                        _ensure_active(deps)
+                        if Agent.is_model_request_node(node):
+                            async with node.stream(agent_run.ctx) as req_stream:
+                                async for ev in req_stream:
+                                    delta_txt = ""
+                                    if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                                        delta_txt = str(ev.part.content or "")
+                                    elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
+                                        delta_txt = str(ev.delta.content_delta or "")
+                                    if delta_txt:
+                                        if needs_sep_before_next_text:
+                                            chunks.append("\n\n")
+                                            emit({"type": "delta", "text": "\n\n"})
+                                            needs_sep_before_next_text = False
+                                        chunks.append(delta_txt)
+                                        had_text_before_tool = True
+                                        emit({"type": "delta", "text": delta_txt})
+                        elif Agent.is_call_tools_node(node):
+                            if had_text_before_tool:
+                                needs_sep_before_next_text = True
+                            async with node.stream(agent_run.ctx) as tool_stream:
+                                async for ev in tool_stream:
+                                    if isinstance(ev, FunctionToolCallEvent):
+                                        tname = str(getattr(ev.part, "tool_name", "") or "tool")
+                                        emit({"type": "tool_start", "tool": tname})
+                                    elif isinstance(ev, FunctionToolResultEvent):
+                                        part = getattr(ev, "part", None) or getattr(ev, "result", None)
+                                        tname = str(getattr(part, "tool_name", "") or "tool")
+                                        deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
+                                        emit({"type": "tool_done", "tool": tname})
 
-                res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
-                final_text = "".join(chunks).strip() or res_out
-                usage_dict = _usage_to_dict(agent_run.usage)
+                    res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
+                    final_text = "".join(chunks).strip() or res_out
+                    usage_dict = _usage_to_dict(agent_run.usage)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
-            if deps.chat_store is not None:
-                deps.chat_store.record_token_usage(
-                    account_id=deps.account_id,
-                    username=deps.username,
-                    project_id=deps.project_id,
-                    thread_id=deps.thread_id,
-                    model=chosen_model,
-                    effort=effort,
-                    call_kind="chat",
-                    input_tokens=usage_dict["input_tokens"],
-                    output_tokens=usage_dict["output_tokens"],
-                    cached_tokens=usage_dict["cached_tokens"],
-                    total_tokens=usage_dict["total_tokens"],
-                    requests=usage_dict["requests"],
-                    tool_calls=usage_dict["tool_calls"],
-                    latency_ms=latency_ms,
-                    status="ok",
-                )
-            ev_q.put({
-                "type": "done",
-                "text": final_text,
-                "tool_calls": list(deps.tool_events),
-                "usage": {**usage_dict, "latency_ms": latency_ms, "model": chosen_model},
-            })
+            emit({"type": "done", "text": final_text, "tool_calls": list(deps.tool_events),
+                  "usage": {**usage_dict, "latency_ms": latency_ms, "model": chosen_model}})
+        except asyncio.CancelledError:
+            logger.info("Agent run cancelled account=%s thread=%s", deps.account_id, deps.thread_id)
+            raise
+        except DailyBudgetExceeded:
+            emit({"type": "error", "code": "daily_budget", "error": "今日 AI 额度不足以安全执行下一次请求，已停止。请缩小上下文、等待北京时间次日重置，或联系管理员调整日硬上限。"})
         except UsageLimitExceeded:
-            status = "limit_exceeded"
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            if deps.chat_store is not None:
-                deps.chat_store.record_token_usage(
-                    account_id=deps.account_id,
-                    username=deps.username,
-                    project_id=deps.project_id,
-                    thread_id=deps.thread_id,
-                    model=chosen_model,
-                    effort=effort,
-                    call_kind="chat",
-                    latency_ms=latency_ms,
-                    status=status,
-                )
-            ev_q.put({
-                "type": "error",
-                "code": "usage_limit",
-                "error": "本轮工具调用次数已达防循环上限，已自动中止以防无效消耗。请缩小问题范围后重试。",
-            })
+            emit({"type": "error", "code": "usage_limit", "error": "本轮模型或工具调用已达防循环上限，已自动中止。请缩小问题范围后重试。"})
         except Exception as exc:
-            status = "error"
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            if deps.chat_store is not None:
-                deps.chat_store.record_token_usage(
-                    account_id=deps.account_id,
-                    username=deps.username,
-                    project_id=deps.project_id,
-                    thread_id=deps.thread_id,
-                    model=chosen_model,
-                    effort=effort,
-                    call_kind="chat",
-                    latency_ms=latency_ms,
-                    status=status,
-                )
-            ev_q.put({"type": "error", "code": "upstream_error", "error": str(exc)[:300]})
+            logger.exception("Agent upstream run failed account=%s thread=%s", deps.account_id, deps.thread_id)
+            code, message = _public_agent_error(exc)
+            emit({"type": "error", "code": code, "error": message})
+
+    async def _supervise():
+        task = asyncio.create_task(_runner())
+        try:
+            while not task.done():
+                if deps.cancel_event.is_set():
+                    task.cancel()
+                    break
+                await asyncio.sleep(0.05)
+            await task
+        except asyncio.CancelledError:
+            pass
         finally:
-            ev_q.put(None)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def _thread_target() -> None:
-        asyncio.run(_runner())
+        try:
+            asyncio.run(_supervise())
+        finally:
+            finished.set()
+            try:
+                ev_q.put_nowait(None)
+            except queue.Full:
+                pass
 
-    worker = threading.Thread(target=_thread_target, daemon=True)
+    worker = threading.Thread(target=_thread_target, daemon=True, name="workdesk-agent")
     worker.start()
-    while True:
-        item = ev_q.get()
-        if item is None:
-            break
-        yield item
-    worker.join(timeout=2.0)
+    try:
+        while True:
+            try:
+                item = ev_q.get(timeout=SSE_HEARTBEAT_SECONDS)
+            except queue.Empty:
+                if finished.is_set():
+                    break
+                yield {"type": "heartbeat"}
+                continue
+            if item is None:
+                break
+            yield item
+            if finished.is_set() and ev_q.empty():
+                break
+    finally:
+        deps.cancel_event.set()
+        worker.join(timeout=2.0)
 
 
 def run_workdesk_agent_sync(
