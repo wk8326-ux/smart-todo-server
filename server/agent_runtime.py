@@ -33,7 +33,10 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
     TextPart,
+    TextPartDelta,
     UserPromptPart,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -751,38 +754,56 @@ def stream_workdesk_agent(
                 tool_calls_limit=max_steps,
             )
 
-            async def _on_event(_ctx: RunContext[WorkdeskAgentDeps], stream: Any) -> None:
-                async for ev in stream:
-                    if isinstance(ev, FunctionToolCallEvent):
-                        tname = str(getattr(ev.part, "tool_name", "") or "tool")
-                        ev_q.put({"type": "tool_start", "tool": tname})
-                    elif isinstance(ev, FunctionToolResultEvent):
-                        part = getattr(ev, "part", None) or getattr(ev, "result", None)
-                        tname = str(getattr(part, "tool_name", "") or "tool")
-                        deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
-                        ev_q.put({"type": "tool_done", "tool": tname})
-
             chunks: list[str] = []
+            had_text_before_tool = False
+            needs_sep_before_next_text = False
             active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
             run_instructions = instructions if deps.project_id else (
                 "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
                 + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
             )
-            async with active_agent.run_stream(
+            async with active_agent.iter(
                 user_prompt,
                 deps=deps,
                 model=model,
                 instructions=run_instructions,
                 message_history=msg_history,
                 usage_limits=limits,
-                event_stream_handler=_on_event,
-            ) as result:
-                async for delta in result.stream_text(delta=True):
-                    if delta:
-                        chunks.append(delta)
-                        ev_q.put({"type": "delta", "text": delta})
-                final_text = "".join(chunks) or str(await result.get_output() or "")
-                usage_dict = _usage_to_dict(result.usage)
+            ) as agent_run:
+                async for node in agent_run:
+                    if Agent.is_model_request_node(node):
+                        async with node.stream(agent_run.ctx) as req_stream:
+                            async for ev in req_stream:
+                                delta_txt = ""
+                                if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                                    delta_txt = str(ev.part.content or "")
+                                elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
+                                    delta_txt = str(ev.delta.content_delta or "")
+                                if delta_txt:
+                                    if needs_sep_before_next_text:
+                                        chunks.append("\n\n")
+                                        ev_q.put({"type": "delta", "text": "\n\n"})
+                                        needs_sep_before_next_text = False
+                                    chunks.append(delta_txt)
+                                    had_text_before_tool = True
+                                    ev_q.put({"type": "delta", "text": delta_txt})
+                    elif Agent.is_call_tools_node(node):
+                        if had_text_before_tool:
+                            needs_sep_before_next_text = True
+                        async with node.stream(agent_run.ctx) as tool_stream:
+                            async for ev in tool_stream:
+                                if isinstance(ev, FunctionToolCallEvent):
+                                    tname = str(getattr(ev.part, "tool_name", "") or "tool")
+                                    ev_q.put({"type": "tool_start", "tool": tname})
+                                elif isinstance(ev, FunctionToolResultEvent):
+                                    part = getattr(ev, "part", None) or getattr(ev, "result", None)
+                                    tname = str(getattr(part, "tool_name", "") or "tool")
+                                    deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
+                                    ev_q.put({"type": "tool_done", "tool": tname})
+
+                res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
+                final_text = "".join(chunks).strip() or res_out
+                usage_dict = _usage_to_dict(agent_run.usage)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
             if deps.chat_store is not None:

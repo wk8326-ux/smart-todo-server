@@ -718,6 +718,13 @@ function renderRoomsV2(project, board, guestMap) {
 
   const undoDepth = Number(board.room_undo_depth || 0);
   const rmSearchVal = String(state.roomSearchByTask?.[project.id] || '');
+  const activePoolFilters = [];
+  for (const d of effectiveDeptFilters) activePoolFilters.push({ kind: 'dept', label: d, value: d });
+  if (sexFilter) activePoolFilters.push({ kind: 'sex', label: sexFilter, value: sexFilter });
+  if (roleFilter) activePoolFilters.push({ kind: 'role', label: roleFilter === 'staff' ? '员工' : '客户', value: roleFilter });
+  const filterPopOpen = Boolean(state.roomPoolFilterOpen);
+  const filterCount = activePoolFilters.length;
+
   const roomsL2ToolbarHtml = `
     <section class="l2-toolbar" aria-label="住宿筛选与工具栏">
       <div class="l2-left">
@@ -747,6 +754,59 @@ function renderRoomsV2(project, board, guestMap) {
             aria-label="搜索住宿人员或房号"
           />
           ${rmSearchVal ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="rooms" data-id="${esc(project.id)}" aria-label="清空">${icon('close')}</button>` : ''}
+        </div>
+        <div class="menu-wrap rm2-filter-wrap">
+          <button
+            type="button"
+            class="ui-btn rm2-l2-filter-btn ${filterCount > 0 ? 'is-filtered' : ''} ${filterPopOpen ? 'is-active' : ''}"
+            data-action="rm2-toggle-pool-filter"
+            data-tip="${filterCount > 0 ? `当前已启用 ${filterCount} 项筛选（部门/性别/身份），点击调整或清空` : '按部门（多选）/ 性别 / 身份筛选人员（方便分店）'}"
+          >
+            ${ICON_FILTER}
+            <span>${filterCount > 0 ? `已筛选 · ${filterCount}` : '筛选'}</span>
+          </button>
+          ${filterPopOpen ? `
+            <div class="popover-menu is-open rm2-l2-filter-popover" data-stop-prop="1">
+              <div class="rm2-pop-row">
+                <div class="rm2-pop-label-row">
+                  <span class="rm2-pop-label">部门（可多选${effectiveDeptFilters.length ? ` · 已选 ${effectiveDeptFilters.length}` : ''}）</span>
+                  ${effectiveDeptFilters.length ? `<button type="button" class="rm2-pop-mini-btn" data-action="rm2-clear-dept-filter" data-id="${esc(project.id)}">清空部门</button>` : ''}
+                </div>
+                <div class="rm2-dept-checklist">
+                  ${poolDepts.length ? poolDepts.map((d) => {
+                    const checked = effectiveDeptFilters.includes(d);
+                    return `
+                      <button type="button" class="rm2-dept-opt ${checked ? 'is-checked' : ''}" data-action="rm2-toggle-dept-filter" data-id="${esc(project.id)}" data-dept="${esc(d)}">
+                        <span class="rm2-dept-chk">${checked ? '✓' : ''}</span>
+                        <span class="rm2-dept-name">${esc(d)}</span>
+                        <span class="rm2-dept-cnt tabular">${poolDeptCounts[d] || 0}</span>
+                      </button>
+                    `;
+                  }).join('') : '<span class="meta-caption" style="padding:4px 6px;">当前池无可选部门</span>'}
+                </div>
+              </div>
+              <div class="rm2-pop-row">
+                <span class="rm2-pop-label">性别</span>
+                <div class="rm2-pop-seg">
+                  <button type="button" class="${!sexFilter ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="">不限</button>
+                  <button type="button" class="${sexFilter === '男' ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="男">男</button>
+                  <button type="button" class="${sexFilter === '女' ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="女">女</button>
+                </div>
+              </div>
+              <div class="rm2-pop-row">
+                <span class="rm2-pop-label">身份</span>
+                <div class="rm2-pop-seg">
+                  <button type="button" class="${!roleFilter ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="">不限</button>
+                  <button type="button" class="${roleFilter === 'client' ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="client">客户</button>
+                  <button type="button" class="${roleFilter === 'staff' ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="staff">员工</button>
+                </div>
+              </div>
+              <div class="rm2-pop-foot">
+                <button type="button" class="btn-ghost-xs" data-action="rm2-clear-all-filters" data-id="${esc(project.id)}">清空全部</button>
+                <button type="button" class="btn-primary btn-xs" data-action="rm2-toggle-pool-filter">完成</button>
+              </div>
+            </div>
+          ` : ''}
         </div>
         ${activeHotel ? (() => {
           const allHotelLocked = hotelRooms.length > 0 && hotelRooms.every((r) => Boolean(r.locked));
@@ -1828,9 +1888,25 @@ function renderRoomsV2(project, board, guestMap) {
     `;
   }
 
+  const activeFilterBannerHtml = filterCount > 0 ? `
+    <div class="rm2-active-filter-bar" role="status">
+      <div class="rm2-active-filter-left">
+        <span class="rm2-active-filter-dot" aria-hidden="true"></span>
+        <strong class="rm2-active-filter-lbl tabular">筛选生效中（匹配 ${unassignedFiltered.length} / ${poolBase.length} 人）</strong>
+        <div class="rm2-active-filter-chips">
+          ${activePoolFilters.map((f) => `
+            <span class="rm2-active-chip">${esc(f.label)}<button type="button" data-action="${f.kind === 'dept' ? 'rm2-toggle-dept-filter' : f.kind === 'sex' ? 'rm2-sex-filter' : 'rm2-role-filter'}" data-id="${esc(project.id)}" ${f.kind === 'dept' ? `data-dept="${esc(f.value)}"` : f.kind === 'sex' ? `data-sex=""` : `data-role=""`} title="移除此筛选">×</button></span>
+          `).join('')}
+        </div>
+      </div>
+      <button type="button" class="rm2-active-filter-clear" data-action="rm2-clear-all-filters" data-id="${esc(project.id)}">清空筛选</button>
+    </div>
+  ` : '';
+
   return `
     ${roomsL2ToolbarHtml}
     <div class="ws-content">
+    ${activeFilterBannerHtml}
     ${renderLinkageBanner(project, board.cancelled_occupied)}
     <div class="rm2-split rm2-split-top ${poolCollapsed ? 'is-pool-collapsed' : ''} ${isGanttFs ? 'is-gantt-fullscreen' : ''}">
       ${poolCollapsed ? `
@@ -1840,82 +1916,9 @@ function renderRoomsV2(project, board, guestMap) {
       ` : `
         <aside class="rm2-pool" style="width:${state.roomPoolWidth || 216}px">
           <div class="rm2-pool-head">
-            <span class="meta-note tabular">${effectivePoolScope === 'unassigned' ? `未分店 (${unassignedHotelPool.length})` : effectivePoolScope === 'other' ? `他店 (${otherHotelPool.length})` : `本店待分 (${currentHotelPool.length})`}</span>
-            <div style="display:inline-flex;align-items:center;gap:4px;">
-              ${(() => {
-                const cntF = effectiveDeptFilters.length + (sexFilter ? 1 : 0) + (roleFilter ? 1 : 0);
-                const popOpen = Boolean(state.roomPoolFilterOpen);
-                return `
-                  <button type="button" class="rm2-pool-funnel-btn ${cntF ? 'has-filter' : ''} ${popOpen ? 'is-open' : ''}" data-action="rm2-toggle-pool-filter" data-tip="按部门 / 性别 / 身份筛选">
-                    ${ICON_FILTER}
-                    ${cntF ? `<span class="rm2-funnel-cnt tabular">${cntF}</span>` : ''}
-                  </button>
-                `;
-              })()}
-              <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="向左收起待分房列表">${ICON_POOL_COLLAPSE}</button>
-            </div>
+            <span class="meta-note tabular">${effectivePoolScope === 'unassigned' ? `未分店 (${unassignedFiltered.length}/${unassignedHotelPool.length})` : effectivePoolScope === 'other' ? `他店 (${unassignedFiltered.length}/${otherHotelPool.length})` : `本店待分 (${unassignedFiltered.length}/${currentHotelPool.length})`}</span>
+            <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="向左收起待分房列表">${ICON_POOL_COLLAPSE}</button>
           </div>
-          ${(() => {
-            const activePoolFilters = [];
-            for (const d of effectiveDeptFilters) activePoolFilters.push({ kind: 'dept', label: d, value: d });
-            if (sexFilter) activePoolFilters.push({ kind: 'sex', label: sexFilter, value: sexFilter });
-            if (roleFilter) activePoolFilters.push({ kind: 'role', label: roleFilter === 'staff' ? '员工' : '客户', value: roleFilter });
-            const popOpen = Boolean(state.roomPoolFilterOpen);
-            if (!activePoolFilters.length && !popOpen) return '';
-            return `
-              <div class="rm2-pool-filter-wrap">
-                ${activePoolFilters.length ? `
-                  <div class="rm2-pool-chips">
-                    ${activePoolFilters.map((f) => `
-                      <span class="rm2-filter-chip">${esc(f.label)}<button type="button" data-action="${f.kind === 'dept' ? 'rm2-toggle-dept-filter' : f.kind === 'sex' ? 'rm2-sex-filter' : 'rm2-role-filter'}" data-id="${esc(project.id)}" ${f.kind === 'dept' ? `data-dept="${esc(f.value)}"` : f.kind === 'sex' ? `data-sex="${esc(sexFilter)}"` : `data-role="${esc(roleFilter)}"`} title="移除此筛选">×</button></span>
-                    `).join('')}
-                  </div>
-                ` : ''}
-                ${popOpen ? `
-                  <div class="rm2-pool-popover" data-stop-prop="1">
-                    <div class="rm2-pop-row">
-                      <div class="rm2-pop-label-row">
-                        <span class="rm2-pop-label">部门（可多选${effectiveDeptFilters.length ? ` · 已选${effectiveDeptFilters.length}` : ''}）</span>
-                        ${effectiveDeptFilters.length ? `<button type="button" class="rm2-pop-mini-btn" data-action="rm2-clear-dept-filter" data-id="${esc(project.id)}">清空</button>` : ''}
-                      </div>
-                      <div class="rm2-dept-checklist">
-                        ${poolDepts.length ? poolDepts.map((d) => {
-                          const checked = effectiveDeptFilters.includes(d);
-                          return `
-                            <button type="button" class="rm2-dept-opt ${checked ? 'is-checked' : ''}" data-action="rm2-toggle-dept-filter" data-id="${esc(project.id)}" data-dept="${esc(d)}">
-                              <span class="rm2-dept-chk">${checked ? '✓' : ''}</span>
-                              <span class="rm2-dept-name">${esc(d)}</span>
-                              <span class="rm2-dept-cnt tabular">${poolDeptCounts[d] || 0}</span>
-                            </button>
-                          `;
-                        }).join('') : '<span class="meta-caption" style="padding:4px 6px;">当前池无可选部门</span>'}
-                      </div>
-                    </div>
-                    <div class="rm2-pop-row">
-                      <span class="rm2-pop-label">性别</span>
-                      <div class="rm2-pop-seg">
-                        <button type="button" class="${!sexFilter ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="">不限</button>
-                        <button type="button" class="${sexFilter === '男' ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="男">男</button>
-                        <button type="button" class="${sexFilter === '女' ? 'is-active' : ''}" data-action="rm2-sex-filter" data-id="${esc(project.id)}" data-sex="女">女</button>
-                      </div>
-                    </div>
-                    <div class="rm2-pop-row">
-                      <span class="rm2-pop-label">身份</span>
-                      <div class="rm2-pop-seg">
-                        <button type="button" class="${!roleFilter ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="">不限</button>
-                        <button type="button" class="${roleFilter === 'client' ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="client">客户</button>
-                        <button type="button" class="${roleFilter === 'staff' ? 'is-active' : ''}" data-action="rm2-role-filter" data-id="${esc(project.id)}" data-role="staff">员工</button>
-                      </div>
-                    </div>
-                    <div class="rm2-pop-foot">
-                      <button type="button" class="btn-ghost-xs" data-action="rm2-filter-reset" data-id="${esc(project.id)}">重置</button>
-                      <button type="button" class="btn-primary btn-xs" data-action="rm2-toggle-pool-filter">完成</button>
-                    </div>
-                  </div>
-                ` : ''}
-              </div>
-            `;
-          })()}
           <div class="rm2-pool-list" data-rm2-pool-drop="${esc(project.id)}">
             ${unassignedFiltered.length ? unassignedFiltered.map((g) => {
               const sexCls = g.gender === '男' ? 'sex-male' : 'sex-female';

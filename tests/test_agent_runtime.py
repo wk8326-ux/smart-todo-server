@@ -323,3 +323,62 @@ def test_http_sse_stream_and_ai_usage_endpoint_and_ai_access_none():
                 assert u_data["totals"]["today_calls"] >= 1
             finally:
                 bridge.stop()
+
+
+def test_mixed_text_and_tool_call_completes_all_turns():
+    """Regression: models emitting preface text + tool_calls in turn 1 must execute tools and finish turn 2."""
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+
+        async def _mixed_stream(messages: list[ModelMessage], info: AgentInfo):
+            last_parts = messages[-1].parts if messages else []
+            tool_returns = [p for p in last_parts if getattr(p, "part_kind", "") == "tool-return"]
+            if not tool_returns:
+                yield "我先核对名单，再为你生成草案。"
+                yield {
+                    0: DeltaToolCall(name="search_guests", json_args=json.dumps({"query": "郭乐飞"}, ensure_ascii=False)),
+                    1: DeltaToolCall(
+                        name="propose_change_request",
+                        json_args=json.dumps(
+                            {
+                                "target_entity": "郭乐飞",
+                                "summary": "新增工作人员郭乐飞至总表（公益四部）",
+                                "affected_modules": ["master"],
+                                "impact_level": "L0",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                }
+            else:
+                yield "已完成核对并生成添加郭乐飞的变更草案。"
+
+        model = FunctionModel(stream_function=_mixed_stream)
+        ev = run_workdesk_agent_sync(
+            deps=deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="添加工作人员：郭乐飞到总表。部门写公益四部。",
+            model_override=model,
+        )
+        assert ev["type"] == "done"
+        assert "已完成核对并生成添加郭乐飞的变更草案" in ev["text"]
+        assert ev["usage"]["requests"] >= 2
+        assert ev["usage"]["tool_calls"] >= 2
+        reqs = cs.list_change_requests(project_id=pid)
+        assert any(r["target_entity"] == "郭乐飞" for r in reqs)

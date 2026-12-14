@@ -694,6 +694,10 @@ document.addEventListener('click', async (ev) => {
       state.masterColMenuOpen = false;
       render();
     }
+    if (state.roomPoolFilterOpen && !ev.target?.closest?.('.rm2-filter-wrap, .rm2-pool-filter-wrap, .rm2-pool-funnel-btn')) {
+      state.roomPoolFilterOpen = false;
+      render();
+    }
     return;
   }
   const action = target.getAttribute('data-action');
@@ -3043,6 +3047,17 @@ document.addEventListener('click', async (ev) => {
         state.roomMoreMenuOpen = false;
         state.roomClearMenuOpen = false;
       }
+      render();
+      break;
+    }
+
+    case 'rm2-clear-all-filters': {
+      const tid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!tid) break;
+      state.roomDeptFilterByTask[tid] = [];
+      state.roomSexFilterByTask[tid] = '';
+      state.roomRoleFilterByTask[tid] = '';
+      state.roomPoolFilterOpen = false;
       render();
       break;
     }
@@ -5610,8 +5625,14 @@ document.addEventListener('compositionstart', () => {
   imeGuard.composing = true;
 });
 
-document.addEventListener('compositionend', () => {
+document.addEventListener('compositionend', (ev) => {
   imeGuard.composing = false;
+  const el = ev.target;
+  if (el && el.matches && el.matches('input[data-lg-search-id], input[data-rm2-search-id], input[data-field="master-search"], input[data-field="meals-search"], input[data-field="transfer-search"], input[data-field="sheet-drawer-search"], input[data-field="todo-search"]')) {
+    imeGuard.pendingRender = false;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
   if (imeGuard.pendingRender) {
     imeGuard.pendingRender = false;
     if (!document.activeElement?.closest?.('.sb-card-editing, .suibi-composer')) {
@@ -6272,7 +6293,7 @@ window.addEventListener('focus', () => {
   document.addEventListener('input', (ev) => {
     const el = ev.target;
     if (el && el.matches && el.matches('input[data-lg-search-id]')) {
-      if (imeGuard.composing) return;
+      if (ev.isComposing || imeGuard.composing) return;
       const tid = el.getAttribute('data-lg-search-id');
       if (tid) {
         state.logisticsSearch = state.logisticsSearch || {};
@@ -6626,6 +6647,7 @@ window.addEventListener('focus', () => {
       return;
     }
     if (el.matches('input[data-rm2-search-id]')) {
+      if (ev.isComposing || imeGuard.composing) return;
       const tid = el.getAttribute('data-rm2-search-id');
       if (tid) {
         const rawVal = el.value;
@@ -7845,7 +7867,7 @@ document.addEventListener('input', (ev) => {
   const el = ev.target;
   const field = el?.getAttribute?.('data-field');
   if (!field) return;
-  if (imeGuard.composing) return;
+  if (ev.isComposing || imeGuard.composing) return;
   const restoreFocus = (sel) => {
     const ref = document.querySelector(sel);
     if (ref) {

@@ -1189,6 +1189,110 @@
   line-height: 1.45;
 }
 
+/* Rooms L2 Filter Button (Amber active highlight) & Active Filter Status Bar */
+.rm2-l2-filter-btn.is-filtered {
+  background: var(--accent-bg) !important;
+  color: var(--accent-text) !important;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  font-weight: 600;
+}
+.rm2-l2-filter-btn.is-filtered:hover {
+  background: var(--accent-bg) !important;
+  filter: brightness(1.08);
+}
+
+.rm2-l2-filter-popover {
+  width: 280px;
+  padding: 12px;
+  gap: 10px;
+  z-index: 60;
+}
+
+.rm2-active-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+  flex-wrap: wrap;
+}
+
+.rm2-active-filter-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rm2-active-filter-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.rm2-active-filter-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.rm2-active-filter-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rm2-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-popover);
+  color: var(--text-1);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.rm2-active-chip button {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+}
+.rm2-active-chip button:hover {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+.rm2-active-filter-clear {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-popover);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.rm2-active-filter-clear:hover {
+  background: var(--bg-btn-hover);
+}
+
 /* Responsive Alignment */
 @media (max-width: 900px) {
   .me-grid {
