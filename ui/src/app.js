@@ -6082,7 +6082,11 @@ setInterval(() => {
   if (state.isStandaloneWeb && state.auth?.loaded && !state.auth.authenticated) return;
   pollTick += 1;
   const hasRunning = state.tasks.some((t) => t.status === 'running');
-  if (hasRunning || pollTick % 2 === 0) {
+  // In server mode, relax idle background polling to 20s (every 8 ticks) to cut cross-region latency noise;
+  // active running tasks still refresh every 5s.
+  const idleStride = state.serverMode ? 8 : 2;
+  const runningStride = state.serverMode ? 2 : 1;
+  if ((hasRunning && pollTick % runningStride === 0) || pollTick % idleStride === 0) {
     refreshState(true);
   }
 }, 2500);
@@ -7376,14 +7380,15 @@ document.addEventListener('keydown', (ev) => {
     } catch {}
     finally { _quietRefreshing = false; }
   }
-  setInterval(quietRefreshBoard, 25000);
+  setInterval(quietRefreshBoard, 45000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) quietRefreshBoard(); });
 })();
 
 
-// v1.1.47 Live Master Excel watcher (on window focus + 15s foreground poll)
+// v1.1.47 Live Master Excel watcher (local desktop mode only; skipped in server mode where files change via web upload)
 let _masterWatchBusy = false;
 async function pollActiveMasterFileLive() {
+  if (state.serverMode) return;
   if (_masterWatchBusy || imeGuard.composing) return;
   if (state.isStandaloneWeb && !state.auth?.authenticated) return;
   if (document.visibilityState !== 'visible') return;

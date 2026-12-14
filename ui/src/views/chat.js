@@ -449,14 +449,21 @@ export function renderMasterSubView(project) {
   const statVip = activeList.filter((x) => x.isVip).length;
   const statDiet = activeList.filter((x) => Boolean(x.diet)).length;
   const statConflict = activeList.filter((x) => x.hasConflict).length;
+  const cancelledList = enriched.filter((x) => x.isCancelled);
+  const statCancelled = cancelledList.length;
 
   const filterKey = state.masterFilter?.[pid] || 'all';
   const q = String(state.masterSearch?.[pid] || '').trim().toLowerCase();
 
   let filtered = enriched.filter((x) => {
-    if (filterKey === 'missing_trip' && (x.isCancelled || x.hasTrip)) return false;
-    if (filterKey === 'missing_room' && (x.isCancelled || x.hasRoom)) return false;
-    if (filterKey === 'missing_phone' && (x.isCancelled || x.hasPhone)) return false;
+    if (filterKey === 'cancelled') {
+      if (!x.isCancelled) return false;
+    } else if (x.isCancelled) {
+      return false;
+    }
+    if (filterKey === 'missing_trip' && x.hasTrip) return false;
+    if (filterKey === 'missing_room' && x.hasRoom) return false;
+    if (filterKey === 'missing_phone' && x.hasPhone) return false;
     if (filterKey === 'vip' && !x.isVip) return false;
     if (filterKey === 'diet' && !x.diet) return false;
     if (filterKey === 'conflict' && !x.hasConflict) return false;
@@ -541,13 +548,14 @@ export function renderMasterSubView(project) {
       <section class="l2-toolbar mv-triage-bar" aria-label="汇总表筛选与搜索">
         <div class="l2-left">
           <div class="tag-tabs" role="tablist">
-            ${triageBtn('all', '全部', counts.total || guests.length, false)}
+            ${triageBtn('all', '全部', activeList.length, false)}
             ${triageBtn('missing_trip', '待补航班', statMissingTrip, true)}
             ${triageBtn('missing_room', '待分房', statMissingRoom, true)}
             ${triageBtn('missing_phone', '缺手机', statMissingPhone, true)}
             ${statConflict > 0 ? triageBtn('conflict', '有冲突', statConflict, true) : ''}
             ${statVip > 0 ? triageBtn('vip', '重要嘉宾', statVip, false) : ''}
             ${statDiet > 0 ? triageBtn('diet', '特殊忌口', statDiet, false) : ''}
+            ${statCancelled > 0 ? triageBtn('cancelled', '已退出', statCancelled, false) : ''}
           </div>
         </div>
         <div class="l2-right">
@@ -633,7 +641,17 @@ export function renderMasterSubView(project) {
                   </td>
                   ${visibleCols.map((c) => renderCell(c, x)).join('')}
                   <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
-                    ${canEditMaster ? `
+                    ${canEditMaster && x.isCancelled ? `
+                      <button
+                        type="button"
+                        class="btn-ghost-danger btn-xs"
+                        data-action="archive-orphan-guest"
+                        data-id="${esc(pid)}"
+                        data-gid="${esc(x.gid)}"
+                        data-tip="彻底清除并归档此已退出人员（不再出现在导出与列表中）"
+                      >彻底清除</button>
+                    ` : ''}
+                    ${canEditMaster && !x.isCancelled ? `
                       <button
                         type="button"
                         class="btn-ghost-xs"
@@ -643,14 +661,16 @@ export function renderMasterSubView(project) {
                         data-tip="权威编辑并直接同步至各模块"
                       >编辑</button>
                     ` : ''}
-                    <button
-                      type="button"
-                      class="btn-ghost-xs"
-                      data-action="master-propose-collab"
-                      data-id="${esc(pid)}"
-                      data-entity="${esc(`${x.g.name || ''}${x.g.dept ? `（${x.g.dept}）` : ''}`)}"
-                      data-tip="发起跨模块审批流提案"
-                    >协同</button>
+                    ${!x.isCancelled ? `
+                      <button
+                        type="button"
+                        class="btn-ghost-xs"
+                        data-action="master-propose-collab"
+                        data-id="${esc(pid)}"
+                        data-entity="${esc(`${x.g.name || ''}${x.g.dept ? `（${x.g.dept}）` : ''}`)}"
+                        data-tip="发起变更协同知会"
+                      >协同</button>
+                    ` : ''}
                   </td>
                 </tr>
               `).join('')}

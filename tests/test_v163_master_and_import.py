@@ -158,13 +158,22 @@ def test_late_arrival_is_not_red_conflict_and_extra_fields_export_works():
                 },
             },
         )
+        # Also seed a cancelled/removed guest to verify strict export isolation
+        st.logistics.upsert_master_guest(
+            tid,
+            {
+                "name": "已删测试人",
+                "dept": "公益一部",
+                "attendance_status": "cancelled",
+            },
+        )
         board = st.get_logistics_board(tid)
         # Late arrival must NOT be counted as a red conflict
         assert not any("预计晚到" in str(c.get("desc") or "") for c in (board.get("conflicts") or []))
         assert "单位全称" in (board.get("master_extra_columns") or [])
         assert "衣服尺码" in (board.get("master_extra_columns") or [])
 
-        # HTTP export must return valid 200 .xlsx including custom extra columns
+        # HTTP export must return valid 200 .xlsx including custom extra columns and isolating cancelled guests
         html = Path(td) / "app.html"
         html.write_text("<html><head></head><body>ok</body></html>", encoding="utf-8")
         bridge = LocalWebBridge(html, {}, storage=st, data_dir=data_dir, preferred_port=0)
@@ -184,8 +193,26 @@ def test_late_arrival_is_not_red_conflict_and_extra_fields_export_works():
             headers = [str(x or "") for x in rows[0]]
             assert "单位全称" in headers
             assert "衣服尺码" in headers
+            assert len(rows) == 2  # Header + 1 active guest only (cancelled excluded from main sheet!)
             assert "昌平中西医结合医院" in [str(x or "") for x in rows[1]]
+            assert "已退出_未成行" in wb.sheetnames
+            ws_canc = wb["已退出_未成行"]
+            canc_rows = list(ws_canc.iter_rows(values_only=True))
+            assert len(canc_rows) == 2 and canc_rows[1][0] == "已删测试人"
             wb.close()
+
+            # Trips module export must exclude cancelled guest completely
+            conn2 = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=10)
+            conn2.request("GET", f"/api/module/sheet/export?project_id={tid}&module=trips")
+            resp2 = conn2.getresponse()
+            raw2 = resp2.read()
+            conn2.close()
+            assert resp2.status == 200
+            wb2 = openpyxl.load_workbook(io.BytesIO(raw2), data_only=True)
+            assert len(wb2.sheetnames) == 1
+            rows2 = list(wb2.active.iter_rows(values_only=True))
+            assert len(rows2) == 2 and rows2[1][0] == "杜文华"
+            wb2.close()
         finally:
             bridge.stop()
 

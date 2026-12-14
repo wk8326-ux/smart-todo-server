@@ -7618,6 +7618,8 @@ class LogisticsStore:
             st_lbl = {"confirmed": "正常", "delayed": "改签/晚到", "cancelled": "未成行"}
             rows = [["关联键(身份证/姓名)", "姓名", "部门", "身份证号", "参会状态", "去程日期", "去程航班/车次", "去程时间", "去程出发-到达", "返程日期", "返程航班/车次", "返程时间", "返程出发-到达", "备注"]]
             for g in board["guests"]:
+                if str(g.get("attendance_status") or "confirmed").strip().lower() == "cancelled":
+                    continue
                 gid = g["guest_id"]
                 at = arr_map.get(gid, {})
                 dt = dep_map.get(gid, {})

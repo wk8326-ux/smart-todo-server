@@ -74,7 +74,13 @@ def get_module_spec(module: str) -> dict[str, Any]:
     return MODULE_SPECS.get(key, MODULE_SPECS["master"])
 
 
-def build_module_sheet_rows(board: dict[str, Any] | None, module: str) -> list[dict[str, str]]:
+def build_module_sheet_rows(
+    board: dict[str, Any] | None,
+    module: str,
+    *,
+    include_cancelled: bool = False,
+    only_cancelled: bool = False,
+) -> list[dict[str, str]]:
     """Extract clean, export-ready tabular rows for a specific module from the logistics board."""
     mod = str(module or "master").strip().lower()
     b = board if isinstance(board, dict) else {}
@@ -181,6 +187,12 @@ def build_module_sheet_rows(board: dict[str, Any] | None, module: str) -> list[d
             continue
         name = str(g.get("name") or "").strip()
         if not name:
+            continue
+        is_cancelled = str(g.get("attendance_status") or "confirmed").strip().lower() == "cancelled"
+        if only_cancelled:
+            if not is_cancelled:
+                continue
+        elif not include_cancelled and is_cancelled:
             continue
         gid = str(g.get("guest_id") or "").strip()
         dept = str(g.get("dept") or g.get("department") or "").strip()

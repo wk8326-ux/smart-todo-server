@@ -1633,6 +1633,22 @@ class LocalWebBridge:
                         for ci, col_name in enumerate(cols_e, start=1):
                             col_letter = get_column_letter(ci)
                             ws_e.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
+                        # For master export, place any cancelled/removed guests in a separate sheet so main sheet stays 100% clean
+                        if mod_e == "master":
+                            cancelled_rows_e = build_module_sheet_rows(board_e, "master", only_cancelled=True)
+                            if cancelled_rows_e:
+                                ws_c = wb_e.create_sheet(title="已退出_未成行")
+                                ws_c.append(cols_e)
+                                for ci in range(1, len(cols_e) + 1):
+                                    cell_c = ws_c.cell(row=1, column=ci)
+                                    cell_c.font = hdr_font
+                                    cell_c.fill = hdr_fill
+                                for rr in cancelled_rows_e:
+                                    ws_c.append([rr.get(c, "") for c in cols_e])
+                                ws_c.freeze_panes = "A2"
+                                for ci, col_name in enumerate(cols_e, start=1):
+                                    col_letter = get_column_letter(ci)
+                                    ws_c.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
                         buf_e = io.BytesIO()
                         wb_e.save(buf_e)
                         xlsx_bytes = buf_e.getvalue()
