@@ -183,6 +183,15 @@ export function renderChatView() {
                                   </div>
                                 `;
                               }
+                              if (tc.kind === 'master_remove') {
+                                return `
+                                  <div class="chat-tool-pill">
+                                    <span class="chat-tool-dot"></span>
+                                    <span>已从汇总表移出：<strong>${esc(tc.target_entity || '')}</strong> · 已释放未封账保障并知会下游</span>
+                                    ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看协同流</button>` : ''}
+                                  </div>
+                                `;
+                              }
                               if (tc.kind === 'change_request') {
                                 const crLbl = tc.impact_level === 'NOTIFY' ? '变更知会' : (tc.impact_level === 'L0' ? '留档记录' : '协同建议');
                                 return `
@@ -199,6 +208,7 @@ export function renderChatView() {
                                   search_guests: '汇总表名单检索',
                                   search_reference_tables: '项目参考表检索',
                                   upsert_master_guest_tool: '汇总表权威写入',
+                                  remove_master_guest_tool: '汇总表权威移出',
                                   list_logistics_exceptions: '异常与冲突排查',
                                   search_project_rules: '项目规则检索',
                                   propose_change_request: '发布变更协同',

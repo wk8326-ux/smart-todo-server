@@ -7537,6 +7537,7 @@ async function sendChatMessage() {
     search_guests: '汇总表名单检索',
     search_reference_tables: '项目参考表检索',
     upsert_master_guest_tool: '汇总表权威写入',
+    remove_master_guest_tool: '汇总表权威移出',
     list_logistics_exceptions: '异常与冲突排查',
     search_project_rules: '项目规则检索',
     propose_change_request: '发布变更协同',
@@ -7652,9 +7653,9 @@ async function sendChatMessage() {
           state.chat.messagesByThread[tid] = list;
           const tcs = Array.isArray(payload.assistant_message.tool_calls) ? payload.assistant_message.tool_calls : [];
           const projId = payload.thread?.project_id || state.chat.activeProjectId || '';
-          if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'change_request'))) {
+          if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove' || x.kind === 'change_request'))) {
             loadCollabRequests(projId);
-            if (tcs.some((x) => x && x.kind === 'master_upsert')) {
+            if (tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove'))) {
               callAppTool('app_get_logistics_board', { task_id: projId }).catch(() => {});
             }
           }

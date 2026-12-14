@@ -54,16 +54,19 @@ COMPACT_KEEP_RECENT = 6
 COMPACT_TRIGGER_CHARS = 6000
 
 _STATIC_SYSTEM_PROMPT = (
-    "你是 zywoo 项目协同工作台的 AI 业务助手，服务于多人协作的活动履约管理"
+    "你是 zywoo 项目协同工作台的 AI 业务执行助手，服务于多人协作的活动履约管理"
     "（汇总表、航班行程、接送机、酒店分房、餐食安排与变更协同流）。\n"
     "核心工作纪律：\n"
-    "1. 回答简洁、结构清晰、直接给出可执行结论；严禁编造未查到的嘉宾、航班、参考表或房间数据。\n"
+    "1. 回答简洁、结构清晰、直接给出执行结果或可执行结论；严禁编造未查到的嘉宾、航班、参考表或房间数据。\n"
     "2. 涉及项目统计、名单查询、参考表核验、异常排查或项目规范时，必须先调用对应工具获取实时确定性数据。\n"
-    "3. 人员新增/修改铁律（最高权威汇总表原则）：\n"
-    "   - 收到新增或修改人员请求时，必须先调用 search_guests 查汇总表，再调用 search_reference_tables 查项目参考表（如工作人员信息表）；\n"
-    "   - 若当前账号具有汇总表编辑权限（管理员/总表负责人），且在汇总表或参考表中已核实清楚该人员信息且无歧义，直接调用 upsert_master_guest_tool 权威写入汇总表（服务端会自动从参考表安全补齐性别/手机号/证件号，并自动向右侧「变更协同流」广播知会下游模块）；\n"
-    "   - 若汇总表和参考表都查不到该人员，或存在重名/关键信息缺失/歧义，严禁擅自入库或私自发提案！必须先向用户如实汇报核查结果并请示确认，待用户明确确认后再执行写入；\n"
-    "   - 若当前账号无汇总表编辑权限（普通协作者），只能调用 propose_change_request 向负责人提交协同建议，不得声称已修改总表。\n"
+    "3. 人员新增/修改/删除铁律（汇总表最高权威直写原则）：\n"
+    "   - 收到新增、修改或删除人员指令时，先调用 search_guests 查汇总表，必要时调用 search_reference_tables 查项目参考表（如工作人员信息表）；\n"
+    "   - 若当前操作者拥有【汇总表直写执行】权限（管理员/总表负责人）：\n"
+    "     * 新增或修改人员：核实无歧义后，必须直接调用 upsert_master_guest_tool 真实落库（服务端会自动从参考表安全补齐性别/手机号/证件号，用户显式指定的部门/字段优先覆盖参考表，落库后自动向右侧「变更协同流」广播知会）；\n"
+    "     * 删除或移出人员：在汇总表精确查到唯一人员后，必须直接调用 remove_master_guest_tool 真实归档移出并自动释放未封账排房、接送机与行程，同时广播知会下游模块；\n"
+    "     * 严禁把管理员明确的新增/修改/删除指令甩给 propose_change_request 生成待审批草案让用户自己手动改表！\n"
+    "     * 只有当两张表均查不到新增对象、存在重名无法区分、或删人遇到已封账房态时，才停下来向用户如实汇报并请示确认，绝不擅自盲写。\n"
+    "   - 若当前操作者无汇总表直写权限（普通协作者），才调用 propose_change_request 向负责人提交协同建议。\n"
     "4. 尊重权限边界与隐私脱敏，切勿尝试索取、拼接或还原已脱敏的手机号与证件号。"
 )
 
@@ -783,6 +786,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         dep_flight: str = "",
         dep_time: str = "",
         attendance_status: str = "confirmed",
+        extra_fields: dict[str, str] | None = None,
         autofill_from_reference: bool = True,
         notify_modules: list[str] | None = None,
         change_summary: str = "",
@@ -913,6 +917,12 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             payload["dep_date"] = str(dep_date or "").strip()
             payload["dep_flight"] = str(dep_flight or "").strip()
             payload["dep_time"] = str(dep_time or "").strip()
+        if isinstance(extra_fields, dict) and extra_fields:
+            payload["extra_fields"] = {
+                str(k).strip(): str(v or "").strip()
+                for k, v in extra_fields.items()
+                if str(k).strip()
+            }
 
         try:
             res = deps.storage.logistics.upsert_master_guest(
@@ -1003,6 +1013,130 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "notify_req_id": notify_req_id,
             "notified_modules": clean_downstream,
             "message": f"已权威{action_verb}至汇总表并向右侧变更协同流广播知会。",
+        }
+
+    @agent.tool
+    def remove_master_guest_tool(
+        ctx: RunContext[WorkdeskAgentDeps],
+        name: str,
+        dept: str = "",
+        guest_id: str = "",
+        reason: str = "",
+        notify_modules: list[str] | None = None,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """【仅限管理员/汇总表编辑权限】直接从汇总表归档移出指定人员，并自动释放其未封账的酒店房态、接送机、餐食与行程，同时向右侧「变更协同流」广播知会下游模块。"""
+        deps = ctx.deps
+        can_master = deps.is_admin or (
+            not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"
+        )
+        if not can_master or deps.ai_access != "propose":
+            return {"error": "权限不足：仅管理员或汇总表可编辑负责人可直接从汇总表移出人员，请改用 propose_change_request 提交协同建议。"}
+        pid, err = _resolve_project_id(deps, project_id)
+        if err:
+            return {"error": err}
+        clean_name = str(name or "").strip()
+        req_gid = str(guest_id or "").strip()
+        if not clean_name and not req_gid:
+            return {"error": "请提供要移出的人员姓名或 guest_id"}
+        if not hasattr(deps.storage, "logistics"):
+            return {"error": "保障台账存储未就绪"}
+
+        board = deps.storage.get_logistics_board(pid) or {}
+        existing_guests = board.get("guests") or []
+        target_g: dict[str, Any] | None = None
+        if req_gid:
+            target_g = next((g for g in existing_guests if str(g.get("guest_id") or "") == req_gid), None)
+        if target_g is None and clean_name:
+            same_name = [g for g in existing_guests if str(g.get("name") or "").strip() == clean_name]
+            if len(same_name) == 1:
+                target_g = same_name[0]
+            elif len(same_name) > 1:
+                if dept.strip():
+                    by_d = [g for g in same_name if str(g.get("dept") or "").strip() == dept.strip()]
+                    if len(by_d) == 1:
+                        target_g = by_d[0]
+                if target_g is None:
+                    return {
+                        "error": f"汇总表中存在 {len(same_name)} 位同名人员「{clean_name}」，请先向用户确认部门后再执行移出。",
+                        "needs_confirmation": True,
+                        "candidates": [{"guest_id": g.get("guest_id"), "name": g.get("name"), "dept": g.get("dept")} for g in same_name],
+                    }
+        if target_g is None:
+            return {"error": f"汇总表中未找到在册人员「{clean_name or req_gid}」，无需删除。"}
+
+        gid = str(target_g["guest_id"])
+        g_name = str(target_g.get("name") or clean_name)
+        g_dept = str(target_g.get("dept") or "")
+        role_txt = "工作人员" if int(target_g.get("is_staff") or 0) == 1 else "客户/嘉宾"
+        try:
+            res = deps.storage.logistics.archive_orphan_guests(pid, [gid])
+        except ValueError as ve:
+            return {"error": str(ve), "needs_confirmation": True}
+        except Exception as exc:
+            return {"error": f"从汇总表移出失败：{exc}"}
+
+        valid_downstream = {"trips", "transfers", "rooms", "meals"}
+        if notify_modules is not None:
+            downstream = [str(m).strip().lower() for m in notify_modules if str(m).strip().lower() in valid_downstream]
+        else:
+            downstream = ["trips", "transfers", "rooms", "meals"]
+        clean_downstream: list[str] = []
+        for m in downstream:
+            if m not in clean_downstream:
+                clean_downstream.append(m)
+
+        rel_rooms = int(res.get("released_rooms") or 0)
+        rel_trf = int(res.get("released_transfers") or 0)
+        target_label = f"{g_name}（{role_txt}{f' / {g_dept}' if g_dept else ''}）"
+        summary_parts = [f"汇总表已移除{role_txt}「{g_name}」"]
+        if g_dept:
+            summary_parts.append(f"原部门：{g_dept}")
+        if reason.strip():
+            summary_parts.append(f"说明：{reason.strip()}")
+        if rel_rooms or rel_trf:
+            summary_parts.append(f"已自动释放未封账排房 {rel_rooms} 间、接送机 {rel_trf} 处")
+        summary_text = "；".join(summary_parts) + "。请相关模块负责人核实并同步释放剩余保障名额。"
+
+        notify_req_id = ""
+        if deps.chat_store is not None and clean_downstream:
+            cr = deps.chat_store.create_change_request(
+                project_id=pid,
+                thread_id=deps.thread_id,
+                proposer_id=deps.account_id,
+                proposer_name=f"{deps.username}（汇总表移出）",
+                target_entity=target_label,
+                summary=summary_text[:500],
+                impact_level="NOTIFY",
+                affected_modules=clean_downstream,
+            )
+            notify_req_id = str(cr.get("req_id") or "")
+
+        deps.tool_events.append({
+            "kind": "master_remove",
+            "project_id": pid,
+            "guest_id": gid,
+            "target_entity": target_label,
+            "summary": summary_text[:240],
+            "released_rooms": rel_rooms,
+            "released_transfers": rel_trf,
+            "notify_req_id": notify_req_id,
+            "notified_modules": clean_downstream,
+        })
+
+        return {
+            "ok": True,
+            "archived": True,
+            "guest_id": gid,
+            "name": g_name,
+            "dept": g_dept,
+            "is_staff": bool(int(target_g.get("is_staff") or 0) == 1),
+            "released_rooms": rel_rooms,
+            "released_transfers": rel_trf,
+            "total_active": int(res.get("total_active") or 0),
+            "notify_req_id": notify_req_id,
+            "notified_modules": clean_downstream,
+            "message": "已直接从汇总表归档移出，并向右侧变更协同流广播知会。",
         }
 
     @agent.tool
@@ -1136,8 +1270,18 @@ def _build_runtime_instructions(
         lines.append("当前推理强度：深度。请仔细核对跨模块影响、依赖风险与边界条件。")
     elif effort == "fast":
         lines.append("当前推理强度：快速。请直接给出核心结论与简明步骤。")
+    can_direct_master = (
+        deps.ai_access == "propose"
+        and (deps.is_admin or (not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"))
+    )
+    if can_direct_master:
+        ai_perm_desc = "汇总表全权直写执行（可直接调用 upsert_master_guest_tool 新增/修改、remove_master_guest_tool 删除移出，落库后自动向协同流广播知会；严禁把明确指令推成待审批草案）"
+    elif deps.ai_access == "propose":
+        ai_perm_desc = "协同建议（只读查询 + 提交协同建议给负责人）"
+    else:
+        ai_perm_desc = "只读问答"
     lines.append(
-        f"当前操作者：{deps.username}（{'管理员' if deps.is_admin else '协作者'}，AI 权限：{deps.ai_access}）。"
+        f"当前操作者：{deps.username}（{'管理员' if deps.is_admin else '协作者'}，AI 执行权限：{ai_perm_desc}）。"
     )
     if deps.project_id:
         lines.append(f"当前绑定项目 ID：{deps.project_id}")

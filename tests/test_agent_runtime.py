@@ -549,3 +549,72 @@ def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
         assert reqs[0]["status"] == "pending"
         assert set(reqs[0]["affected_modules"]) == {"trips", "transfers", "rooms", "meals"}
         assert any(tc.get("kind") == "master_upsert" for tc in ev_ok.get("tool_calls") or [])
+
+
+def test_remove_master_guest_tool_archives_and_broadcasts():
+    from agent_runtime import _build_runtime_instructions
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_project(st)
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+
+        # 1. Admin runtime instructions must explicitly state direct write execution (not misleading 'propose')
+        admin_deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+        instr = _build_runtime_instructions(admin_deps, effort="balanced", project_context="")
+        assert "汇总表全权直写执行" in instr
+        assert "AI 权限：propose" not in instr
+
+        # 2. Non-admin without master edit is blocked
+        member_deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="m1",
+            username="member1",
+            is_admin=False,
+            account={
+                "id": "m1",
+                "role": "member",
+                "allowed_projects": [pid],
+                "permissions": {"overview": "read", "master": "read"},
+            },
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            ai_access="propose",
+        )
+        ev_denied = run_workdesk_agent_sync(
+            deps=member_deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="删除李敏",
+            model_override=_make_tool_calling_model("remove_master_guest_tool", {"name": "李敏"}),
+        )
+        assert ev_denied["type"] == "done"
+        assert "权限不足" in ev_denied["text"]
+
+        # 3. Admin removes 李敏 directly -> archived from board, room released, NOTIFY broadcast created
+        ev_rm = run_workdesk_agent_sync(
+            deps=admin_deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="删除李敏",
+            model_override=_make_tool_calling_model("remove_master_guest_tool", {"name": "李敏", "reason": "行程取消"}),
+        )
+        assert ev_rm["type"] == "done"
+        assert any(tc.get("kind") == "master_remove" for tc in ev_rm.get("tool_calls") or [])
+        board_after = st.get_logistics_board(pid)
+        assert not any(g["name"] == "李敏" for g in board_after["guests"])
+        reqs = cs.list_change_requests(project_id=pid)
+        assert len(reqs) == 1
+        assert reqs[0]["impact_level"] == "NOTIFY"
+        assert "李敏" in reqs[0]["target_entity"]
