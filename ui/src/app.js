@@ -124,7 +124,11 @@ function render() {
   hideTip();
   const root = document.getElementById('appRoot');
   if (!root) return;
-  if (state.isStandaloneWeb && state.auth?.loaded && !state.auth.authenticated) {
+  if (state.isStandaloneWeb && !state.auth?.loaded) {
+    root.innerHTML = `<div class="lan-login-page"><div class="lan-login-card"><div class="meta-caption" style="text-align:center;padding:24px 0;">正在校验登录状态…</div></div></div>`;
+    return;
+  }
+  if (state.isStandaloneWeb && !state.auth?.authenticated) {
     root.innerHTML = renderLanLoginScreen();
     return;
   }
@@ -5646,8 +5650,11 @@ async function bootstrap() {
   render();
   if (state.isStandaloneWeb) {
     try {
-      const meResp = await fetch('/api/auth/me');
+      const meResp = await fetch('/api/auth/me', { credentials: 'same-origin' });
       const me = await meResp.json();
+      if (typeof me.server_mode === 'boolean') {
+        state.serverMode = me.server_mode;
+      }
       state.auth = {
         loaded: true,
         authenticated: Boolean(me.authenticated),
@@ -5703,7 +5710,15 @@ async function bootstrap() {
         render();
       }
     } catch (err) {
-      showToast(err?.message || '本地工作台连接异常，请确认服务已启动', 'alert');
+      state.auth = {
+        ...state.auth,
+        loaded: true,
+        authenticated: false,
+        account: null,
+      };
+      state.lanLoginForm.error = err?.message || '连接服务失败，请刷新重试';
+      render();
+      showToast(err?.message || (state.serverMode ? '服务器连接异常，请稍后重试' : '本地工作台连接异常，请确认服务已启动'), 'alert');
     }
     return;
   }

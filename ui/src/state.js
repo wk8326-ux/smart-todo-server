@@ -5,15 +5,41 @@ export function applyDocumentTheme(theme) {
   const tid = (theme === 'light') ? 'paper-amber' : (theme === 'dark' || !theme ? 'obsidian' : theme); const isLt = ['paper-amber','slate-blue','birch-emerald','parchment-ochre'].includes(tid); document.documentElement.setAttribute('data-theme', tid); document.documentElement.setAttribute('data-scheme', isLt ? 'light' : 'dark');
 }
 
+const _initStandaloneWeb = (() => {
+  try {
+    if (typeof window !== 'undefined' && window.__ZYWOO_STANDALONE_WEB__) return true;
+    const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
+    if (m?.getAttribute('data-standalone') === '1') return true;
+    if (typeof window !== 'undefined' && typeof location !== 'undefined') {
+      return /^https?:$/i.test(location.protocol || '') && window.self === window.top;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+})();
+
+const _initServerMode = (() => {
+  try {
+    if (typeof window !== 'undefined' && typeof window.__ZYWOO_SERVER_MODE__ === 'boolean') {
+      return window.__ZYWOO_SERVER_MODE__;
+    }
+    const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
+    const attr = m?.getAttribute('data-server-mode');
+    if (attr === '1' || attr === '0') return attr === '1';
+    if (_initStandaloneWeb && typeof location !== 'undefined') {
+      const host = (location.hostname || '').toLowerCase();
+      return Boolean(host && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+})();
+
 export const state = {
   tasks: [],
-  serverMode: (() => {
-    try {
-      if (typeof window !== 'undefined' && window.__ZYWOO_SERVER_MODE__) return true;
-      const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
-      return m?.getAttribute('data-server-mode') === '1';
-    } catch { return false; }
-  })(),
+  serverMode: _initServerMode,
   playbooks: [],
   templates: [],
   promptOptimizer: {
@@ -29,24 +55,14 @@ export const state = {
   quickRunnerBatch: { count: 0, max: 5, rotated_count: 0 },
   dataDir: '',
   canMessage: false,
-  isStandaloneWeb: (() => {
-    try {
-      if (typeof window !== 'undefined' && window.__ZYWOO_STANDALONE_WEB__) return true;
-      const m = typeof document !== 'undefined' ? document.querySelector('meta[name="zywoo-runtime"]') : null;
-      if (m?.getAttribute('data-standalone') === '1') return true;
-      const host = typeof location !== 'undefined' ? location.hostname : '';
-      return (host === '127.0.0.1' || host === 'localhost') && window.self === window.top;
-    } catch {
-      return false;
-    }
-  })(),
+  isStandaloneWeb: _initStandaloneWeb,
   theme: (() => { try { return localStorage.getItem('zywoo_theme_preset_v1') || 'obsidian'; } catch { return 'obsidian'; } })(),
   themeMenuOpen: false,
   auth: {
     loaded: false,
-    authenticated: true,
-    isLocal: true,
-    isAdmin: true,
+    authenticated: !_initStandaloneWeb,
+    isLocal: !_initStandaloneWeb,
+    isAdmin: !_initStandaloneWeb,
     lanEnabled: false,
     lanUrls: [],
     port: 28765,
