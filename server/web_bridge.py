@@ -251,6 +251,7 @@ def authorize_lan_tool_call(
 
     business_actions = {
         'app_logistics_transfer_action': 'transfers.edit',
+        'app_logistics_meal_action': 'meals.edit',
         'app_save_hotels_config': 'rooms.inventory',
         'app_sync_master_live': 'master.update', 'app_resolve_backfill': 'master.update',
         'app_resolve_sync_alert': 'master.update', 'app_human_update_logistics': 'master.update',
@@ -2771,7 +2772,7 @@ class LocalWebBridge:
                         self._send_json(_err_payload(f"服务器模式已禁用本机桌面操作（{name}）"), status=HTTPStatus.FORBIDDEN)
                         return
 
-                    business_tool = name in {'app_get_logistics_board','app_export_logistics_excel','app_logistics_transfer_action','app_logistics_room_action','app_save_hotels_config','app_sync_master_live','app_resolve_backfill','app_resolve_sync_alert','app_archive_logistics_guests','app_human_update_logistics','app_update_guest_attendance','app_sync_trips_from_master','app_select_flight_segment','app_refresh_cached_flight','app_apply_flight_templates','app_approve_logistics_blue'}
+                    business_tool = name in {'app_get_logistics_board','app_export_logistics_excel','app_logistics_transfer_action','app_logistics_room_action','app_logistics_meal_action','app_save_hotels_config','app_sync_master_live','app_resolve_backfill','app_resolve_sync_alert','app_archive_logistics_guests','app_human_update_logistics','app_update_guest_attendance','app_sync_trips_from_master','app_select_flight_segment','app_refresh_cached_flight','app_apply_flight_templates','app_approve_logistics_blue'}
                     if not sess["is_admin"] or business_tool:
                         deny_msg = authorize_lan_tool_call(name, arguments, acc_info or {"role":"admin"}, storage=bridge.storage)
                         if deny_msg:

@@ -1513,6 +1513,370 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'ml2-toggle-cal': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      ui.calCollapsed = !ui.calCollapsed;
+      render();
+      break;
+    }
+
+    case 'ml2-select-slot': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const key = target.getAttribute('data-key') || '';
+      if (!pid || !key) return;
+      const ui = getMealUI(pid);
+      ui.activeKey = key;
+      ui.draftCfg = null;
+      ui.selectedGuestId = null;
+      ui.selectedDept = '';
+      ui.selectedRole = '';
+      render();
+      break;
+    }
+
+    case 'ml2-add-day': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const input = window.prompt('请输入要添加的日期（格式 YYYY-MM-DD，例如 2026-12-24）：');
+      const d = String(input || '').trim();
+      if (!d) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        showToast('日期格式应为 YYYY-MM-DD', 'alert');
+        return;
+      }
+      const ui = getMealUI(pid);
+      if (!ui.extraDays.includes(d)) ui.extraDays.push(d);
+      ui.calCollapsed = false;
+      ui.editDay = d;
+      render();
+      break;
+    }
+
+    case 'ml2-open-day': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const dt = target.getAttribute('data-date') || '';
+      if (!pid || !dt) return;
+      const ui = getMealUI(pid);
+      ui.editDay = dt;
+      render();
+      break;
+    }
+
+    case 'ml2-close-day': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      getMealUI(pid).editDay = null;
+      render();
+      break;
+    }
+
+    case 'ml2-pick-preset': {
+      const sl = target.getAttribute('data-slot') || '';
+      const mode = target.getAttribute('data-mode') || '';
+      const box = target.closest('[data-ml2-slot-box]');
+      if (!box || !sl || !mode) return;
+      box.querySelectorAll('.ml2-preset-btn').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-mode') === mode));
+      const head = box.querySelector('.ml2-edit-slot-head');
+      const existingSwitch = head?.querySelector('.ml2-switch-wrap');
+      if (mode === '统一桌餐') {
+        if (head && !existingSwitch) {
+          const lbl = document.createElement('label');
+          lbl.className = 'ml2-switch-wrap';
+          lbl.innerHTML = `<input type="checkbox" data-ml2-field="need_seating" data-slot="${sl}" checked /><span class="ml2-switch-track"></span><span class="ml2-switch-txt">启用预排桌</span>`;
+          head.appendChild(lbl);
+        }
+      } else if (existingSwitch) {
+        existingSwitch.remove();
+      }
+      break;
+    }
+
+    case 'ml2-save-day': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const dt = target.getAttribute('data-date') || '';
+      if (!pid || !dt) return;
+      const modal = target.closest('.ml2-modal');
+      const slotsPayload = {};
+      let firstSeatingKey = '';
+      for (const sl of MEAL_SLOTS) {
+        const box = modal?.querySelector(`[data-ml2-slot-box="${sl}"]`);
+        const activeBtn = box?.querySelector('.ml2-preset-btn.is-active');
+        const mode = activeBtn?.getAttribute('data-mode') || (sl === '早餐' ? '酒店自助' : '自行安排·事后报销');
+        const noteEl = box?.querySelector('input[data-ml2-field="note"]');
+        const swEl = box?.querySelector('input[data-ml2-field="need_seating"]');
+        const need_seating = mode === '统一桌餐' ? Boolean(swEl?.checked) : false;
+        slotsPayload[sl] = { mode, note: String(noteEl?.value || '').trim(), need_seating };
+        if (need_seating && !firstSeatingKey) firstSeatingKey = `${dt}|${sl}`;
+      }
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'save_calendar_day',
+          payload: { date: dt, slots: slotsPayload },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        const ui = getMealUI(pid);
+        ui.editDay = null;
+        if (firstSeatingKey) ui.activeKey = firstSeatingKey;
+        showToast(`已保存 ${dt} 用餐安排`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '保存失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-cfg-toggle': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const cfgKey = target.getAttribute('data-cfg') || '';
+      if (!pid || !cfgKey) return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
+      if (cfgKey === 'naming_mode') {
+        cur.naming_mode = cur.naming_mode === 'elegant' ? 'numeric' : 'elegant';
+      } else {
+        cur[cfgKey] = !cur[cfgKey];
+      }
+      ui.draftCfg = cur;
+      render();
+      break;
+    }
+
+    case 'ml2-auto-assign': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      const cfg = getActiveSeatingConfig(board, ui, ui.activeKey);
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'auto_assign',
+          payload: { meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', config: cfg },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[pid] = sc.logistics_board;
+        const ar = sc?.action_result || {};
+        ui.draftCfg = null;
+        ui.selectedGuestId = null;
+        showToast(`已粗排 ${ar.assigned_guests || 0} 人至 ${ar.created_tables || 0} 桌（锁定桌已保留）`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '自动粗排失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-add-table': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      const cfg = getActiveSeatingConfig(board, ui, ui.activeKey);
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'add_table',
+          payload: { meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', capacity: Number(cfg.std_cap || 10), is_main: false },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        showToast('已新增空桌', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '新增空桌失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-open-table-modal': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mlid = target.getAttribute('data-meal-id') || '';
+      if (!pid || !mlid) return;
+      getMealUI(pid).editTableId = mlid;
+      render();
+      break;
+    }
+
+    case 'ml2-close-table-modal': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      getMealUI(pid).editTableId = null;
+      render();
+      break;
+    }
+
+    case 'ml2-save-table': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mlid = target.getAttribute('data-meal-id') || '';
+      if (!pid || !mlid) return;
+      const tno = String(document.getElementById('ml2-edit-tno')?.value || '').trim();
+      const cap = Number(document.getElementById('ml2-edit-tcap')?.value || 10);
+      const isMain = Boolean(document.getElementById('ml2-edit-tmain')?.checked);
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'update_table',
+          payload: { meal_id: mlid, table_no: tno, capacity: cap, is_main: isMain },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        getMealUI(pid).editTableId = null;
+        showToast('已更新餐桌信息', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '更新失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-delete-table': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mlid = target.getAttribute('data-meal-id') || '';
+      if (!pid || !mlid) return;
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'delete_table',
+          payload: { meal_id: mlid },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        getMealUI(pid).editTableId = null;
+        showToast('已删除该餐桌（人员已移回待排池）', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '删除失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-toggle-main': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mlid = target.getAttribute('data-meal-id') || '';
+      if (!pid || !mlid) return;
+      const cur = (state.logisticsBoards?.[pid]?.meals || []).find((x) => x.meal_id === mlid);
+      if (!cur) return;
+      const nextMain = !(Number(cur.is_main || 0) === 1 || cur.table_kind === 'main');
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'update_table',
+          payload: { meal_id: mlid, is_main: nextMain },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        render();
+      } catch (err) {
+        showToast(err?.message || '切换主桌失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-toggle-lock': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mlid = target.getAttribute('data-meal-id') || '';
+      if (!pid || !mlid) return;
+      const cur = (state.logisticsBoards?.[pid]?.meals || []).find((x) => x.meal_id === mlid);
+      if (!cur) return;
+      const nextLock = !(Number(cur.locked || 0) === 1);
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'update_table',
+          payload: { meal_id: mlid, locked: nextLock },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        render();
+      } catch (err) {
+        showToast(err?.message || '锁定操作失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-select-guest': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const gid = target.getAttribute('data-guest-id') || '';
+      if (!pid || !gid) return;
+      const ui = getMealUI(pid);
+      ui.selectedGuestId = ui.selectedGuestId === gid ? null : gid;
+      render();
+      break;
+    }
+
+    case 'ml2-clear-guest': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      getMealUI(pid).selectedGuestId = null;
+      render();
+      break;
+    }
+
+    case 'ml2-confirm-move': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const gid = target.getAttribute('data-guest-id') || '';
+      if (!pid || !gid) return;
+      const targetMlid = String(document.getElementById('ml2-move-target')?.value || '');
+      const ui = getMealUI(pid);
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'move_guest',
+          payload: { guest_id: gid, meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', target_meal_id: targetMlid },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        ui.selectedGuestId = null;
+        showToast(targetMlid ? '已调整桌位' : '已移回待排池', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '调整桌位失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-toggle-vip': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const gid = target.getAttribute('data-guest-id') || '';
+      if (!pid || !gid) return;
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'toggle_guest_vip',
+          payload: { guest_id: gid },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        showToast('已更新 VIP 标识', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '更新 VIP 失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-filter-dept': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const dept = target.getAttribute('data-dept') || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      ui.selectedRole = '';
+      ui.selectedDept = ui.selectedDept === dept ? '' : dept;
+      render();
+      break;
+    }
+
+    case 'ml2-filter-role': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const role = target.getAttribute('data-role') || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      ui.selectedDept = '';
+      ui.selectedRole = ui.selectedRole === role ? '' : role;
+      render();
+      break;
+    }
+
     case 'tf-dispatch-inspect': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const day = target.getAttribute('data-day') || '';
@@ -8310,4 +8674,63 @@ document.addEventListener('keydown', ev => {
     if (ev.shiftKey && at <= 0) {ev.preventDefault();controls.at(-1)?.focus();}
     else if (!ev.shiftKey && at === controls.length-1) {ev.preventDefault();controls[0]?.focus();}
   }
+});
+
+// Meals v2 strategy select & zero-jump legend hover highlight
+document.addEventListener('change', (ev) => {
+  const sel = ev.target?.closest?.('select[data-action="ml2-cfg-change"]');
+  if (!sel) return;
+  const pid = sel.getAttribute('data-id') || state.activeProjectId || '';
+  const cfgKey = sel.getAttribute('data-cfg') || '';
+  if (!pid || !cfgKey) return;
+  const ui = getMealUI(pid);
+  const board = state.logisticsBoards?.[pid];
+  const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
+  cur[cfgKey] = ['main_count', 'main_cap', 'std_cap'].includes(cfgKey) ? Number(sel.value) : sel.value;
+  ui.draftCfg = cur;
+  render();
+});
+
+document.addEventListener('mouseover', (ev) => {
+  const card = ev.target?.closest?.('.ml2-table-card[data-ml2-table-depts]');
+  if (!card) return;
+  const root = card.closest('.ml2-root');
+  if (!root) return;
+  const pid = root.getAttribute('data-ml2-root') || state.activeProjectId || '';
+  if (pid) getMealUI(pid).hoveredMealId = card.getAttribute('data-ml2-table-id') || '';
+  const legend = root.querySelector('.ml2-legend');
+  if (!legend) return;
+  const tName = card.getAttribute('data-ml2-table-name') || '';
+  const raw = card.getAttribute('data-ml2-table-depts') || '';
+  const map = {};
+  for (const seg of raw.split('|')) {
+    if (!seg) continue;
+    const idx = seg.lastIndexOf(':');
+    if (idx > 0) map[seg.slice(0, idx)] = Number(seg.slice(idx + 1) || 0);
+  }
+  const statusEl = legend.querySelector('[data-ml2-hover-status]');
+  if (statusEl) statusEl.textContent = `${tName} · 含 ${Object.keys(map).length} 个部门`;
+  legend.querySelectorAll('[data-ml2-leg-dept]').forEach((row) => {
+    const dn = row.getAttribute('data-ml2-leg-dept') || '';
+    const hit = Object.prototype.hasOwnProperty.call(map, dn);
+    row.classList.toggle('is-hover-hit', hit);
+    row.classList.toggle('is-hover-dim', !hit && Object.keys(map).length > 0);
+  });
+});
+
+document.addEventListener('mouseout', (ev) => {
+  const card = ev.target?.closest?.('.ml2-table-card[data-ml2-table-depts]');
+  if (!card) return;
+  if (card.contains(ev.relatedTarget)) return;
+  const root = card.closest('.ml2-root');
+  if (!root) return;
+  const pid = root.getAttribute('data-ml2-root') || state.activeProjectId || '';
+  if (pid) getMealUI(pid).hoveredMealId = '';
+  const legend = root.querySelector('.ml2-legend');
+  if (!legend) return;
+  const statusEl = legend.querySelector('[data-ml2-hover-status]');
+  if (statusEl) statusEl.textContent = '部门色带图例';
+  legend.querySelectorAll('[data-ml2-leg-dept]').forEach((row) => {
+    row.classList.remove('is-hover-hit', 'is-hover-dim');
+  });
 });

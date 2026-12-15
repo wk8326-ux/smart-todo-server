@@ -1,5 +1,6 @@
 import { icon } from '../icons.js';
 import { renderTransfersSubView } from './transfers.js';
+import { renderMealsSubView } from './meals.js';
 import { canEditSubTab, esc, formatElapsed, getAllowedHotelIds, isLanGuest, renderMarkdownLite, state } from '../state.js';
 
 const ICON_LOCK_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
@@ -2656,126 +2657,7 @@ export function renderLogisticsSubView(project, activeTab) {
   } else if (activeTab === 'transfers') {
     bodyHtml = renderTransfersSubView(project, board);
   } else if (activeTab === 'meals') {
-    const slotFilter = state.mealsSlotFilter?.[project.id] || '';
-    const mealSearchRaw = String(state.mealsSearch?.[project.id] || '');
-    const mealSearch = mealSearchRaw.trim().toLowerCase();
-    const allSlots = Array.from(new Set(meals.map((m) => String(m.meal_slot || '').trim()).filter(Boolean)));
-    const assignedGuestIds = new Set();
-    for (const ml of meals) {
-      for (const sl of (ml.slots || [])) {
-        if (sl.type === 'guest' && sl.guest_id) assignedGuestIds.add(sl.guest_id);
-      }
-    }
-    const activeGuests = guests.filter((g) => (g.attendance_status || 'confirmed') !== 'cancelled');
-    const mealDrill = state.dashboard.drillByProject?.[project.id];
-    const mealMatch = g => mealDrill?.module !== 'meals' || mealDrill.ids.includes(g.guest_id);
-    const unassignedGuests = activeGuests.filter((g) => !assignedGuestIds.has(g.guest_id) && mealMatch(g));
-    const dietGuests = activeGuests.filter((g) => String(g.diet_note || g.diet || '').trim() && mealMatch(g));
-    const filteredMeals = meals.filter((ml) => {
-      if (mealDrill?.module === 'meals' && !(ml.slots || []).some(s => s.type === 'guest' && mealDrill.ids.includes(s.guest_id))) return false;
-      if (slotFilter === '__diet__') {
-        const hasDiet = (ml.slots || []).some((sl) => sl.type === 'guest' && String(guestMap[sl.guest_id]?.diet_note || guestMap[sl.guest_id]?.diet || '').trim());
-        if (!hasDiet) return false;
-      } else if (slotFilter && String(ml.meal_slot || '').trim() !== slotFilter) {
-        return false;
-      }
-      if (mealSearch) {
-        const names = (ml.slots || []).map((sl) => (sl.type === 'guest' ? (guestMap[sl.guest_id]?.name || '') + ' ' + (guestMap[sl.guest_id]?.diet_note || '') : sl.label || '')).join(' ');
-        const hay = `${ml.table_no || ''} ${ml.meal_slot || ''} ${names}`.toLowerCase();
-        if (!hay.includes(mealSearch)) return false;
-      }
-      return true;
-    });
-
-    bodyHtml = `
-      <section class="l2-toolbar" aria-label="餐食筛选与工具栏">
-        <div class="l2-left">
-          <div class="tag-tabs" role="tablist">
-            <button type="button" class="tag-tab ${!slotFilter ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot=""><span>全部餐次</span><span class="cnt tabular">${meals.length}</span></button>
-            ${allSlots.map((sl) => `
-              <button type="button" class="tag-tab ${slotFilter === sl ? 'is-active' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="${esc(sl)}"><span>${esc(sl)}</span></button>
-            `).join('')}
-            <button type="button" class="tag-tab ${slotFilter === '__diet__' ? 'is-active' : ''} ${dietGuests.length > 0 ? 'is-warn' : ''}" data-action="meals-set-slot" data-id="${esc(project.id)}" data-slot="__diet__"><span>特殊忌口</span><span class="cnt tabular">${dietGuests.length}</span></button>
-          </div>
-          <span class="meta-note tabular">已排 ${assignedGuestIds.size} · 待排 ${unassignedGuests.length} 人</span>
-        </div>
-        <div class="l2-right">
-          <div class="search-box">
-            <span class="ico-search">${icon('search')}</span>
-            <input
-              type="text"
-              class="search-input"
-              data-field="meals-search"
-              data-id="${esc(project.id)}"
-              placeholder="搜桌号 / 姓名 / 忌口…"
-              value="${esc(mealSearchRaw)}"
-              aria-label="搜索餐桌或人员"
-            />
-            ${mealSearchRaw ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="meals" data-id="${esc(project.id)}" aria-label="清空">${icon('close')}</button>` : ''}
-          </div>
-          ${canEditSubTab('meals') ? `<button type="button" class="ui-btn" data-action="auto-assign-logistics" data-id="${esc(project.id)}" data-kind="meals"><span>自动排桌</span></button>` : '<span class="lan-ro-pill">只读</span>'}
-        </div>
-      </section>
-
-      <div class="ws-content">
-
-      ${dietGuests.length > 0 ? `
-        <div class="ml-diet-banner">
-          <div class="ml-diet-head">
-            <strong>特殊忌口与饮食提醒（${dietGuests.length} 人）</strong>
-            <span class="meta-caption">排桌与酒店后厨核对重点关注</span>
-          </div>
-          <div class="ml-diet-chips">
-            ${dietGuests.map((g) => `<span class="ml-diet-chip"><strong>${esc(g.name)}</strong> · ${esc(g.diet_note || g.diet)}</span>`).join('')}
-          </div>
-        </div>
-      ` : ''}
-
-      ${filteredMeals.length === 0 ? `<div class="lg-empty"><div class="meta-caption">${meals.length === 0 ? '尚未排桌，点击上方「自动排桌」按同部门 10 人一桌生成草稿。' : '当前筛选条件下暂无匹配餐桌。'}</div></div>` : `
-        <div class="lg-card-grid">
-          ${filteredMeals.map((ml) => {
-            const slots = ml.slots || [];
-            const cap = Number(ml.capacity || 10);
-            const pct = Math.min(100, Math.round((slots.length / Math.max(1, cap)) * 100));
-            const diets = slots
-              .filter((sl) => sl.type === 'guest' && (guestMap[sl.guest_id]?.diet_note || guestMap[sl.guest_id]?.diet))
-              .map((sl) => `${guestMap[sl.guest_id].name}：${guestMap[sl.guest_id].diet_note || guestMap[sl.guest_id].diet}`);
-            return `
-              <div class="lg-card ml-table-card">
-                <div class="lg-card-head">
-                  <div class="lg-card-title"><strong>${esc(ml.table_no || ml.meal_id)}</strong><span class="meta-caption">${esc(ml.meal_slot || '')}</span></div>
-                  <span class="meta-caption tabular">${slots.length}/${cap} 座</span>
-                </div>
-                <div class="tr-prog-track"><div class="tr-prog-fill ${slots.length > cap ? 'is-err' : ''}" style="width:${pct}%"></div></div>
-                ${diets.length ? `<div class="ml-card-diet">忌口：${esc(diets.join('；'))}</div>` : ''}
-                <div class="lg-slot-chips">
-                  ${slots.map((sl) => {
-                    if (sl.type === 'placeholder') return `<span class="lg-slot-chip is-ph">${esc(sl.label)}</span>`;
-                    const g = guestMap[sl.guest_id];
-                    const hasDiet = Boolean(g && (g.diet_note || g.diet));
-                    return `<span class="lg-slot-chip ${hasDiet ? 'is-diet' : ''}" title="${esc(hasDiet ? `忌口：${g.diet_note || g.diet}` : (g?.dept || ''))}">${esc(g?.name || sl.guest_id)}${hasDiet ? ' · 忌' : ''}</span>`;
-                  }).join('')}
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      `}
-
-      ${unassignedGuests.length > 0 ? `
-        <div class="ml-unassigned-box">
-          <div class="ml-unassigned-head">
-            <strong>待排桌人员（${unassignedGuests.length} 人）</strong>
-            <span class="meta-caption">可点击上方「自动排桌」或在项目对话中让 Agent 按部门/VIP 自动分配</span>
-          </div>
-          <div class="trp-chip-list">
-            ${unassignedGuests.slice(0, 60).map((g) => `<span class="trp-guest-chip">${esc(g.name)}${g.dept ? `<span class="trp-chip-sub">${esc(g.dept)}</span>` : ''}</span>`).join('')}
-            ${unassignedGuests.length > 60 ? `<span class="meta-caption">… 另有 ${unassignedGuests.length - 60} 人</span>` : ''}
-          </div>
-        </div>
-      ` : ''}
-      </div>
-    `;
+    bodyHtml = renderMealsSubView(project, board);
   }
   return `
     <section class="lg-panel">

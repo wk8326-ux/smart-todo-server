@@ -150,6 +150,7 @@ export const state = {
   tripsClusterDrawer: null,
   mealsSlotFilter: {},
   mealsSearch: {},
+  mealsUI: {},
   transferSearch: {},
   dashboard: {
     customizeOpen: false,

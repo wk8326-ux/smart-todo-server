@@ -2276,6 +2276,16 @@ class LogisticsStore:
             if col_name not in room_cols:
                 conn.execute(f"ALTER TABLE rooms ADD COLUMN {col_name} {col_def}")
 
+        meal_cols = {r[1] for r in conn.execute("PRAGMA table_info(meals)").fetchall()}
+        for col_name, col_def in (
+            ("is_main", "INTEGER DEFAULT 0"),
+            ("locked", "INTEGER DEFAULT 0"),
+            ("table_kind", "TEXT DEFAULT ''"),
+            ("sort_order", "INTEGER DEFAULT 0"),
+        ):
+            if col_name not in meal_cols:
+                conn.execute(f"ALTER TABLE meals ADD COLUMN {col_name} {col_def}")
+
         # Secondary indexes for high-frequency lookups & conflict scans
         conn.executescript(
             """
@@ -3097,8 +3107,9 @@ class LogisticsStore:
                         """
                         INSERT OR REPLACE INTO meals(
                             meal_id, meal_date, meal_slot, venue, table_no, capacity,
-                            slots_json, review_state, source_note, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            slots_json, review_state, source_note, updated_at,
+                            is_main, locked, table_kind, sort_order
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             mlid,
@@ -3111,6 +3122,10 @@ class LogisticsStore:
                             state_val,
                             str(item.get("source_note") or "").strip(),
                             now,
+                            1 if item.get("is_main") else 0,
+                            1 if item.get("locked") else 0,
+                            str(item.get("table_kind") or ("main" if item.get("is_main") else "")).strip(),
+                            int(item.get("sort_order") or 0),
                         ),
                     )
                     saved += 1
@@ -3182,6 +3197,44 @@ class LogisticsStore:
 
         return {"created_rooms": created, "assigned_guests": assigned}
 
+    @staticmethod
+    def _is_guest_vip(g: dict[str, Any]) -> bool:
+        vl = str(g.get("vip_level") or "").strip().lower()
+        if vl and vl not in ("0", "false", "no", "none", "普通", "否"):
+            return True
+        ef = g.get("extra_fields")
+        if not isinstance(ef, dict):
+            ef = LogisticsStore._parse_extra_fields(g.get("extra_fields_json"))
+        for k, v in ef.items():
+            ks = str(k or "").strip().lower()
+            if "vip" in ks or "主桌" in ks or "重要" in ks or "贵宾" in ks:
+                vs = str(v or "").strip().lower()
+                if vs and vs not in ("0", "false", "no", "none", "否", "普通", "-"):
+                    return True
+        return False
+
+    @staticmethod
+    def _is_guest_halal(g: dict[str, Any]) -> bool:
+        d = str(g.get("diet_note") or g.get("diet") or "").strip()
+        return any(tok in d for tok in ("清真", "回民", "回族", "穆斯林", "不吃猪", "忌猪"))
+
+    @staticmethod
+    def _natural_meal_sort_key(ml: dict[str, Any]) -> tuple:
+        tno = str(ml.get("table_no") or "")
+        m_num = re.search(r"(\d+)", tno)
+        num_val = int(m_num.group(1)) if m_num else 9999
+        is_main = 1 if int(ml.get("is_main") or 0) or str(ml.get("table_kind") or "") == "main" else 0
+        is_halal = 1 if str(ml.get("table_kind") or "") == "halal" or "清真" in tno else 0
+        so = int(ml.get("sort_order") or 0)
+        return (
+            str(ml.get("meal_date") or ""),
+            str(ml.get("meal_slot") or ""),
+            0 if is_main else (1 if is_halal else 2),
+            so if so > 0 else 9999,
+            num_val,
+            tno,
+        )
+
     def auto_assign_meals(
         self,
         task_id: str,
@@ -3189,23 +3242,64 @@ class LogisticsStore:
         meal_date: str = "",
         meal_slot: str = "晚餐",
         table_capacity: int = 10,
+        config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         now = _now_iso()
-        cap = max(1, int(table_capacity or 10))
+        cfg = dict(config or {})
+        std_cap = max(2, int(cfg.get("std_cap") or table_capacity or 10))
+        main_cap = max(2, int(cfg.get("main_cap") or max(std_cap, 12)))
+        main_count = max(0, min(5, int(cfg.get("main_count") if cfg.get("main_count") is not None else 1)))
+        main_fill = str(cfg.get("main_fill") or "leave").strip()  # leave | fill
+        staff_mode = str(cfg.get("staff_mode") or "with_dept").strip()  # with_dept | separate
+        naming_mode = str(cfg.get("naming_mode") or "elegant").strip()  # elegant | numeric
+        halal_sep = bool(cfg.get("halal_sep") if cfg.get("halal_sep") is not None else True)
+        balanced_split = bool(cfg.get("balanced_split") if cfg.get("balanced_split") is not None else True)
+
+        elegant_names = [
+            "高山流水", "松鹤延年", "锦绣前程", "惠风和畅", "紫气东来",
+            "兰亭雅集", "祥云瑞气", "鹏程万里", "春华秋实", "金玉满堂",
+            "和气致祥", "福星高照", "海纳百川", "云帆沧海", "清风明月",
+            "竹报平安", "鸿运当头", "瑞雪丰年", "花好月圆", "旭日东升",
+        ]
+
         created = 0
         assigned = 0
 
         with self._connect(task_id) as conn:
-            guests = [dict(r) for r in conn.execute("SELECT * FROM guests WHERE status = 'active'").fetchall()]
-            meals = [
+            guests = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM guests WHERE status = 'active'").fetchall()
+                if str(r["attendance_status"] or "confirmed").strip().lower() != "cancelled"
+            ]
+            for g in guests:
+                g["extra_fields"] = self._parse_extra_fields(g.get("extra_fields_json"))
+
+            existing = [
                 dict(r)
                 for r in conn.execute(
                     "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
                     (meal_date, meal_slot),
                 ).fetchall()
             ]
+            locked_tables = [
+                ml for ml in existing
+                if int(ml.get("locked") or 0) == 1 or str(ml.get("review_state") or "") == "human_edited"
+            ]
+            unlocked_ids = [
+                ml["meal_id"] for ml in existing
+                if not (int(ml.get("locked") or 0) == 1 or str(ml.get("review_state") or "") == "human_edited")
+            ]
+            if unlocked_ids:
+                placeholders = ",".join("?" for _ in unlocked_ids)
+                conn.execute(f"DELETE FROM meals WHERE meal_id IN ({placeholders})", unlocked_ids)
+
             already_seated: set[str] = set()
-            for ml in meals:
+            used_names: set[str] = set()
+            existing_main_cnt = 0
+            for ml in locked_tables:
+                used_names.add(str(ml.get("table_no") or "").strip())
+                if int(ml.get("is_main") or 0) == 1 or str(ml.get("table_kind") or "") == "main":
+                    existing_main_cnt += 1
                 for sl in _normalize_slots(ml["slots_json"]):
                     if sl["type"] == "guest":
                         already_seated.add(sl["guest_id"])
@@ -3218,58 +3312,366 @@ class LogisticsStore:
                     gid for gid, w in g_wins.items()
                     if (not w.get("has_trip_dates")) or (w["check_in"] <= meal_date <= w["check_out"])
                 }
+
             unseated = [
                 g for g in guests
                 if g["guest_id"] not in already_seated
                 and (eligible_ids is None or g["guest_id"] in eligible_ids)
             ]
-            by_dept: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            for g in unseated:
-                by_dept[str(g.get("dept") or "未分部门")].append(g)
 
-            # Pack same-department guests together into tables of size `cap`
-            table_idx = len(meals) + 1
-            cur_slots: list[dict[str, str]] = []
-            cur_depts: list[str] = []
+            seq_idx = len(locked_tables) + 1
+            elegant_cursor = 0
 
-            def _flush_table() -> None:
-                nonlocal table_idx, created, assigned, cur_slots, cur_depts
-                if not cur_slots:
-                    return
+            def _next_name(is_halal_tbl: bool = False) -> str:
+                nonlocal seq_idx, elegant_cursor
+                if is_halal_tbl:
+                    nm = f"{seq_idx}号清真专桌"
+                    while nm in used_names:
+                        seq_idx += 1
+                        nm = f"{seq_idx}号清真专桌"
+                    used_names.add(nm)
+                    seq_idx += 1
+                    return nm
+                if naming_mode == "elegant":
+                    while elegant_cursor < len(elegant_names):
+                        cand = elegant_names[elegant_cursor]
+                        elegant_cursor += 1
+                        if cand not in used_names:
+                            used_names.add(cand)
+                            seq_idx += 1
+                            return cand
+                nm = f"{seq_idx}号桌"
+                while nm in used_names:
+                    seq_idx += 1
+                    nm = f"{seq_idx}号桌"
+                used_names.add(nm)
+                seq_idx += 1
+                return nm
+
+            sort_cursor = len(locked_tables) + 1
+
+            def _insert_table(
+                guest_list: list[dict[str, Any]],
+                cap_val: int,
+                *,
+                is_main_tbl: bool = False,
+                kind_val: str = "standard",
+                note_prefix: str = "规则粗排",
+            ) -> None:
+                nonlocal created, assigned, sort_cursor
+                slots = [{"type": "guest", "guest_id": g["guest_id"]} for g in guest_list]
+                depts = list(dict.fromkeys(str(g.get("dept") or "未分部门") for g in guest_list))
+                tname = _next_name(is_halal_tbl=(kind_val == "halal"))
                 mlid = f"ml_auto_{uuid.uuid4().hex[:8]}"
                 conn.execute(
                     """
-                    INSERT INTO meals(meal_id, meal_date, meal_slot, table_no, capacity, slots_json, review_state, source_note, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'agent_pending', ?, ?)
+                    INSERT INTO meals(
+                        meal_id, meal_date, meal_slot, table_no, capacity,
+                        slots_json, review_state, source_note, updated_at,
+                        is_main, locked, table_kind, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'agent_pending', ?, ?, ?, 0, ?, ?)
                     """,
                     (
                         mlid,
                         meal_date,
                         meal_slot,
-                        f"{table_idx}号桌",
-                        cap,
-                        json.dumps(cur_slots, ensure_ascii=False),
-                        f"规则粗排（{'/'.join(dict.fromkeys(cur_depts))}）",
+                        tname,
+                        cap_val,
+                        json.dumps(slots, ensure_ascii=False),
+                        f"{note_prefix}（{'/'.join(depts[:4]) or '空桌'}）",
                         now,
+                        1 if is_main_tbl else 0,
+                        kind_val,
+                        sort_cursor,
                     ),
                 )
+                sort_cursor += 1
                 created += 1
-                assigned += len(cur_slots)
-                table_idx += 1
-                cur_slots = []
-                cur_depts = []
+                assigned += len(guest_list)
 
+            # 1. Partition VIPs, Halal, Staff, Clients
+            vips = [g for g in unseated if self._is_guest_vip(g)]
+            vip_ids = {g["guest_id"] for g in vips}
+            rest = [g for g in unseated if g["guest_id"] not in vip_ids]
+
+            halal_guests: list[dict[str, Any]] = []
+            if halal_sep:
+                halal_guests = [g for g in rest if self._is_guest_halal(g)]
+                halal_ids = {g["guest_id"] for g in halal_guests}
+                rest = [g for g in rest if g["guest_id"] not in halal_ids]
+
+            staff_sep_guests: list[dict[str, Any]] = []
+            if staff_mode == "separate":
+                staff_sep_guests = [g for g in rest if int(g.get("is_staff") or 0) == 1]
+                staff_ids = {g["guest_id"] for g in staff_sep_guests}
+                rest = [g for g in rest if g["guest_id"] not in staff_ids]
+
+            # 2. Main tables (0..N)
+            need_main = max(0, main_count - existing_main_cnt)
+            vip_queue = list(vips)
+            if need_main > 0:
+                for _ in range(need_main):
+                    chunk = vip_queue[:main_cap]
+                    vip_queue = vip_queue[main_cap:]
+                    if main_fill == "fill" and len(chunk) < main_cap and rest:
+                        fill_need = main_cap - len(chunk)
+                        chunk.extend(rest[:fill_need])
+                        rest = rest[fill_need:]
+                    _insert_table(chunk, main_cap, is_main_tbl=True, kind_val="main", note_prefix="VIP主桌")
+            # Remaining VIPs (when main_count == 0 or overflow) go to front of rest
+            if vip_queue:
+                rest = vip_queue + rest
+
+            # 3. Halal table(s)
+            if halal_guests:
+                for i in range(0, len(halal_guests), std_cap):
+                    _insert_table(
+                        halal_guests[i : i + std_cap],
+                        std_cap,
+                        is_main_tbl=False,
+                        kind_val="halal",
+                        note_prefix="清真专桌",
+                    )
+
+            # 4. Standard tables grouped by department with optional balanced split
+            by_dept: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for g in rest:
+                by_dept[str(g.get("dept") or "未分部门")].append(g)
+
+            # Keep VIPs first within each dept, then clients, then staff
+            for dept_key in by_dept:
+                by_dept[dept_key].sort(
+                    key=lambda x: (
+                        0 if self._is_guest_vip(x) else 1,
+                        1 if int(x.get("is_staff") or 0) == 1 else 0,
+                        str(x.get("name") or ""),
+                    )
+                )
+
+            small_groups: list[list[dict[str, Any]]] = []
             for dept, grp in sorted(by_dept.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                if cur_slots and len(cur_slots) + len(grp) > cap and len(grp) <= cap:
-                    _flush_table()
-                for g in grp:
-                    if len(cur_slots) >= cap:
-                        _flush_table()
-                    cur_slots.append({"type": "guest", "guest_id": g["guest_id"]})
-                    cur_depts.append(dept)
-            _flush_table()
+                if len(grp) > std_cap:
+                    if balanced_split:
+                        t_cnt = (len(grp) + std_cap - 1) // std_cap
+                        base = len(grp) // t_cnt
+                        rem = len(grp) % t_cnt
+                        idx = 0
+                        for k in range(t_cnt):
+                            sz = base + (1 if k < rem else 0)
+                            _insert_table(grp[idx : idx + sz], std_cap, kind_val="standard")
+                            idx += sz
+                    else:
+                        for i in range(0, len(grp), std_cap):
+                            chunk = grp[i : i + std_cap]
+                            if len(chunk) == std_cap or len(chunk) >= max(4, std_cap // 2):
+                                _insert_table(chunk, std_cap, kind_val="standard")
+                            else:
+                                small_groups.append(chunk)
+                else:
+                    small_groups.append(grp)
 
-        return {"created_tables": created, "assigned_guests": assigned}
+            # Pack remaining small department groups together
+            cur_buf: list[dict[str, Any]] = []
+            for grp in sorted(small_groups, key=lambda x: -len(x)):
+                if cur_buf and len(cur_buf) + len(grp) > std_cap:
+                    _insert_table(cur_buf, std_cap, kind_val="standard")
+                    cur_buf = []
+                cur_buf.extend(grp)
+                if len(cur_buf) >= std_cap:
+                    _insert_table(cur_buf[:std_cap], std_cap, kind_val="standard")
+                    cur_buf = cur_buf[std_cap:]
+            if cur_buf:
+                _insert_table(cur_buf, std_cap, kind_val="standard")
+
+            # 5. Separate staff tables if configured
+            if staff_sep_guests:
+                for i in range(0, len(staff_sep_guests), std_cap):
+                    _insert_table(
+                        staff_sep_guests[i : i + std_cap],
+                        std_cap,
+                        kind_val="standard",
+                        note_prefix="工作人员桌",
+                    )
+
+            # Save latest seating config for this date|slot
+            cfg_key = f"{meal_date}|{meal_slot}"
+            all_cfgs = self._load_meta_json(conn, "meal_seating_config", {})
+            if not isinstance(all_cfgs, dict):
+                all_cfgs = {}
+            all_cfgs[cfg_key] = {
+                "main_count": main_count,
+                "main_cap": main_cap,
+                "std_cap": std_cap,
+                "main_fill": main_fill,
+                "staff_mode": staff_mode,
+                "naming_mode": naming_mode,
+                "halal_sep": halal_sep,
+                "balanced_split": balanced_split,
+            }
+            self._save_meta_json(conn, "meal_seating_config", all_cfgs)
+
+        return {"created_tables": created, "assigned_guests": assigned, "locked_kept": len(locked_tables)}
+
+    def logistics_meal_action(
+        self,
+        task_id: str,
+        action: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        act = str(action or "").strip().lower()
+        p = dict(payload or {})
+        now = _now_iso()
+
+        if act == "save_calendar_day":
+            day = str(p.get("date") or "").strip()
+            if not day:
+                raise ValueError("缺少日期")
+            slots_in = p.get("slots") if isinstance(p.get("slots"), dict) else {}
+            cleaned: dict[str, dict[str, Any]] = {}
+            for sl_name in ("早餐", "午餐", "晚餐"):
+                raw = slots_in.get(sl_name) if isinstance(slots_in.get(sl_name), dict) else {}
+                mode = str(raw.get("mode") or ("酒店自助" if sl_name == "早餐" else "自行安排·事后报销")).strip()
+                note = str(raw.get("note") or "").strip()
+                need_seating = bool(raw.get("need_seating")) if mode == "统一桌餐" else False
+                cleaned[sl_name] = {"mode": mode, "note": note, "need_seating": need_seating}
+            with self._connect(task_id) as conn:
+                cal = self._load_meta_json(conn, "meal_calendar", {})
+                if not isinstance(cal, dict):
+                    cal = {}
+                cal[day] = cleaned
+                self._save_meta_json(conn, "meal_calendar", cal)
+            return {"date": day, "slots": cleaned}
+
+        if act == "auto_assign":
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            cfg = p.get("config") if isinstance(p.get("config"), dict) else {}
+            return self.auto_assign_meals(
+                task_id,
+                meal_date=meal_date,
+                meal_slot=meal_slot,
+                table_capacity=int(cfg.get("std_cap") or p.get("capacity") or 10),
+                config=cfg,
+            )
+
+        if act == "add_table":
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            is_main = 1 if p.get("is_main") else 0
+            cap = max(2, int(p.get("capacity") or (12 if is_main else 10)))
+            table_no = str(p.get("table_no") or "").strip()
+            table_kind = str(p.get("table_kind") or ("main" if is_main else "standard")).strip()
+            with self._connect(task_id) as conn:
+                existing = conn.execute(
+                    "SELECT table_no, sort_order FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                    (meal_date, meal_slot),
+                ).fetchall()
+                if not table_no:
+                    table_no = f"{len(existing) + 1}号桌"
+                max_so = max((int(r["sort_order"] or 0) for r in existing), default=len(existing))
+                mlid = f"ml_man_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO meals(
+                        meal_id, meal_date, meal_slot, table_no, capacity,
+                        slots_json, review_state, source_note, updated_at,
+                        is_main, locked, table_kind, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, '[]', 'human_edited', '人工新增空桌', ?, ?, 0, ?, ?)
+                    """,
+                    (mlid, meal_date, meal_slot, table_no, cap, now, is_main, table_kind, max_so + 1),
+                )
+            return {"meal_id": mlid, "table_no": table_no}
+
+        if act == "update_table":
+            mlid = str(p.get("meal_id") or "").strip()
+            if not mlid:
+                raise ValueError("缺少 meal_id")
+            with self._connect(task_id) as conn:
+                row = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (mlid,)).fetchone()
+                if not row:
+                    raise KeyError("未找到该餐桌")
+                table_no = str(p.get("table_no") if p.get("table_no") is not None else row["table_no"]).strip() or row["table_no"]
+                capacity = max(2, int(p.get("capacity") if p.get("capacity") is not None else (row["capacity"] or 10)))
+                is_main = (1 if p.get("is_main") else 0) if "is_main" in p else int(row["is_main"] or 0)
+                locked = (1 if p.get("locked") else 0) if "locked" in p else int(row["locked"] or 0)
+                table_kind = str(p.get("table_kind") if p.get("table_kind") is not None else (row["table_kind"] or "")).strip()
+                if is_main:
+                    table_kind = "main"
+                elif table_kind == "main":
+                    table_kind = "standard"
+                conn.execute(
+                    """
+                    UPDATE meals
+                    SET table_no = ?, capacity = ?, is_main = ?, locked = ?, table_kind = ?,
+                        review_state = CASE WHEN ? = 1 THEN 'human_edited' ELSE review_state END,
+                        updated_at = ?
+                    WHERE meal_id = ?
+                    """,
+                    (table_no, capacity, is_main, locked, table_kind, locked, now, mlid),
+                )
+            return {"meal_id": mlid, "table_no": table_no, "capacity": capacity, "is_main": is_main, "locked": locked}
+
+        if act == "delete_table":
+            mlid = str(p.get("meal_id") or "").strip()
+            if not mlid:
+                raise ValueError("缺少 meal_id")
+            with self._connect(task_id) as conn:
+                conn.execute("DELETE FROM meals WHERE meal_id = ?", (mlid,))
+            return {"deleted": mlid}
+
+        if act == "move_guest":
+            gid = str(p.get("guest_id") or "").strip()
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            target_mlid = str(p.get("target_meal_id") or "").strip()
+            if not gid:
+                raise ValueError("缺少 guest_id")
+            with self._connect(task_id) as conn:
+                same_slot = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                        (meal_date, meal_slot),
+                    ).fetchall()
+                ]
+                for ml in same_slot:
+                    slots = _normalize_slots(ml["slots_json"])
+                    new_slots = [s for s in slots if not (s.get("type") == "guest" and s.get("guest_id") == gid)]
+                    if len(new_slots) != len(slots):
+                        conn.execute(
+                            "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
+                            (json.dumps(new_slots, ensure_ascii=False), now, ml["meal_id"]),
+                        )
+                if target_mlid:
+                    trow = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (target_mlid,)).fetchone()
+                    if not trow:
+                        raise KeyError("目标餐桌不存在")
+                    tslots = _normalize_slots(trow["slots_json"])
+                    if not any(s.get("type") == "guest" and s.get("guest_id") == gid for s in tslots):
+                        tslots.append({"type": "guest", "guest_id": gid})
+                    conn.execute(
+                        "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
+                        (json.dumps(tslots, ensure_ascii=False), now, target_mlid),
+                    )
+            return {"guest_id": gid, "target_meal_id": target_mlid}
+
+        if act == "toggle_guest_vip":
+            gid = str(p.get("guest_id") or "").strip()
+            if not gid:
+                raise ValueError("缺少 guest_id")
+            with self._connect(task_id) as conn:
+                row = conn.execute("SELECT vip_level FROM guests WHERE guest_id = ?", (gid,)).fetchone()
+                if not row:
+                    raise KeyError("未找到该人员")
+                cur_vip = str(row["vip_level"] or "").strip()
+                next_vip = "" if cur_vip else "VIP"
+                conn.execute(
+                    "UPDATE guests SET vip_level = ?, updated_at = ? WHERE guest_id = ?",
+                    (next_vip, now, gid),
+                )
+            return {"guest_id": gid, "vip_level": next_vip}
+
+        raise ValueError(f"不支持的餐食操作：{act}")
 
     # ------------------------------------------------------------------
     # Deterministic 5-Rule Conflict Scanner (Red Alerts)
@@ -7383,7 +7785,14 @@ class LogisticsStore:
                 tr["legs"] = _parse_legs_json(tr.get("legs_json"))
             transfers = [dict(r) for r in conn.execute("SELECT * FROM transfers ORDER BY depart_time, label").fetchall()]
             rooms = [dict(r) for r in conn.execute("SELECT * FROM rooms ORDER BY rowid").fetchall()]
-            meals = [dict(r) for r in conn.execute("SELECT * FROM meals ORDER BY meal_date, meal_slot, table_no").fetchall()]
+            meals = [dict(r) for r in conn.execute("SELECT * FROM meals").fetchall()]
+            meals.sort(key=self._natural_meal_sort_key)
+            meal_calendar = self._load_meta_json(conn, "meal_calendar", {})
+            if not isinstance(meal_calendar, dict):
+                meal_calendar = {}
+            meal_seating_config = self._load_meta_json(conn, "meal_seating_config", {})
+            if not isinstance(meal_seating_config, dict):
+                meal_seating_config = {}
             m_col = conn.execute("SELECT value FROM meta WHERE key = 'trip_column_map'").fetchone()
             if m_col:
                 try:
@@ -7726,6 +8135,8 @@ class LogisticsStore:
             "transfer_guest_overrides": transfer_guest_overrides,
             "rooms": rooms,
             "meals": meals,
+            "meal_calendar": meal_calendar,
+            "meal_seating_config": meal_seating_config,
             "conflicts": conflicts,
         }
 

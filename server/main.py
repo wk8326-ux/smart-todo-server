@@ -1073,6 +1073,19 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         except Exception as exc:
             return _error_result(str(exc))
 
+    @mcp.tool(name="app_logistics_meal_action", meta=APP_ONLY_META)
+    def app_logistics_meal_action(
+        task_id: str,
+        action: str,
+        payload: dict[str, Any] | None = None,
+    ) -> types.CallToolResult:
+        try:
+            res = storage.logistics_meal_action(task_id, action, payload=payload)
+            board = storage.get_logistics_board(task_id)
+            return _ok_result("meal_updated", {"action_result": res, "logistics_board": board})
+        except Exception as exc:
+            return _error_result(str(exc))
+
     @mcp.tool(name="app_logistics_report_action", meta=APP_ONLY_META)
     def app_logistics_report_action(
         task_id: str,
