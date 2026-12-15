@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -1694,17 +1694,14 @@ document.addEventListener('click', async (ev) => {
       const ui = getMealUI(pid);
       const board = state.logisticsBoards?.[pid];
       const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
-      if (cfgKey === 'naming_mode') {
-        cur.naming_mode = cur.naming_mode === 'elegant' ? 'numeric' : 'elegant';
-      } else {
-        cur[cfgKey] = !cur[cfgKey];
-      }
+      cur[cfgKey] = !cur[cfgKey];
       ui.draftCfg = cur;
       render();
       break;
     }
 
     case 'ml2-auto-assign': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) return;
       const ui = getMealUI(pid);
@@ -1722,8 +1719,8 @@ document.addEventListener('click', async (ev) => {
         const ar = sc?.action_result || {};
         ui.draftCfg = null;
         ui.selectedGuestIds = [];
-        ui.menuPos = null;
-        showToast(`已粗排 ${ar.assigned_guests || 0} 人至 ${ar.created_tables || 0} 桌（锁定桌已保留）`, 'check');
+        ui.menuAnchor = null;
+        showToast(`已粗排 ${ar.assigned_guests || 0} 人至 ${ar.used_tables || ar.created_tables || 0} 桌（锁定桌已保留）`, 'check');
         render();
       } catch (err) {
         showToast(err?.message || '自动粗排失败', 'alert');
@@ -1732,6 +1729,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-add-table': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) return;
       const ui = getMealUI(pid);
@@ -1753,14 +1751,118 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'ml2-clean-empty': {
+      if (!canEditSubTab('meals')) return;
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'clean_empty_tables',
+          payload: { meal_date: meal_date || '', meal_slot: meal_slot || '晚餐' },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[pid] = sc.logistics_board;
+        const cnt = sc?.action_result?.removed_count || 0;
+        showToast(cnt > 0 ? `已清理 ${cnt} 张未锁定空桌` : '当前没有可清理的未锁定空桌', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '清理空桌失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-open-ext-modal': {
+      if (!canEditSubTab('meals')) return;
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      ui.extModalOpen = true;
+      ui.selectedGuestIds = [];
+      ui.menuAnchor = null;
+      render();
+      setTimeout(() => document.getElementById('ml2-ext-names')?.focus(), 20);
+      break;
+    }
+
+    case 'ml2-close-ext-modal': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      getMealUI(pid).extModalOpen = false;
+      render();
+      break;
+    }
+
+    case 'ml2-confirm-add-ext': {
+      if (!canEditSubTab('meals')) return;
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      const rawText = String(document.getElementById('ml2-ext-names')?.value || '');
+      const names = rawText.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+      if (!names.length) {
+        showToast('请至少输入一个姓名（每行一人）', 'alert');
+        return;
+      }
+      const targetMlid = String(document.getElementById('ml2-ext-target')?.value || '');
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'add_external_guests',
+          payload: {
+            meal_date: meal_date || '',
+            meal_slot: meal_slot || '晚餐',
+            names,
+            target_meal_id: targetMlid,
+          },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        ui.extModalOpen = false;
+        showToast(`已生成 ${names.length} 张名单外占位卡`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '添加名单外人员失败', 'alert');
+      }
+      break;
+    }
+
+    case 'ml2-delete-ext': {
+      if (!canEditSubTab('meals')) return;
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) return;
+      const ui = getMealUI(pid);
+      const extIds = (ui.selectedGuestIds || []).filter((id) => String(id).startsWith('ext_'));
+      if (!extIds.length) return;
+      const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+      try {
+        const res = await callAppTool('app_logistics_meal_action', {
+          task_id: pid,
+          action: 'delete_external_guests',
+          payload: { ext_ids: extIds, meal_date: meal_date || '', meal_slot: meal_slot || '晚餐' },
+        });
+        if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+        ui.selectedGuestIds = [];
+        ui.menuAnchor = null;
+        showToast(`已移除 ${extIds.length} 张名单外占位卡`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '移除占位失败', 'alert');
+      }
+      break;
+    }
+
     case 'ml2-open-table-modal': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
       const ui = getMealUI(pid);
       ui.editTableId = mlid;
       ui.selectedGuestIds = [];
-      ui.menuPos = null;
+      ui.menuAnchor = null;
       render();
       break;
     }
@@ -1774,6 +1876,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-save-table': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
@@ -1797,6 +1900,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-delete-table': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
@@ -1807,8 +1911,11 @@ document.addEventListener('click', async (ev) => {
           payload: { meal_id: mlid },
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
-        getMealUI(pid).editTableId = null;
-        showToast('已删除该餐桌（人员已移回待排池）', 'check');
+        const ui = getMealUI(pid);
+        ui.editTableId = null;
+        ui.selectedGuestIds = [];
+        ui.menuAnchor = null;
+        showToast('已删除该餐桌（人员已退回待排池）', 'check');
         render();
       } catch (err) {
         showToast(err?.message || '删除失败', 'alert');
@@ -1817,6 +1924,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-toggle-main': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
@@ -1838,6 +1946,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-toggle-lock': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
@@ -1859,6 +1968,7 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'ml2-select-guest': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const gid = target.getAttribute('data-guest-id') || '';
       const scope = target.getAttribute('data-scope') || '';
@@ -1892,8 +2002,9 @@ document.addEventListener('click', async (ev) => {
       ui.selectedGuestIds = next;
       ui.lastClickedGuestId = gid;
       ui.lastClickedScope = scope;
-      const rect = target.getBoundingClientRect();
-      ui.menuPos = next.length ? { x: ev.clientX || rect.right, y: ev.clientY || rect.bottom } : null;
+      const cardEl = target.closest('.ml2-table-card') || target.closest('.ml2-unseated') || target;
+      const cRect = cardEl.getBoundingClientRect();
+      ui.menuAnchor = next.length ? { cardLeft: cRect.left, cardRight: cRect.right, cardTop: cRect.top, clickY: ev.clientY || cRect.top } : null;
       render();
       break;
     }
@@ -1903,18 +2014,19 @@ document.addEventListener('click', async (ev) => {
       if (!pid) return;
       const ui = getMealUI(pid);
       ui.selectedGuestIds = [];
-      ui.menuPos = null;
+      ui.menuAnchor = null;
       render();
       break;
     }
 
-    case 'ml2-confirm-move': {
+    case 'ml2-quick-move': {
+      if (!canEditSubTab('meals')) return;
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) return;
       const ui = getMealUI(pid);
       const gids = [...(ui.selectedGuestIds || [])];
       if (!gids.length) return;
-      const targetMlid = String(document.getElementById('ml2-move-target')?.value || '');
+      const targetMlid = target.getAttribute('data-target-meal-id') || '';
       const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
       try {
         const res = await callAppTool('app_logistics_meal_action', {
@@ -1924,8 +2036,8 @@ document.addEventListener('click', async (ev) => {
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
         ui.selectedGuestIds = [];
-        ui.menuPos = null;
-        showToast(targetMlid ? `已移动 ${gids.length} 人到目标桌` : `已将 ${gids.length} 人移回待排池`, 'check');
+        ui.menuAnchor = null;
+        showToast(targetMlid ? `已移动 ${gids.length} 人到目标桌` : `已将 ${gids.length} 人退回待排池`, 'check');
         render();
       } catch (err) {
         showToast(err?.message || '调整桌位失败', 'alert');
@@ -1961,7 +2073,7 @@ document.addEventListener('click', async (ev) => {
       const isCurVip = Boolean(String(g?.vip_level || '').trim());
       const ui = getMealUI(pid);
       ui.selectedGuestIds = [];
-      ui.menuPos = null;
+      ui.menuAnchor = null;
       state.collabDrawer = { open: true, projectId: pid };
       state.collab.composerOpen = true;
       state.collab.form = {
@@ -8797,7 +8909,7 @@ document.addEventListener('keydown', ev => {
   }
 });
 
-// Meals v2 strategy select, modal draft sync, backdrop/outside-click close, & zero-jump legend hover
+// Meals v3 strategy select, modal draft sync, backdrop/outside-click close, drag-and-drop & zero-jump legend hover
 document.addEventListener('change', (ev) => {
   const sel = ev.target?.closest?.('select[data-action="ml2-cfg-change"]');
   if (sel) {
@@ -8807,7 +8919,7 @@ document.addEventListener('change', (ev) => {
     const ui = getMealUI(pid);
     const board = state.logisticsBoards?.[pid];
     const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
-    cur[cfgKey] = ['main_count', 'main_cap', 'std_cap'].includes(cfgKey) ? Number(sel.value) : sel.value;
+    cur[cfgKey] = cfgKey === 'std_cap' ? Number(sel.value) : sel.value;
     ui.draftCfg = cur;
     render();
     return;
@@ -8839,7 +8951,6 @@ document.addEventListener('input', (ev) => {
 });
 
 document.addEventListener('click', (ev) => {
-  // 1. Only close modal when clicking directly on the backdrop itself (never inner inputs/switches)
   if (ev.target && ev.target.hasAttribute && ev.target.hasAttribute('data-ml2-backdrop')) {
     const kind = ev.target.getAttribute('data-ml2-backdrop');
     const pid = ev.target.getAttribute('data-id') || state.activeProjectId || '';
@@ -8847,16 +8958,16 @@ document.addEventListener('click', (ev) => {
       const ui = getMealUI(pid);
       if (kind === 'day') { ui.editDay = null; ui.dayDraft = null; ui.presetsDraft = null; }
       else if (kind === 'table') { ui.editTableId = null; }
+      else if (kind === 'ext') { ui.extModalOpen = false; }
       render();
     }
     return;
   }
-  // 2. Close floating guest popover when clicking outside popover and guest chips
   const pid = state.activeProjectId || '';
   if (pid && state.mealsUI?.[pid]?.selectedGuestIds?.length) {
     if (!ev.target?.closest?.('[data-ml2-popover]') && !ev.target?.closest?.('[data-action="ml2-select-guest"]')) {
       state.mealsUI[pid].selectedGuestIds = [];
-      state.mealsUI[pid].menuPos = null;
+      state.mealsUI[pid].menuAnchor = null;
       render();
     }
   }
@@ -8867,15 +8978,151 @@ document.addEventListener('keydown', (ev) => {
   const pid = state.activeProjectId || '';
   const ui = pid ? state.mealsUI?.[pid] : null;
   if (!ui) return;
-  if (ui.editDay || ui.editTableId || (ui.selectedGuestIds && ui.selectedGuestIds.length)) {
+  if (ui.editDay || ui.editTableId || ui.extModalOpen || (ui.selectedGuestIds && ui.selectedGuestIds.length)) {
     ui.editDay = null;
     ui.dayDraft = null;
     ui.presetsDraft = null;
     ui.editTableId = null;
+    ui.extModalOpen = false;
     ui.selectedGuestIds = [];
-    ui.menuPos = null;
+    ui.menuAnchor = null;
     render();
   }
+});
+
+// Drag & Drop for Meals v3 (guest chip -> table/pool, table header -> table swap)
+let _ml2DragState = null;
+
+document.addEventListener('dragstart', (ev) => {
+  const gEl = ev.target?.closest?.('[data-ml2-drag-guest]');
+  if (gEl) {
+    if (!canEditSubTab('meals')) { ev.preventDefault(); return; }
+    const pid = gEl.getAttribute('data-id') || state.activeProjectId || '';
+    const gid = gEl.getAttribute('data-ml2-drag-guest') || '';
+    if (!pid || !gid) return;
+    const ui = getMealUI(pid);
+    const ids = (ui.selectedGuestIds || []).includes(gid) ? [...ui.selectedGuestIds] : [gid];
+    _ml2DragState = { kind: 'guest', pid, ids };
+    ev.dataTransfer?.setData('text/plain', ids.join(','));
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+    gEl.classList.add('is-dragging-chip');
+    return;
+  }
+  const tEl = ev.target?.closest?.('[data-ml2-drag-table]');
+  if (tEl) {
+    if (ev.target?.closest?.('button')) { ev.preventDefault(); return; }
+    if (!canEditSubTab('meals')) { ev.preventDefault(); return; }
+    const pid = tEl.getAttribute('data-id') || state.activeProjectId || '';
+    const mid = tEl.getAttribute('data-ml2-drag-table') || '';
+    if (!pid || !mid) return;
+    _ml2DragState = { kind: 'table', pid, mealId: mid };
+    ev.dataTransfer?.setData('text/plain', mid);
+    if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+    const card = tEl.closest('.ml2-table-card');
+    if (card) card.classList.add('is-dragging-src');
+  }
+});
+
+document.addEventListener('dragover', (ev) => {
+  if (!_ml2DragState) return;
+  if (_ml2DragState.kind === 'guest') {
+    const dropTbl = ev.target?.closest?.('[data-ml2-drop-table]');
+    const dropPool = ev.target?.closest?.('[data-ml2-drop-pool]');
+    const zone = dropTbl || dropPool;
+    if (!zone) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    document.querySelectorAll('.ml2-table-card.is-drag-over, .ml2-unseated.is-drag-over').forEach((el) => {
+      if (el !== zone) el.classList.remove('is-drag-over');
+    });
+    zone.classList.add('is-drag-over');
+  } else if (_ml2DragState.kind === 'table') {
+    const dropTbl = ev.target?.closest?.('[data-ml2-drop-table]');
+    if (!dropTbl) return;
+    const dstId = dropTbl.getAttribute('data-ml2-drop-table') || '';
+    if (!dstId || dstId === _ml2DragState.mealId) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    document.querySelectorAll('.ml2-table-card.is-drag-over').forEach((el) => {
+      if (el !== dropTbl) el.classList.remove('is-drag-over');
+    });
+    dropTbl.classList.add('is-drag-over');
+  }
+});
+
+document.addEventListener('dragleave', (ev) => {
+  if (!_ml2DragState) return;
+  const zone = ev.target?.closest?.('[data-ml2-drop-table], [data-ml2-drop-pool]');
+  if (zone && !zone.contains(ev.relatedTarget)) {
+    zone.classList.remove('is-drag-over');
+  }
+});
+
+document.addEventListener('drop', async (ev) => {
+  if (!_ml2DragState) return;
+  const st = _ml2DragState;
+  _ml2DragState = null;
+  document.querySelectorAll('.is-drag-over, .is-dragging-src, .is-dragging-chip').forEach((el) => {
+    el.classList.remove('is-drag-over', 'is-dragging-src', 'is-dragging-chip');
+  });
+  if (!canEditSubTab('meals')) return;
+
+  if (st.kind === 'guest') {
+    const dropTbl = ev.target?.closest?.('[data-ml2-drop-table]');
+    const dropPool = ev.target?.closest?.('[data-ml2-drop-pool]');
+    if (!dropTbl && !dropPool) return;
+    ev.preventDefault();
+    const targetMlid = dropTbl ? (dropTbl.getAttribute('data-ml2-drop-table') || '') : '';
+    const ui = getMealUI(st.pid);
+    const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
+    try {
+      const res = await callAppTool('app_logistics_meal_action', {
+        task_id: st.pid,
+        action: 'move_guest',
+        payload: { guest_ids: st.ids, meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', target_meal_id: targetMlid },
+      });
+      if (res?.structuredContent?.logistics_board) state.logisticsBoards[st.pid] = res.structuredContent.logistics_board;
+      ui.selectedGuestIds = [];
+      ui.menuAnchor = null;
+      showToast(targetMlid ? `已拖入 ${st.ids.length} 人` : `已将 ${st.ids.length} 人退回待排池`, 'check');
+      render();
+    } catch (err) {
+      showToast(err?.message || '拖拽调整失败', 'alert');
+    }
+  } else if (st.kind === 'table') {
+    const dropTbl = ev.target?.closest?.('[data-ml2-drop-table]');
+    if (!dropTbl) return;
+    const dstId = dropTbl.getAttribute('data-ml2-drop-table') || '';
+    if (!dstId || dstId === st.mealId) return;
+    ev.preventDefault();
+    const ui = getMealUI(st.pid);
+    try {
+      const res = await callAppTool('app_logistics_meal_action', {
+        task_id: st.pid,
+        action: 'swap_tables',
+        payload: { meal_id_a: st.mealId, meal_id_b: dstId },
+      });
+      if (res?.structuredContent?.logistics_board) state.logisticsBoards[st.pid] = res.structuredContent.logistics_board;
+      ui.swappedIds = [st.mealId, dstId];
+      showToast('已互换两张餐桌位置', 'check');
+      render();
+      setTimeout(() => {
+        if (state.mealsUI?.[st.pid]) {
+          state.mealsUI[st.pid].swappedIds = [];
+          document.querySelectorAll('.ml2-table-card.is-just-swapped').forEach((el) => el.classList.remove('is-just-swapped'));
+        }
+      }, 900);
+    } catch (err) {
+      showToast(err?.message || '互换桌位失败', 'alert');
+    }
+  }
+});
+
+document.addEventListener('dragend', () => {
+  _ml2DragState = null;
+  document.querySelectorAll('.is-drag-over, .is-dragging-src, .is-dragging-chip').forEach((el) => {
+    el.classList.remove('is-drag-over', 'is-dragging-src', 'is-dragging-chip');
+  });
 });
 
 document.addEventListener('mouseover', (ev) => {

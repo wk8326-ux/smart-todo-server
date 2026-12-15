@@ -1,4 +1,4 @@
-"""Standalone & pytest-compatible verification for Meals v2 calendar & smart seating."""
+"""Standalone & pytest-compatible verification for Meals v2/v3 calendar, smart seating, external placeholders & permissions."""
 from __future__ import annotations
 
 import shutil
@@ -15,13 +15,13 @@ if str(ROOT) not in sys.path:
 from domains.logistics import LogisticsStore
 
 
-def test_meals_v2_calendar_and_seating() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="meals_v2_test_"))
+def test_meals_v3_calendar_reuse_tight_pack_and_renumber() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="meals_v3_test_"))
     try:
         store = LogisticsStore(tmp)
-        tid = "task_meals_v2"
+        tid = "task_meals_v3"
 
-        # Seed guests: 3 VIPs, 2 Halal, 14 DeptA (incl. 3 staff), 8 DeptB
+        # Seed guests: 3 VIPs, 2 Halal, 14 DeptA (incl. 3 staff), 8 DeptB -> total 27
         guests = [
             {"guest_id": "g_v1", "name": "张伟", "dept": "主办方领导", "vip_level": "VIP", "is_staff": 0},
             {"guest_id": "g_v2", "name": "李明华", "dept": "公益一部", "vip_level": "VIP", "is_staff": 0},
@@ -58,113 +58,130 @@ def test_meals_v2_calendar_and_seating() -> None:
                 },
             },
         )
-        assert cal_res["slots"]["午餐"]["need_seating"] is False, "Non-banquet must force need_seating=False"
+        assert cal_res["slots"]["午餐"]["need_seating"] is False
         assert cal_res["slots"]["晚餐"]["need_seating"] is True
 
-        # 2. Auto assign with 1 main table (12 seats, leave empty), 10-seat std, halal sep, balanced split, elegant names
+        # 2. Manually add 5 empty tables (1st marked main with 12 seats), then auto_assign with balanced_split=False
+        t1 = store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "capacity": 12, "is_main": True})
+        for _ in range(4):
+            store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "capacity": 10, "is_main": False})
+
         res = store.logistics_meal_action(
             tid,
             "auto_assign",
             {
                 "meal_date": "2026-12-24",
                 "meal_slot": "晚餐",
-                "config": {
-                    "main_count": 1,
-                    "main_cap": 12,
-                    "std_cap": 10,
-                    "main_fill": "leave",
-                    "staff_mode": "with_dept",
-                    "naming_mode": "elegant",
-                    "halal_sep": True,
-                    "balanced_split": True,
-                },
+                "config": {"std_cap": 10, "staff_mode": "with_dept", "halal_sep": True, "balanced_split": False},
             },
         )
-        assert res["assigned_guests"] == len(guests), f"Expected {len(guests)}, got {res}"
+        assert res["assigned_guests"] == len(guests)
+        # Must reuse existing 5 unlocked tables instead of creating new ones!
+        assert res["created_tables"] == 0, f"Expected reuse of manual tables, got {res}"
 
         board = store.get_board(tid)
-        assert "2026-12-24" in board["meal_calendar"]
         meals = board["meals"]
-        assert len(meals) >= 4
-        # Main table first with 3 VIPs & capacity 12
-        assert meals[0]["is_main"] == 1
-        assert meals[0]["capacity"] == 12
+        assert len(meals) == 5
+        # Main table got 3 VIPs
+        assert meals[0]["meal_id"] == t1["meal_id"]
         assert len(meals[0]["slots"]) == 3
-        # Halal table second
-        assert meals[1]["table_kind"] == "halal"
-        assert len(meals[1]["slots"]) == 2
+        # Remaining 22 non-halal + 2 halal -> 1 halal table (2) + 3 std tables (10, 10, 2) = 5 total tables, no wasted half-empty extra table
+        std_counts = sorted([len(m["slots"]) for m in meals if m["table_kind"] == "standard"], reverse=True)
+        assert std_counts == [10, 10, 2], f"Tight pack should fill 10,10,2; got {std_counts}"
+        # No elegant names
+        assert all("高山流水" not in m["table_no"] for m in meals)
 
-        # 3. Lock main table, rename, add empty table, move guest, toggle VIP
-        main_id = meals[0]["meal_id"]
+        # 3. Lock main table + custom rename, add extra empty table, clean empty tables, check renumbering
         store.logistics_meal_action(
             tid,
             "update_table",
-            {"meal_id": main_id, "table_no": "高山流水主席", "capacity": 14, "is_main": True, "locked": True},
+            {"meal_id": t1["meal_id"], "table_no": "主席主桌", "capacity": 14, "is_main": True, "locked": True},
         )
-        added = store.logistics_meal_action(
-            tid,
-            "add_table",
-            {"meal_date": "2026-12-24", "meal_slot": "晚餐", "table_no": "机动空桌", "capacity": 8, "is_main": False},
+        extra_empty = store.logistics_meal_action(
+            tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "capacity": 10}
         )
-        new_id = added["meal_id"]
-        store.logistics_meal_action(
-            tid,
-            "move_guest",
-            {"guest_id": "g_b1", "meal_date": "2026-12-24", "meal_slot": "晚餐", "target_meal_id": new_id},
+        cleaned = store.logistics_meal_action(
+            tid, "clean_empty_tables", {"meal_date": "2026-12-24", "meal_slot": "晚餐"}
         )
-        vip_res = store.logistics_meal_action(tid, "toggle_guest_vip", {"guest_id": "g_b1"})
-        assert vip_res["vip_level"] == "VIP"
-
-        # 4. Re-run auto_assign with main_count=0 -> locked main table must stay untouched!
-        res2 = store.logistics_meal_action(
-            tid,
-            "auto_assign",
-            {
-                "meal_date": "2026-12-24",
-                "meal_slot": "晚餐",
-                "config": {"main_count": 0, "std_cap": 10, "naming_mode": "numeric", "halal_sep": True},
-            },
-        )
-        assert res2["locked_kept"] >= 1
+        assert cleaned["removed_count"] == 1
         board2 = store.get_board(tid)
-        kept = [m for m in board2["meals"] if m["meal_id"] == main_id]
-        assert len(kept) == 1 and kept[0]["table_no"] == "高山流水主席" and kept[0]["capacity"] == 14
+        assert all(m["meal_id"] != extra_empty["meal_id"] for m in board2["meals"])
+        # Custom table name preserved
+        assert board2["meals"][0]["table_no"] == "主席主桌"
 
-        # 5. Delete table works cleanly
-        store.logistics_meal_action(tid, "delete_table", {"meal_id": main_id})
+        # 4. Swap two tables and verify order swaps while default numeric names stay sequential
+        m_a, m_b = board2["meals"][0]["meal_id"], board2["meals"][2]["meal_id"]
+        store.logistics_meal_action(tid, "swap_tables", {"meal_id_a": m_a, "meal_id_b": m_b})
         board3 = store.get_board(tid)
-        assert all(m["meal_id"] != main_id for m in board3["meals"])
+        assert board3["meals"][0]["meal_id"] == m_b
+        assert board3["meals"][2]["meal_id"] == m_a
+        assert board3["meals"][2]["table_no"] == "主席主桌"
+
+        # 5. Delete a table and verify numeric tables renumber sequentially without gaps
+        del_id = board3["meals"][0]["meal_id"]
+        store.logistics_meal_action(tid, "delete_table", {"meal_id": del_id})
+        board4 = store.get_board(tid)
+        num_nos = [m["table_no"] for m in board4["meals"] if m["table_no"].endswith("号桌")]
+        assert num_nos == [f"{i}号桌" for i in range(1, len(num_nos) + 1)], f"Expected sequential renumbering, got {num_nos}"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-
-
-def test_meals_v2_batch_move_presets_and_auth() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="meals_v2_auth_"))
+def test_meals_v3_external_placeholders_and_permissions() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="meals_v3_ext_"))
     try:
         store = LogisticsStore(tmp)
-        tid = "task_auth_1"
+        tid = "task_ext_1"
         store.upsert_items(tid, "guests", [
             {"guest_id": "g1", "name": "张三", "dept": "一部", "is_staff": 0},
             {"guest_id": "g2", "name": "李四", "dept": "一部", "is_staff": 1},
         ], actor="human")
 
-        # Custom presets persistence
-        pr = store.logistics_meal_action(tid, "save_presets", {"presets": ["不管饭", "酒店自助", "盒饭"]})
-        assert "不管饭" in pr["presets"] and "统一桌餐" in pr["presets"]
-        b = store.get_board(tid)
-        assert "不管饭" in b["meal_presets"]
+        t1 = store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "capacity": 10})
+        t2 = store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "capacity": 10})
 
-        # Batch move
-        t1 = store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "table_no": "1号桌"})
-        mv = store.logistics_meal_action(tid, "move_guest", {
-            "guest_ids": ["g1", "g2"],
-            "meal_date": "2026-12-24",
-            "meal_slot": "晚餐",
-            "target_meal_id": t1["meal_id"],
-        })
-        assert mv["moved_count"] == 2
+        # Batch add 3 external guests by newline directly into t1
+        add_res = store.logistics_meal_action(
+            tid,
+            "add_external_guests",
+            {
+                "meal_date": "2026-12-24",
+                "meal_slot": "晚餐",
+                "names": "孙某某\n王某某\n刘某",
+                "target_meal_id": t1["meal_id"],
+            },
+        )
+        assert add_res["added_count"] == 3
+        ext_ids = [x["id"] for x in add_res["added"]]
+
+        # Must NOT pollute master guests table
+        board = store.get_board(tid)
+        assert len(board["guests"]) == 2
+        t1_row = next(m for m in board["meals"] if m["meal_id"] == t1["meal_id"])
+        assert len(t1_row["slots"]) == 3
+        assert all(s["type"] == "placeholder" and s.get("id") for s in t1_row["slots"])
+
+        # Move one external guest to t2 and one back to unseated external pool
+        store.logistics_meal_action(
+            tid,
+            "move_guest",
+            {"guest_ids": [ext_ids[0]], "meal_date": "2026-12-24", "meal_slot": "晚餐", "target_meal_id": t2["meal_id"]},
+        )
+        store.logistics_meal_action(
+            tid,
+            "move_guest",
+            {"guest_ids": [ext_ids[1]], "meal_date": "2026-12-24", "meal_slot": "晚餐", "target_meal_id": ""},
+        )
+        board2 = store.get_board(tid)
+        assert len(board2["meal_external_pool"].get("2026-12-24|晚餐") or []) == 1
+
+        # Delete external placeholder
+        del_res = store.logistics_meal_action(
+            tid,
+            "delete_external_guests",
+            {"ext_ids": [ext_ids[0], ext_ids[1]], "meal_date": "2026-12-24", "meal_slot": "晚餐"},
+        )
+        assert del_res["removed_count"] == 2
 
         # Permission matrix checks via web_bridge.authorize_lan_tool_call
         import web_bridge as wb
@@ -172,18 +189,29 @@ def test_meals_v2_batch_move_presets_and_auth() -> None:
         meals_lead = {"role": "user", "allowed_projects": [tid], "permissions": {"meals": "edit"}}
         meals_ro = {"role": "user", "allowed_projects": [tid], "permissions": {"meals": "read"}}
 
-        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "save_calendar_day"}, admin_acc) is None
-        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "auto_assign"}, meals_lead) is None
+        for edit_act in (
+            "save_calendar_day",
+            "auto_assign",
+            "add_table",
+            "delete_table",
+            "clean_empty_tables",
+            "swap_tables",
+            "move_guest",
+            "add_external_guests",
+            "delete_external_guests",
+        ):
+            assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": edit_act}, admin_acc) is None
+            assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": edit_act}, meals_lead) is None
+            assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": edit_act}, meals_ro) is not None
+
         assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "toggle_guest_vip"}, admin_acc) is None
-        # meals_lead without master.update should be prompted to use collab flow for VIP toggle
         assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "toggle_guest_vip"}, meals_lead) is not None
-        # read-only cannot edit meals
-        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "auto_assign"}, meals_ro) is not None
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "toggle_guest_vip"}, meals_ro) is not None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    test_meals_v2_calendar_and_seating()
-    test_meals_v2_batch_move_presets_and_auth()
-    print("MEALS_V2_TEST_OK")
+    test_meals_v3_calendar_reuse_tight_pack_and_renumber()
+    test_meals_v3_external_placeholders_and_permissions()
+    print("MEALS_V3_TEST_OK")

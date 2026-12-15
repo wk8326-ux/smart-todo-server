@@ -20,19 +20,22 @@ export function getMealUI(pid) {
       dayDraft: null,
       presetsDraft: null,
       editTableId: null,
+      extModalOpen: false,
       selectedGuestIds: [],
       lastClickedGuestId: '',
       lastClickedScope: '',
-      menuPos: null,
+      menuAnchor: null,
       selectedDept: '',
       selectedRole: '',
       hoveredMealId: '',
+      swappedIds: [],
       draftCfg: null,
       extraDays: [],
     };
   }
   const u = state.mealsUI[pid];
   if (!Array.isArray(u.selectedGuestIds)) u.selectedGuestIds = [];
+  if (!Array.isArray(u.swappedIds)) u.swappedIds = [];
   return u;
 }
 
@@ -153,17 +156,18 @@ function getDeptColorMap(guests) {
 export function getActiveSeatingConfig(board, ui, activeKey) {
   const saved = (board?.meal_seating_config || {})[activeKey];
   const base = {
-    main_count: 1,
-    main_cap: 12,
     std_cap: 10,
-    main_fill: 'leave',
     staff_mode: 'with_dept',
-    naming_mode: 'elegant',
     halal_sep: true,
-    balanced_split: true,
+    balanced_split: false,
   };
   return { ...base, ...(saved || {}), ...(ui.draftCfg || {}) };
 }
+
+// Crisp symbolic SVG icons for toolbar
+const SVG_ADD_PERSON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="5.5" r="2.8"/><path d="M2.2 14.8c.5-2.6 2.3-4.1 4.8-4.1s4.3 1.5 4.8 4.1"/><path d="M14.2 6.2v4.6M11.9 8.5h4.6"/></svg>`;
+const SVG_ADD_TABLE = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="7.5" cy="7.5" rx="5.2" ry="3.2"/><path d="M4.2 10.3v4.2M10.8 10.3v4.2"/><path d="M14.2 9.5v4.6M11.9 11.8h4.6"/></svg>`;
+const SVG_DEL_EMPTY_TABLE = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="7.5" cy="7.5" rx="5.2" ry="3.2"/><path d="M4.2 10.3v4.2M10.8 10.3v4.2"/><path d="M12.3 10.2l3.8 3.8M16.1 10.2l-3.8 3.8"/></svg>`;
 
 export function renderMealsSubView(project, board) {
   const pid = project.id;
@@ -177,25 +181,30 @@ export function renderMealsSubView(project, board) {
 
   const days = collectCalendarDays(board, ui);
 
-  // Collect all seating-enabled meal keys
-  const seatingKeys = [];
-  const seenKeys = new Set();
+  // Calendar-declared seating slots (used for accurate "需预排桌 N 餐" counter)
+  const calSeatingKeys = [];
+  const seenCalKeys = new Set();
   for (const d of days) {
     const plan = getDayPlan(board, d);
     for (const sl of MEAL_SLOTS) {
       if (plan[sl]?.mode === '统一桌餐' && plan[sl]?.need_seating) {
         const k = `${d}|${sl}`;
-        if (!seenKeys.has(k)) {
-          seenKeys.add(k);
-          seatingKeys.push({ key: k, date: d, slot: sl, label: `${fmtShortDate(d)} ${sl}`, note: plan[sl].note || '' });
+        if (!seenCalKeys.has(k)) {
+          seenCalKeys.add(k);
+          calSeatingKeys.push({ key: k, date: d, slot: sl, label: `${fmtShortDate(d)} ${sl}`, note: plan[sl].note || '' });
         }
       }
     }
   }
+
+  // Workbench switcher keys: calendar seating keys + any dated meal tables; only include legacy undated if no calendar slots exist
+  const seatingKeys = [...calSeatingKeys];
+  const seenKeys = new Set(seenCalKeys);
   for (const ml of meals) {
     const d = String(ml.meal_date || '');
     const sl = String(ml.meal_slot || '晚餐');
     const k = `${d}|${sl}`;
+    if (!d && calSeatingKeys.length > 0) continue;
     if (!seenKeys.has(k)) {
       seenKeys.add(k);
       seatingKeys.push({ key: k, date: d, slot: sl, label: d ? `${fmtShortDate(d)} ${sl}` : `默认 · ${sl}`, note: '' });
@@ -219,22 +228,38 @@ export function renderMealsSubView(project, board) {
   );
   const presentGuests = getPresentGuestsForDate(board, activeDate);
   const seatedIds = new Set();
+  const extMap = {};
+  let seatedExtCount = 0;
+
   for (const ml of activeTables) {
     for (const sl of (ml.slots || [])) {
-      if (sl.type === 'guest' && sl.guest_id) seatedIds.add(sl.guest_id);
+      if (sl.type === 'guest' && sl.guest_id) {
+        seatedIds.add(sl.guest_id);
+      } else if (sl.type === 'placeholder') {
+        seatedExtCount += 1;
+        if (sl.id) extMap[sl.id] = { id: sl.id, name: sl.label || '外部占位', meal_id: ml.meal_id };
+      }
     }
   }
+
+  const unseatedExternals = (board?.meal_external_pool?.[ui.activeKey] || []).filter((x) => x && x.id && !extMap[x.id]);
+  for (const ex of unseatedExternals) {
+    extMap[ex.id] = { id: ex.id, name: ex.name || '外部占位', meal_id: '' };
+  }
+  const totalExtCount = seatedExtCount + unseatedExternals.length;
+
   const unseatedGuests = presentGuests.filter((g) => !seatedIds.has(g.guest_id));
   const dietGuests = presentGuests.filter((g) => String(g.diet_note || g.diet || '').trim());
 
   const { map: deptColorMap, sorted: deptSorted } = getDeptColorMap(presentGuests.length ? presentGuests : guests);
-  const roleCounts = { vip: 0, client: 0, staff: 0 };
+  const roleCounts = { vip: 0, client: 0, staff: 0, external: totalExtCount };
   for (const g of presentGuests) roleCounts[getGuestRole(g)]++;
 
   const cfg = getActiveSeatingConfig(board, ui, ui.activeKey);
   const searchRaw = String(state.mealsSearch?.[pid] || '');
   const searchQ = searchRaw.trim().toLowerCase();
   const selSet = new Set(ui.selectedGuestIds || []);
+  const swappedSet = new Set(ui.swappedIds || []);
 
   // Calendar section
   const calHeaderHtml = `
@@ -242,7 +267,7 @@ export function renderMealsSubView(project, board) {
       <div class="ml2-cal-head-l">
         <span class="ml2-section-title">全周期用餐日历</span>
         <span class="ml2-meta-chip tabular">${days.length} 天</span>
-        <span class="ml2-meta-chip is-amber tabular">需预排桌 ${seatingKeys.length} 餐</span>
+        <span class="ml2-meta-chip is-amber tabular">需预排桌 ${calSeatingKeys.length} 餐</span>
       </div>
       <div class="ml2-cal-head-r">
         ${canEdit ? `<button type="button" class="ml2-btn-sm" data-action="ml2-add-day" data-id="${esc(pid)}">+ 添加日期</button>` : ''}
@@ -303,7 +328,7 @@ export function renderMealsSubView(project, board) {
     `;
   }
 
-  // Day edit modal (no data-action on backdrop; uses data-ml2-backdrop="day" checked strictly on ev.target)
+  // Day edit modal
   let dayModalHtml = '';
   if (ui.editDay && canEdit) {
     const ed = ui.editDay;
@@ -377,8 +402,8 @@ export function renderMealsSubView(project, board) {
               <button type="button" class="ml2-icon-btn" data-action="ml2-close-table-modal" data-id="${esc(pid)}">${icon('close')}</button>
             </div>
             <div class="ml2-modal-body">
-              <label class="ml2-field-lbl">桌号 / 雅称
-                <input type="text" class="ml2-input" id="ml2-edit-tno" value="${esc(t.table_no || '')}" placeholder="如：高山流水 或 1号桌" />
+              <label class="ml2-field-lbl">桌号 / 自定义名称
+                <input type="text" class="ml2-input" id="ml2-edit-tno" value="${esc(t.table_no || '')}" placeholder="如：1号桌 或 主办方主桌" />
               </label>
               <label class="ml2-field-lbl">桌型座位数
                 <select class="ml2-select" id="ml2-edit-tcap">
@@ -404,53 +429,130 @@ export function renderMealsSubView(project, board) {
     }
   }
 
-  // Floating context popover near clicked guest(s)
+  // Batch add external (out-of-roster) placeholder guests modal
+  let extModalHtml = '';
+  if (ui.extModalOpen && canEdit) {
+    extModalHtml = `
+      <div class="ml2-modal-backdrop" data-ml2-backdrop="ext" data-id="${esc(pid)}">
+        <div class="ml2-modal ml2-modal-sm">
+          <div class="ml2-modal-head">
+            <strong>批量添加名单外人员（占位）</strong>
+            <button type="button" class="ml2-icon-btn" data-action="ml2-close-ext-modal" data-id="${esc(pid)}">${icon('close')}</button>
+          </div>
+          <div class="ml2-modal-body">
+            <div class="ml2-ext-hint">仅用于本餐桌位占位（如主办方领导、随行司机等），不写入总名单，无需审批。</div>
+            <label class="ml2-field-lbl">姓名列表（每行一人）
+              <textarea class="ml2-textarea" id="ml2-ext-names" rows="5" placeholder="孙某某&#10;王某某&#10;刘某"></textarea>
+            </label>
+            <label class="ml2-field-lbl">直接落入餐桌
+              <select class="ml2-select" id="ml2-ext-target">
+                <option value="">先放入待排区</option>
+                ${activeTables.map((t) => {
+                  const used = (t.slots || []).length;
+                  const cap = Math.max(1, Number(t.capacity || 10));
+                  const rem = cap - used;
+                  const isM = Number(t.is_main || 0) === 1 || t.table_kind === 'main';
+                  return `<option value="${esc(t.meal_id)}">${esc(t.table_no)}${isM ? ' [主桌]' : ''}（${used}/${cap}${rem > 0 ? `，余${rem}座` : '，已满'}）</option>`;
+                }).join('')}
+              </select>
+            </label>
+          </div>
+          <div class="ml2-modal-foot">
+            <button type="button" class="ml2-btn-sm" data-action="ml2-close-ext-modal" data-id="${esc(pid)}">取消</button>
+            <button type="button" class="ml2-btn-primary" data-action="ml2-confirm-add-ext" data-id="${esc(pid)}">生成人名卡</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Non-blocking outer-edge floating popover with visual seat-status directory
   let popoverHtml = '';
-  const validSel = (ui.selectedGuestIds || []).filter((id) => guestMap[id]);
+  const validSel = (ui.selectedGuestIds || []).filter((id) => guestMap[id] || extMap[id]);
   if (validSel.length > 0 && canEdit) {
-    const singleG = validSel.length === 1 ? guestMap[validSel[0]] : null;
+    const singleId = validSel.length === 1 ? validSel[0] : '';
+    const singleG = singleId && guestMap[singleId] ? guestMap[singleId] : null;
+    const singleExt = singleId && extMap[singleId] ? extMap[singleId] : null;
+    const allExternal = validSel.every((id) => Boolean(extMap[id]));
     const singleVip = singleG ? isGuestVip(singleG) : false;
-    const curTable = singleG
-      ? activeTables.find((t) => (t.slots || []).some((s) => s.type === 'guest' && s.guest_id === singleG.guest_id))
-      : null;
-    const pos = ui.menuPos || { x: 260, y: 200 };
+
+    const curTableId = singleG
+      ? (activeTables.find((t) => (t.slots || []).some((s) => s.type === 'guest' && s.guest_id === singleG.guest_id))?.meal_id || '')
+      : (singleExt ? (singleExt.meal_id || '') : '');
+
+    const anchor = ui.menuAnchor || { cardRight: 360, cardLeft: 60, cardTop: 180, clickY: 200 };
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const popW = 286;
-    const popH = singleG ? 168 : 136;
-    const left = Math.max(12, Math.min(pos.x + 10, vw - popW - 14));
-    const top = Math.max(12, Math.min(pos.y + 12, vh - popH - 14));
+    const popH = Math.min(370, 142 + Math.min(activeTables.length + 1, 7) * 32);
+
+    // Place OUTSIDE the active table card's right edge; flip to left outer edge if viewport lacks space
+    let left = anchor.cardRight + 10;
+    if (left + popW > vw - 14) {
+      left = anchor.cardLeft - popW - 10;
+    }
+    if (left < 12) {
+      left = Math.max(12, vw - popW - 14);
+    }
+    const top = Math.max(12, Math.min(anchor.cardTop, vh - popH - 14));
+
+    const headerTitle = singleG
+      ? `<strong>${esc(singleG.name)}</strong><span>${esc(singleG.dept || '未分部门')}</span>`
+      : (singleExt
+        ? `<strong>${esc(singleExt.name)}</strong><span class="ml2-pop-ext-tag">名单外占位</span>`
+        : `<strong>已选中 ${validSel.length} 人</strong><span>点击下方目录一键移入</span>`);
 
     popoverHtml = `
       <div class="ml2-popover" style="left:${Math.round(left)}px;top:${Math.round(top)}px;" data-ml2-popover="1">
         <div class="ml2-pop-head">
-          <div class="ml2-pop-who">
-            ${singleG ? `<strong>${esc(singleG.name)}</strong><span>${esc(singleG.dept || '未分部门')}</span>` : `<strong>已选中 ${validSel.length} 人</strong><span>Ctrl/Shift 可继续增减</span>`}
-          </div>
+          <div class="ml2-pop-who">${headerTitle}</div>
           <button type="button" class="ml2-icon-btn" data-action="ml2-clear-guest" data-id="${esc(pid)}">${icon('close')}</button>
         </div>
-        <div class="ml2-pop-row">
-          <select class="ml2-select ml2-select-sm" id="ml2-move-target" style="flex:1;min-width:0;">
-            <option value="">移回待排池</option>
-            ${activeTables.map((t) => `<option value="${esc(t.meal_id)}" ${curTable?.meal_id === t.meal_id ? 'selected' : ''}>${esc(t.table_no)} (${(t.slots || []).length}/${t.capacity || 10})</option>`).join('')}
-          </select>
-          <button type="button" class="ml2-btn-primary" data-action="ml2-confirm-move" data-id="${esc(pid)}">${validSel.length > 1 ? `移入(${validSel.length})` : '确认移动'}</button>
+        <div class="ml2-dir-list">
+          <button type="button" class="ml2-dir-item ${singleId && !curTableId ? 'is-current' : ''}" data-action="ml2-quick-move" data-id="${esc(pid)}" data-target-meal-id="">
+            <span class="ml2-dir-name">退回待排池</span>
+            <span class="ml2-dir-st is-pool">待排</span>
+          </button>
+          ${activeTables.map((t) => {
+            const used = (t.slots || []).length;
+            const cap = Math.max(1, Number(t.capacity || 10));
+            const rem = cap - used;
+            const isM = Number(t.is_main || 0) === 1 || t.table_kind === 'main';
+            const isL = Number(t.locked || 0) === 1;
+            const isCur = Boolean(singleId && curTableId === t.meal_id);
+            const stCls = used === 0 ? 'is-empty' : (rem > 0 ? 'is-avail' : 'is-full');
+            const stTxt = used === 0 ? '空桌' : (rem > 0 ? `余 ${rem} 座` : '已满');
+            return `
+              <button type="button" class="ml2-dir-item ${isCur ? 'is-current' : ''}" data-action="ml2-quick-move" data-id="${esc(pid)}" data-target-meal-id="${esc(t.meal_id)}">
+                <span class="ml2-dir-name">
+                  <span>${esc(t.table_no)}</span>
+                  ${isM ? `<span class="ml2-dir-badge is-main">主</span>` : ''}
+                  ${isL ? `<span class="ml2-dir-badge is-lock">锁</span>` : ''}
+                </span>
+                <span class="ml2-dir-meta tabular">${used}/${cap}</span>
+                <span class="ml2-dir-st ${stCls}">${stTxt}</span>
+              </button>
+            `;
+          }).join('')}
         </div>
-        ${singleG ? `
-          <div class="ml2-pop-foot">
+        <div class="ml2-pop-foot">
+          ${allExternal ? `
+            <button type="button" class="ml2-btn-danger ml2-btn-xs" data-action="ml2-delete-ext" data-id="${esc(pid)}">移除占位${validSel.length > 1 ? ` (${validSel.length})` : ''}</button>
+          ` : (singleG ? `
             ${canEditVipDirect ? `
               <button type="button" class="ml2-btn-sm ${singleVip ? 'is-amber-on' : ''}" data-action="ml2-toggle-vip" data-id="${esc(pid)}" data-guest-id="${esc(singleG.guest_id)}">${singleVip ? '取消 VIP' : '设为 VIP'}</button>
             ` : `
               <button type="button" class="ml2-btn-sm" data-action="ml2-propose-vip" data-id="${esc(pid)}" data-guest-id="${esc(singleG.guest_id)}">${singleVip ? '申请取消 VIP（协同）' : '申请设为 VIP（协同）'}</button>
             `}
-            <span class="ml2-pop-tip">Ctrl多选 · Shift连选</span>
-          </div>
-        ` : ''}
+          ` : `<span></span>`)}
+          <span class="ml2-pop-tip">Ctrl多选 · Shift连选</span>
+        </div>
       </div>
     `;
   }
 
   // Main workbench
+  const totalSeatedAll = seatedIds.size + seatedExtCount;
   const workbenchHtml = `
     <div class="ml2-workbench">
       <div class="ml2-main">
@@ -463,7 +565,7 @@ export function renderMealsSubView(project, board) {
                 `).join('')}
               </div>
             ` : `<strong class="ml2-active-title">${esc(activeSlotObj.label)}</strong>`}
-            <span class="ml2-stat-chip tabular">在场 ${presentGuests.length} · 已排 ${seatedIds.size} · ${activeTables.length} 桌</span>
+            <span class="ml2-stat-chip tabular">在场 ${presentGuests.length}${totalExtCount ? ` + 占位 ${totalExtCount}` : ''} · 已排 ${totalSeatedAll} · ${activeTables.length} 桌</span>
           </div>
           <div class="ml2-bar-right">
             <div class="search-box">
@@ -472,36 +574,17 @@ export function renderMealsSubView(project, board) {
               ${searchRaw ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="meals" data-id="${esc(pid)}">${icon('close')}</button>` : ''}
             </div>
             ${canEdit ? `
-              <button type="button" class="ml2-btn-sm" data-action="ml2-add-table" data-id="${esc(pid)}">+ 加空桌</button>
-              <button type="button" class="ml2-btn-primary" data-action="ml2-auto-assign" data-id="${esc(pid)}">按规则粗排</button>
+              <button type="button" class="ml2-sym-btn is-ext" data-action="ml2-open-ext-modal" data-id="${esc(pid)}" title="批量添加名单外人员（占位）" aria-label="批量添加名单外人员">${SVG_ADD_PERSON}</button>
+              <button type="button" class="ml2-sym-btn" data-action="ml2-add-table" data-id="${esc(pid)}" title="新增空桌" aria-label="新增空桌">${SVG_ADD_TABLE}</button>
+              <button type="button" class="ml2-btn-primary" data-action="ml2-auto-assign" data-id="${esc(pid)}">粗排</button>
+              <button type="button" class="ml2-sym-btn is-clean" data-action="ml2-clean-empty" data-id="${esc(pid)}" title="清理未锁定空桌" aria-label="清理空桌">${SVG_DEL_EMPTY_TABLE}</button>
             ` : '<span class="lan-ro-pill">只读</span>'}
           </div>
         </div>
 
         ${canEdit ? `
           <div class="ml2-strategy">
-            <label class="ml2-strat-item"><span>主桌</span>
-              <select class="ml2-select ml2-select-xs" data-action="ml2-cfg-change" data-id="${esc(pid)}" data-cfg="main_count">
-                <option value="0" ${Number(cfg.main_count) === 0 ? 'selected' : ''}>不设主桌</option>
-                <option value="1" ${Number(cfg.main_count) === 1 ? 'selected' : ''}>1 桌</option>
-                <option value="2" ${Number(cfg.main_count) === 2 ? 'selected' : ''}>2 桌</option>
-                <option value="3" ${Number(cfg.main_count) === 3 ? 'selected' : ''}>3 桌</option>
-              </select>
-            </label>
-            ${Number(cfg.main_count) > 0 ? `
-              <label class="ml2-strat-item"><span>主桌座</span>
-                <select class="ml2-select ml2-select-xs" data-action="ml2-cfg-change" data-id="${esc(pid)}" data-cfg="main_cap">
-                  ${[8, 10, 12, 14, 16].map((n) => `<option value="${n}" ${Number(cfg.main_cap) === n ? 'selected' : ''}>${n}座</option>`).join('')}
-                </select>
-              </label>
-              <label class="ml2-strat-item"><span>主桌空位</span>
-                <select class="ml2-select ml2-select-xs" data-action="ml2-cfg-change" data-id="${esc(pid)}" data-cfg="main_fill">
-                  <option value="leave" ${cfg.main_fill === 'leave' ? 'selected' : ''}>留空位</option>
-                  <option value="fill" ${cfg.main_fill === 'fill' ? 'selected' : ''}>自动补位</option>
-                </select>
-              </label>
-            ` : ''}
-            <label class="ml2-strat-item"><span>普通桌</span>
+            <label class="ml2-strat-item"><span>默认桌型</span>
               <select class="ml2-select ml2-select-xs" data-action="ml2-cfg-change" data-id="${esc(pid)}" data-cfg="std_cap">
                 ${[8, 10, 12, 14, 16].map((n) => `<option value="${n}" ${Number(cfg.std_cap) === n ? 'selected' : ''}>${n}座</option>`).join('')}
               </select>
@@ -512,14 +595,14 @@ export function renderMealsSubView(project, board) {
                 <option value="separate" ${cfg.staff_mode === 'separate' ? 'selected' : ''}>单设工作桌</option>
               </select>
             </label>
-            <button type="button" class="ml2-toggle-chip ${cfg.naming_mode === 'elegant' ? 'is-on' : ''}" data-action="ml2-cfg-toggle" data-id="${esc(pid)}" data-cfg="naming_mode">雅称桌名：${cfg.naming_mode === 'elegant' ? '开' : '关'}</button>
             <button type="button" class="ml2-toggle-chip ${cfg.halal_sep ? 'is-on' : ''}" data-action="ml2-cfg-toggle" data-id="${esc(pid)}" data-cfg="halal_sep">清真专桌：${cfg.halal_sep ? '开' : '关'}</button>
             <button type="button" class="ml2-toggle-chip ${cfg.balanced_split ? 'is-on' : ''}" data-action="ml2-cfg-toggle" data-id="${esc(pid)}" data-cfg="balanced_split">均衡拆桌：${cfg.balanced_split ? '开' : '关'}</button>
+            <span class="ml2-strat-tip">点皇冠标主桌 → 排入VIP后锁桌 → 点粗排；拖人名移桌，拖桌头换位</span>
           </div>
         ` : ''}
 
         ${activeTables.length === 0 ? `
-          <div class="ml2-empty-box">当前餐次尚未排桌${canEdit ? '，点击「按规则粗排」或「+ 加空桌」开始配置' : ''}。</div>
+          <div class="ml2-empty-box">当前餐次尚未排桌${canEdit ? '，点击「粗排」或新增空桌按钮开始配置' : ''}。</div>
         ` : `
           <div class="ml2-table-grid" data-ml2-grid="${esc(pid)}">
             ${activeTables.map((t) => {
@@ -528,7 +611,9 @@ export function renderMealsSubView(project, board) {
               const isMain = Number(t.is_main || 0) === 1 || t.table_kind === 'main';
               const isHalal = t.table_kind === 'halal' || String(t.table_no || '').includes('清真');
               const isLocked = Number(t.locked || 0) === 1;
+              const isSwapped = swappedSet.has(t.meal_id);
               const guestObjs = slots.map((sl) => (sl.type === 'guest' ? guestMap[sl.guest_id] : null)).filter(Boolean);
+              const phObjs = slots.filter((sl) => sl.type === 'placeholder');
 
               const deptCounts = {};
               for (const g of guestObjs) {
@@ -545,22 +630,26 @@ export function renderMealsSubView(project, board) {
                 else cardDim = true;
               }
               if (ui.selectedRole) {
-                const hasRole = guestObjs.some((g) => getGuestRole(g) === ui.selectedRole);
+                const hasRole = ui.selectedRole === 'external'
+                  ? phObjs.length > 0
+                  : guestObjs.some((g) => getGuestRole(g) === ui.selectedRole);
                 if (hasRole) cardMatch = true;
                 else cardDim = true;
               }
               if (searchQ) {
-                const hay = `${t.table_no || ''} ${guestObjs.map((g) => `${g.name} ${g.dept || ''} ${g.diet_note || ''}`).join(' ')}`.toLowerCase();
+                const hay = `${t.table_no || ''} ${guestObjs.map((g) => `${g.name} ${g.dept || ''} ${g.diet_note || ''}`).join(' ')} ${phObjs.map((p) => p.label || '').join(' ')}`.toLowerCase();
                 if (hay.includes(searchQ)) cardMatch = true;
                 else cardDim = true;
               }
 
               const emptyCnt = Math.max(0, cap - slots.length);
               return `
-                <div class="ml2-table-card ${isMain ? 'is-main' : ''} ${isHalal ? 'is-halal' : ''} ${isLocked ? 'is-locked' : ''} ${cardDim ? 'is-dim' : ''} ${cardMatch ? 'is-match' : ''}"
+                <div class="ml2-table-card ${isMain ? 'is-main' : ''} ${isHalal ? 'is-halal' : ''} ${isLocked ? 'is-locked' : ''} ${isSwapped ? 'is-just-swapped' : ''} ${cardDim ? 'is-dim' : ''} ${cardMatch ? 'is-match' : ''}"
                      data-ml2-table-id="${esc(t.meal_id)}"
                      data-ml2-table-name="${esc(t.table_no || '')}"
-                     data-ml2-table-depts="${esc(deptListAttr)}">
+                     data-ml2-table-depts="${esc(deptListAttr)}"
+                     data-ml2-drop-table="${esc(t.meal_id)}"
+                     data-id="${esc(pid)}">
                   <div class="ml2-dept-bar">
                     ${deptEntries.length ? deptEntries.map(([dn, cnt]) => {
                       const pct = (cnt / Math.max(cap, slots.length)) * 100;
@@ -568,7 +657,8 @@ export function renderMealsSubView(project, board) {
                       return `<span class="ml2-dept-seg" style="width:${pct.toFixed(2)}%;background:${col}" title="${esc(dn)} ${cnt}人"></span>`;
                     }).join('') : ''}
                   </div>
-                  <div class="ml2-t-head">
+                  <div class="ml2-t-head ${canEdit ? 'is-draggable' : ''}"
+                       ${canEdit ? `draggable="true" data-ml2-drag-table="${esc(t.meal_id)}" data-id="${esc(pid)}" title="拖拽此表头到其他桌卡可整桌互换位置"` : ''}>
                     <div class="ml2-t-title-wrap">
                       <button type="button" class="ml2-t-name" ${canEdit ? `data-action="ml2-open-table-modal" data-id="${esc(pid)}" data-meal-id="${esc(t.meal_id)}"` : ''} title="${canEdit ? '点击编辑桌号/座位数' : ''}">${esc(t.table_no || t.meal_id)}</button>
                       ${isMain ? `<span class="ml2-tag-main">主桌</span>` : ''}
@@ -583,13 +673,27 @@ export function renderMealsSubView(project, board) {
                         <button type="button" class="ml2-mini-btn ${isLocked ? 'is-lock-on' : ''}" data-action="ml2-toggle-lock" data-id="${esc(pid)}" data-meal-id="${esc(t.meal_id)}" title="${isLocked ? '已锁定（粗排不覆盖），点击解锁' : '点击锁定此桌'}">
                           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
                         </button>
+                        <button type="button" class="ml2-mini-btn is-del" data-action="ml2-delete-table" data-id="${esc(pid)}" data-meal-id="${esc(t.meal_id)}" title="删除此桌（桌上人员将退回待排池）">×</button>
                       ` : ''}
                     </div>
                   </div>
                   <div class="ml2-chips" data-ml2-scope="${esc(t.meal_id)}">
                     ${slots.map((sl) => {
                       if (sl.type === 'placeholder') {
-                        return `<span class="ml2-chip is-ph">${esc(sl.label || '占位')}</span>`;
+                        const eid = sl.id || '';
+                        const lbl = sl.label || '占位';
+                        const isSel = eid && selSet.has(eid);
+                        const isHit = searchQ && lbl.toLowerCase().includes(searchQ);
+                        if (eid) {
+                          return `
+                            <button type="button" class="ml2-chip is-external ${isSel ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}"
+                                    ${canEdit ? `draggable="true" data-ml2-drag-guest="${esc(eid)}" data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(eid)}" data-scope="${esc(t.meal_id)}"` : ''}
+                                    title="${esc(`${lbl} · 名单外占位`)}">
+                              <span class="ml2-chip-name">${esc(lbl)}</span>
+                            </button>
+                          `;
+                        }
+                        return `<span class="ml2-chip is-external">${esc(lbl)}</span>`;
                       }
                       const g = guestMap[sl.guest_id];
                       if (!g) return '';
@@ -600,7 +704,7 @@ export function renderMealsSubView(project, board) {
                       const isHit = searchQ && `${g.name} ${g.dept || ''} ${diet}`.toLowerCase().includes(searchQ);
                       return `
                         <button type="button" class="ml2-chip is-${role} ${isSel ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}"
-                                ${canEdit ? `data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="${esc(t.meal_id)}"` : ''}
+                                ${canEdit ? `draggable="true" data-ml2-drag-guest="${esc(g.guest_id)}" data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="${esc(t.meal_id)}"` : ''}
                                 title="${esc(`${g.name} · ${g.dept || '未分部门'}${role === 'vip' ? ' · VIP' : role === 'staff' ? ' · 工作人员' : ' · 客户'}${diet ? ' · 忌口：' + diet : ''}`)}">
                           <span class="ml2-chip-name">${esc(g.name)}</span>
                           ${role === 'vip' ? `<span class="ml2-badge-vip">VIP</span>` : ''}
@@ -616,18 +720,31 @@ export function renderMealsSubView(project, board) {
           </div>
         `}
 
-        ${unseatedGuests.length > 0 ? `
-          <div class="ml2-unseated">
+        ${(unseatedGuests.length > 0 || unseatedExternals.length > 0 || canEdit) ? `
+          <div class="ml2-unseated" data-ml2-drop-pool="1" data-id="${esc(pid)}">
             <div class="ml2-unseated-head">
-              <strong>待排人员（${unseatedGuests.length} 人）</strong>
+              <strong>待排人员（${unseatedGuests.length + unseatedExternals.length} 人）</strong>
+              ${canEdit ? `<span class="ml2-unseated-hint">可直接拖拽人名卡到任意餐桌，或拖回此处退回待排</span>` : ''}
             </div>
             <div class="ml2-chips" data-ml2-scope="__unseated__">
+              ${unseatedExternals.map((ex) => {
+                const isSel = selSet.has(ex.id);
+                const isHit = searchQ && String(ex.name || '').toLowerCase().includes(searchQ);
+                return `
+                  <button type="button" class="ml2-chip is-external ${isSel ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}"
+                          ${canEdit ? `draggable="true" data-ml2-drag-guest="${esc(ex.id)}" data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(ex.id)}" data-scope="__unseated__"` : ''}
+                          title="${esc(`${ex.name} · 名单外占位`)}">
+                    <span class="ml2-chip-name">${esc(ex.name)}</span>
+                  </button>
+                `;
+              }).join('')}
               ${unseatedGuests.slice(0, 80).map((g) => {
                 const role = getGuestRole(g);
                 const isSel = selSet.has(g.guest_id);
+                const isHit = searchQ && `${g.name} ${g.dept || ''}`.toLowerCase().includes(searchQ);
                 return `
-                  <button type="button" class="ml2-chip is-${role} ${isSel ? 'is-selected' : ''}"
-                          ${canEdit ? `data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="__unseated__"` : ''}
+                  <button type="button" class="ml2-chip is-${role} ${isSel ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}"
+                          ${canEdit ? `draggable="true" data-ml2-drag-guest="${esc(g.guest_id)}" data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="__unseated__"` : ''}
                           title="${esc(`${g.name} · ${g.dept || '未分部门'}`)}">
                     <span class="ml2-chip-name">${esc(g.name)}</span>
                     ${role === 'vip' ? `<span class="ml2-badge-vip">VIP</span>` : ''}
@@ -635,6 +752,7 @@ export function renderMealsSubView(project, board) {
                 `;
               }).join('')}
               ${unseatedGuests.length > 80 ? `<span class="meta-caption">… 另有 ${unseatedGuests.length - 80} 人</span>` : ''}
+              ${(unseatedGuests.length === 0 && unseatedExternals.length === 0) ? `<span class="meta-caption">当前已全部排桌</span>` : ''}
             </div>
           </div>
         ` : ''}
@@ -699,6 +817,11 @@ export function renderMealsSubView(project, board) {
             <span class="ml2-leg-name">工作人员</span>
             <span class="ml2-leg-cnt tabular">${roleCounts.staff}</span>
           </button>
+          <button type="button" class="ml2-leg-row ${ui.selectedRole === 'external' ? 'is-active' : ''}" data-action="ml2-filter-role" data-id="${esc(pid)}" data-role="external">
+            <span class="ml2-leg-card-swatch is-external"></span>
+            <span class="ml2-leg-name">名单外（占位）</span>
+            <span class="ml2-leg-cnt tabular">${roleCounts.external}</span>
+          </button>
         </div>
       </aside>
     </div>
@@ -714,6 +837,7 @@ export function renderMealsSubView(project, board) {
       ${popoverHtml}
       ${dayModalHtml}
       ${tableModalHtml}
+      ${extModalHtml}
     </div>
   `;
 }

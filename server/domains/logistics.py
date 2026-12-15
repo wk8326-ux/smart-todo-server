@@ -890,7 +890,11 @@ def _normalize_slots(raw_slots: Any) -> list[dict[str, str]]:
             stype = str(item.get("type") or "guest").strip().lower()
             if stype == "placeholder":
                 lbl = str(item.get("label") or "预留占位").strip() or "预留占位"
-                out.append({"type": "placeholder", "label": lbl})
+                entry: dict[str, str] = {"type": "placeholder", "label": lbl}
+                pid = str(item.get("id") or "").strip()
+                if pid:
+                    entry["id"] = pid
+                out.append(entry)
             else:
                 gid = str(item.get("guest_id") or item.get("id") or "").strip()
                 if gid and gid not in seen_guests:
@@ -3223,17 +3227,80 @@ class LogisticsStore:
         tno = str(ml.get("table_no") or "")
         m_num = re.search(r"(\d+)", tno)
         num_val = int(m_num.group(1)) if m_num else 9999
-        is_main = 1 if int(ml.get("is_main") or 0) or str(ml.get("table_kind") or "") == "main" else 0
-        is_halal = 1 if str(ml.get("table_kind") or "") == "halal" or "清真" in tno else 0
         so = int(ml.get("sort_order") or 0)
         return (
             str(ml.get("meal_date") or ""),
             str(ml.get("meal_slot") or ""),
-            0 if is_main else (1 if is_halal else 2),
             so if so > 0 else 9999,
             num_val,
             tno,
         )
+
+    @staticmethod
+    def _is_default_numeric_table_no(tno: str) -> bool:
+        return bool(re.match(r"^\d+号桌$", str(tno or "").strip()))
+
+    def _renumber_default_tables(
+        self,
+        conn: sqlite3.Connection,
+        meal_date: str,
+        meal_slot: str,
+        now: str,
+    ) -> None:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                (meal_date, meal_slot),
+            ).fetchall()
+        ]
+        if not rows:
+            return
+        rows.sort(key=self._natural_meal_sort_key)
+        custom_names = {
+            str(r.get("table_no") or "").strip()
+            for r in rows
+            if not self._is_default_numeric_table_no(str(r.get("table_no") or ""))
+        }
+        used_names = set(custom_names)
+        seq = 1
+        for idx, r in enumerate(rows, start=1):
+            cur_no = str(r.get("table_no") or "").strip()
+            new_no = cur_no
+            if self._is_default_numeric_table_no(cur_no) or not cur_no:
+                cand = f"{seq}号桌"
+                while cand in used_names:
+                    seq += 1
+                    cand = f"{seq}号桌"
+                new_no = cand
+                used_names.add(new_no)
+                seq += 1
+            if new_no != cur_no or int(r.get("sort_order") or 0) != idx:
+                conn.execute(
+                    "UPDATE meals SET table_no = ?, sort_order = ?, updated_at = ? WHERE meal_id = ?",
+                    (new_no, idx, now, r["meal_id"]),
+                )
+
+    def _load_external_pool(self, conn: sqlite3.Connection) -> dict[str, list[dict[str, str]]]:
+        raw = self._load_meta_json(conn, "meal_external_pool", {})
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, list[dict[str, str]]] = {}
+        for k, v in raw.items():
+            if not isinstance(v, list):
+                continue
+            items: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for it in v:
+                if not isinstance(it, dict):
+                    continue
+                eid = str(it.get("id") or "").strip()
+                nm = str(it.get("name") or it.get("label") or "").strip()
+                if eid and nm and eid not in seen:
+                    seen.add(eid)
+                    items.append({"id": eid, "name": nm})
+            out[str(k)] = items
+        return out
 
     def auto_assign_meals(
         self,
@@ -3247,20 +3314,9 @@ class LogisticsStore:
         now = _now_iso()
         cfg = dict(config or {})
         std_cap = max(2, int(cfg.get("std_cap") or table_capacity or 10))
-        main_cap = max(2, int(cfg.get("main_cap") or max(std_cap, 12)))
-        main_count = max(0, min(5, int(cfg.get("main_count") if cfg.get("main_count") is not None else 1)))
-        main_fill = str(cfg.get("main_fill") or "leave").strip()  # leave | fill
         staff_mode = str(cfg.get("staff_mode") or "with_dept").strip()  # with_dept | separate
-        naming_mode = str(cfg.get("naming_mode") or "elegant").strip()  # elegant | numeric
         halal_sep = bool(cfg.get("halal_sep") if cfg.get("halal_sep") is not None else True)
-        balanced_split = bool(cfg.get("balanced_split") if cfg.get("balanced_split") is not None else True)
-
-        elegant_names = [
-            "高山流水", "松鹤延年", "锦绣前程", "惠风和畅", "紫气东来",
-            "兰亭雅集", "祥云瑞气", "鹏程万里", "春华秋实", "金玉满堂",
-            "和气致祥", "福星高照", "海纳百川", "云帆沧海", "清风明月",
-            "竹报平安", "鸿运当头", "瑞雪丰年", "花好月圆", "旭日东升",
-        ]
+        balanced_split = bool(cfg.get("balanced_split") if cfg.get("balanced_split") is not None else False)
 
         created = 0
         assigned = 0
@@ -3281,25 +3337,14 @@ class LogisticsStore:
                     (meal_date, meal_slot),
                 ).fetchall()
             ]
-            locked_tables = [
-                ml for ml in existing
-                if int(ml.get("locked") or 0) == 1 or str(ml.get("review_state") or "") == "human_edited"
-            ]
-            unlocked_ids = [
-                ml["meal_id"] for ml in existing
-                if not (int(ml.get("locked") or 0) == 1 or str(ml.get("review_state") or "") == "human_edited")
-            ]
-            if unlocked_ids:
-                placeholders = ",".join("?" for _ in unlocked_ids)
-                conn.execute(f"DELETE FROM meals WHERE meal_id IN ({placeholders})", unlocked_ids)
+            existing.sort(key=self._natural_meal_sort_key)
+
+            # v3: ONLY explicit locked == 1 tables are frozen; manually added unlocked tables are reused!
+            locked_tables = [ml for ml in existing if int(ml.get("locked") or 0) == 1]
+            unlocked_tables = [ml for ml in existing if int(ml.get("locked") or 0) != 1]
 
             already_seated: set[str] = set()
-            used_names: set[str] = set()
-            existing_main_cnt = 0
             for ml in locked_tables:
-                used_names.add(str(ml.get("table_no") or "").strip())
-                if int(ml.get("is_main") or 0) == 1 or str(ml.get("table_kind") or "") == "main":
-                    existing_main_cnt += 1
                 for sl in _normalize_slots(ml["slots_json"]):
                     if sl["type"] == "guest":
                         already_seated.add(sl["guest_id"])
@@ -3319,75 +3364,56 @@ class LogisticsStore:
                 and (eligible_ids is None or g["guest_id"] in eligible_ids)
             ]
 
-            seq_idx = len(locked_tables) + 1
-            elegant_cursor = 0
+            # Prepare mutable working state for each unlocked table:
+            # Keep any external placeholder slots in place; clear regular guests for fresh auto-assign.
+            work_tables: list[dict[str, Any]] = []
+            for ml in unlocked_tables:
+                ph_slots = [sl for sl in _normalize_slots(ml["slots_json"]) if sl["type"] == "placeholder"]
+                is_m = int(ml.get("is_main") or 0) == 1 or str(ml.get("table_kind") or "") == "main"
+                is_h = str(ml.get("table_kind") or "") == "halal" or "清真" in str(ml.get("table_no") or "")
+                work_tables.append({
+                    "meal_id": ml["meal_id"],
+                    "table_no": str(ml.get("table_no") or "").strip(),
+                    "capacity": max(2, int(ml.get("capacity") or std_cap)),
+                    "is_main": is_m,
+                    "kind": "main" if is_m else ("halal" if is_h else "standard"),
+                    "slots": list(ph_slots),
+                    "is_new": False,
+                    "sort_order": int(ml.get("sort_order") or 0),
+                    "used": False,
+                })
 
-            def _next_name(is_halal_tbl: bool = False) -> str:
-                nonlocal seq_idx, elegant_cursor
-                if is_halal_tbl:
-                    nm = f"{seq_idx}号清真专桌"
-                    while nm in used_names:
-                        seq_idx += 1
-                        nm = f"{seq_idx}号清真专桌"
-                    used_names.add(nm)
-                    seq_idx += 1
-                    return nm
-                if naming_mode == "elegant":
-                    while elegant_cursor < len(elegant_names):
-                        cand = elegant_names[elegant_cursor]
-                        elegant_cursor += 1
-                        if cand not in used_names:
-                            used_names.add(cand)
-                            seq_idx += 1
-                            return cand
-                nm = f"{seq_idx}号桌"
-                while nm in used_names:
-                    seq_idx += 1
-                    nm = f"{seq_idx}号桌"
-                used_names.add(nm)
-                seq_idx += 1
-                return nm
+            max_sort = max((int(r.get("sort_order") or 0) for r in existing), default=0)
 
-            sort_cursor = len(locked_tables) + 1
-
-            def _insert_table(
-                guest_list: list[dict[str, Any]],
-                cap_val: int,
-                *,
-                is_main_tbl: bool = False,
-                kind_val: str = "standard",
-                note_prefix: str = "规则粗排",
-            ) -> None:
-                nonlocal created, assigned, sort_cursor
-                slots = [{"type": "guest", "guest_id": g["guest_id"]} for g in guest_list]
-                depts = list(dict.fromkeys(str(g.get("dept") or "未分部门") for g in guest_list))
-                tname = _next_name(is_halal_tbl=(kind_val == "halal"))
-                mlid = f"ml_auto_{uuid.uuid4().hex[:8]}"
-                conn.execute(
-                    """
-                    INSERT INTO meals(
-                        meal_id, meal_date, meal_slot, table_no, capacity,
-                        slots_json, review_state, source_note, updated_at,
-                        is_main, locked, table_kind, sort_order
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'agent_pending', ?, ?, ?, 0, ?, ?)
-                    """,
-                    (
-                        mlid,
-                        meal_date,
-                        meal_slot,
-                        tname,
-                        cap_val,
-                        json.dumps(slots, ensure_ascii=False),
-                        f"{note_prefix}（{'/'.join(depts[:4]) or '空桌'}）",
-                        now,
-                        1 if is_main_tbl else 0,
-                        kind_val,
-                        sort_cursor,
-                    ),
-                )
-                sort_cursor += 1
+            def _make_new_table(*, kind_val: str = "standard", cap_val: int | None = None) -> dict[str, Any]:
+                nonlocal max_sort, created
+                max_sort += 1
                 created += 1
-                assigned += len(guest_list)
+                mlid = f"ml_auto_{uuid.uuid4().hex[:8]}"
+                tno = f"{max_sort}号清真专桌" if kind_val == "halal" else f"{max_sort}号桌"
+                tbl = {
+                    "meal_id": mlid,
+                    "table_no": tno,
+                    "capacity": max(2, int(cap_val or std_cap)),
+                    "is_main": False,
+                    "kind": kind_val,
+                    "slots": [],
+                    "is_new": True,
+                    "sort_order": max_sort,
+                    "used": True,
+                }
+                work_tables.append(tbl)
+                return tbl
+
+            def _rem_cap(tbl: dict[str, Any]) -> int:
+                return max(0, int(tbl["capacity"]) - len(tbl["slots"]))
+
+            def _add_guests_to_table(tbl: dict[str, Any], gs: list[dict[str, Any]]) -> None:
+                nonlocal assigned
+                for g in gs:
+                    tbl["slots"].append({"type": "guest", "guest_id": g["guest_id"]})
+                    assigned += 1
+                tbl["used"] = True
 
             # 1. Partition VIPs, Halal, Staff, Clients
             vips = [g for g in unseated if self._is_guest_vip(g)]
@@ -3406,39 +3432,52 @@ class LogisticsStore:
                 staff_ids = {g["guest_id"] for g in staff_sep_guests}
                 rest = [g for g in rest if g["guest_id"] not in staff_ids]
 
-            # 2. Main tables (0..N)
-            need_main = max(0, main_count - existing_main_cnt)
+            # 2. Fill existing unlocked main-marked tables with VIPs first
             vip_queue = list(vips)
-            if need_main > 0:
-                for _ in range(need_main):
-                    chunk = vip_queue[:main_cap]
-                    vip_queue = vip_queue[main_cap:]
-                    if main_fill == "fill" and len(chunk) < main_cap and rest:
-                        fill_need = main_cap - len(chunk)
-                        chunk.extend(rest[:fill_need])
-                        rest = rest[fill_need:]
-                    _insert_table(chunk, main_cap, is_main_tbl=True, kind_val="main", note_prefix="VIP主桌")
-            # Remaining VIPs (when main_count == 0 or overflow) go to front of rest
+            main_work = [t for t in work_tables if t["is_main"]]
+            for mt in main_work:
+                if not vip_queue:
+                    break
+                rc = _rem_cap(mt)
+                if rc > 0:
+                    _add_guests_to_table(mt, vip_queue[:rc])
+                    vip_queue = vip_queue[rc:]
             if vip_queue:
                 rest = vip_queue + rest
 
-            # 3. Halal table(s)
+            # 3. Halal guests: reuse unlocked halal tables or empty standard tables, else create new
             if halal_guests:
-                for i in range(0, len(halal_guests), std_cap):
-                    _insert_table(
-                        halal_guests[i : i + std_cap],
-                        std_cap,
-                        is_main_tbl=False,
-                        kind_val="halal",
-                        note_prefix="清真专桌",
+                hq = list(halal_guests)
+                for ht in [t for t in work_tables if t["kind"] == "halal" and not t["is_main"]]:
+                    if not hq:
+                        break
+                    rc = _rem_cap(ht)
+                    if rc > 0:
+                        _add_guests_to_table(ht, hq[:rc])
+                        hq = hq[rc:]
+                while hq:
+                    reusable = next(
+                        (t for t in work_tables if not t["is_main"] and t["kind"] == "standard" and not t["used"] and len(t["slots"]) == 0),
+                        None,
                     )
+                    if reusable is not None:
+                        reusable["kind"] = "halal"
+                        if self._is_default_numeric_table_no(reusable["table_no"]):
+                            reusable["table_no"] = f"{reusable['sort_order'] or 1}号清真专桌"
+                        rc = _rem_cap(reusable)
+                        _add_guests_to_table(reusable, hq[:rc])
+                        hq = hq[rc:]
+                    else:
+                        nt = _make_new_table(kind_val="halal", cap_val=std_cap)
+                        rc = _rem_cap(nt)
+                        _add_guests_to_table(nt, hq[:rc])
+                        hq = hq[rc:]
 
-            # 4. Standard tables grouped by department with optional balanced split
+            # 4. Sort remaining guests by department size desc (VIPs -> clients -> staff within dept)
             by_dept: dict[str, list[dict[str, Any]]] = defaultdict(list)
             for g in rest:
                 by_dept[str(g.get("dept") or "未分部门")].append(g)
 
-            # Keep VIPs first within each dept, then clients, then staff
             for dept_key in by_dept:
                 by_dept[dept_key].sort(
                     key=lambda x: (
@@ -3448,50 +3487,145 @@ class LogisticsStore:
                     )
                 )
 
-            small_groups: list[list[dict[str, Any]]] = []
-            for dept, grp in sorted(by_dept.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-                if len(grp) > std_cap:
-                    if balanced_split:
+            ordered_depts = sorted(by_dept.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+
+            def _next_std_table() -> dict[str, Any]:
+                cand = next(
+                    (t for t in work_tables if not t["is_main"] and t["kind"] == "standard" and not t["used"] and _rem_cap(t) > 0),
+                    None,
+                )
+                if cand is not None:
+                    return cand
+                return _make_new_table(kind_val="standard", cap_val=std_cap)
+
+            if balanced_split:
+                small_groups: list[list[dict[str, Any]]] = []
+                for _dept, grp in ordered_depts:
+                    if len(grp) > std_cap:
                         t_cnt = (len(grp) + std_cap - 1) // std_cap
                         base = len(grp) // t_cnt
                         rem = len(grp) % t_cnt
                         idx = 0
                         for k in range(t_cnt):
                             sz = base + (1 if k < rem else 0)
-                            _insert_table(grp[idx : idx + sz], std_cap, kind_val="standard")
+                            chunk = grp[idx : idx + sz]
                             idx += sz
+                            tbl = _next_std_table()
+                            rc = _rem_cap(tbl)
+                            _add_guests_to_table(tbl, chunk[:rc])
+                            if len(chunk) > rc:
+                                small_groups.append(chunk[rc:])
                     else:
-                        for i in range(0, len(grp), std_cap):
-                            chunk = grp[i : i + std_cap]
-                            if len(chunk) == std_cap or len(chunk) >= max(4, std_cap // 2):
-                                _insert_table(chunk, std_cap, kind_val="standard")
-                            else:
-                                small_groups.append(chunk)
-                else:
-                    small_groups.append(grp)
-
-            # Pack remaining small department groups together
-            cur_buf: list[dict[str, Any]] = []
-            for grp in sorted(small_groups, key=lambda x: -len(x)):
-                if cur_buf and len(cur_buf) + len(grp) > std_cap:
-                    _insert_table(cur_buf, std_cap, kind_val="standard")
-                    cur_buf = []
-                cur_buf.extend(grp)
-                if len(cur_buf) >= std_cap:
-                    _insert_table(cur_buf[:std_cap], std_cap, kind_val="standard")
-                    cur_buf = cur_buf[std_cap:]
-            if cur_buf:
-                _insert_table(cur_buf, std_cap, kind_val="standard")
+                        small_groups.append(grp)
+                cur_buf: list[dict[str, Any]] = []
+                for grp in sorted(small_groups, key=lambda x: -len(x)):
+                    if cur_buf and len(cur_buf) + len(grp) > std_cap:
+                        tbl = _next_std_table()
+                        rc = _rem_cap(tbl)
+                        _add_guests_to_table(tbl, cur_buf[:rc])
+                        cur_buf = cur_buf[rc:]
+                    cur_buf.extend(grp)
+                    while len(cur_buf) >= std_cap:
+                        tbl = _next_std_table()
+                        rc = _rem_cap(tbl)
+                        _add_guests_to_table(tbl, cur_buf[:rc])
+                        cur_buf = cur_buf[rc:]
+                while cur_buf:
+                    tbl = _next_std_table()
+                    rc = _rem_cap(tbl)
+                    _add_guests_to_table(tbl, cur_buf[:rc])
+                    cur_buf = cur_buf[rc:]
+            else:
+                # Tight full-pack mode: fill every available unlocked table completely before opening another!
+                flat_queue: list[dict[str, Any]] = []
+                for _dept, grp in ordered_depts:
+                    flat_queue.extend(grp)
+                # First pack into any existing unlocked non-main standard tables (and non-full ones)
+                std_pool = [t for t in work_tables if not t["is_main"] and t["kind"] == "standard"]
+                for tbl in std_pool:
+                    if not flat_queue:
+                        break
+                    rc = _rem_cap(tbl)
+                    if rc > 0:
+                        _add_guests_to_table(tbl, flat_queue[:rc])
+                        flat_queue = flat_queue[rc:]
+                while flat_queue:
+                    nt = _make_new_table(kind_val="standard", cap_val=std_cap)
+                    rc = _rem_cap(nt)
+                    _add_guests_to_table(nt, flat_queue[:rc])
+                    flat_queue = flat_queue[rc:]
 
             # 5. Separate staff tables if configured
             if staff_sep_guests:
-                for i in range(0, len(staff_sep_guests), std_cap):
-                    _insert_table(
-                        staff_sep_guests[i : i + std_cap],
-                        std_cap,
-                        kind_val="standard",
-                        note_prefix="工作人员桌",
+                sq = list(staff_sep_guests)
+                for tbl in [t for t in work_tables if not t["is_main"] and t["kind"] == "standard" and not t["used"]]:
+                    if not sq:
+                        break
+                    rc = _rem_cap(tbl)
+                    if rc > 0:
+                        _add_guests_to_table(tbl, sq[:rc])
+                        sq = sq[rc:]
+                while sq:
+                    nt = _make_new_table(kind_val="standard", cap_val=std_cap)
+                    rc = _rem_cap(nt)
+                    _add_guests_to_table(nt, sq[:rc])
+                    sq = sq[rc:]
+
+            # Persist all updated / newly created unlocked tables
+            guest_by_id = {g["guest_id"]: g for g in guests}
+            used_tables_count = 0
+            for tbl in work_tables:
+                depts = list(
+                    dict.fromkeys(
+                        str((guest_by_id.get(s["guest_id"]) or {}).get("dept") or "未分部门")
+                        for s in tbl["slots"]
+                        if s["type"] == "guest" and s["guest_id"] in guest_by_id
                     )
+                )
+                note = f"规则粗排（{'/'.join(depts[:4]) or '空桌'}）"
+                if tbl["slots"]:
+                    used_tables_count += 1
+                if tbl["is_new"]:
+                    conn.execute(
+                        """
+                        INSERT INTO meals(
+                            meal_id, meal_date, meal_slot, table_no, capacity,
+                            slots_json, review_state, source_note, updated_at,
+                            is_main, locked, table_kind, sort_order
+                        ) VALUES (?, ?, ?, ?, ?, ?, 'agent_pending', ?, ?, ?, 0, ?, ?)
+                        """,
+                        (
+                            tbl["meal_id"],
+                            meal_date,
+                            meal_slot,
+                            tbl["table_no"],
+                            tbl["capacity"],
+                            json.dumps(tbl["slots"], ensure_ascii=False),
+                            note,
+                            now,
+                            1 if tbl["is_main"] else 0,
+                            tbl["kind"],
+                            tbl["sort_order"],
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE meals
+                        SET table_no = ?, slots_json = ?, table_kind = ?, source_note = ?, updated_at = ?
+                        WHERE meal_id = ?
+                        """,
+                        (
+                            tbl["table_no"],
+                            json.dumps(tbl["slots"], ensure_ascii=False),
+                            tbl["kind"],
+                            note,
+                            now,
+                            tbl["meal_id"],
+                        ),
+                    )
+
+            self._renumber_default_tables(conn, meal_date, meal_slot, now)
 
             # Save latest seating config for this date|slot
             cfg_key = f"{meal_date}|{meal_slot}"
@@ -3499,18 +3633,19 @@ class LogisticsStore:
             if not isinstance(all_cfgs, dict):
                 all_cfgs = {}
             all_cfgs[cfg_key] = {
-                "main_count": main_count,
-                "main_cap": main_cap,
                 "std_cap": std_cap,
-                "main_fill": main_fill,
                 "staff_mode": staff_mode,
-                "naming_mode": naming_mode,
                 "halal_sep": halal_sep,
                 "balanced_split": balanced_split,
             }
             self._save_meta_json(conn, "meal_seating_config", all_cfgs)
 
-        return {"created_tables": created, "assigned_guests": assigned, "locked_kept": len(locked_tables)}
+        return {
+            "created_tables": created,
+            "used_tables": used_tables_count,
+            "assigned_guests": assigned,
+            "locked_kept": len(locked_tables),
+        }
 
     def logistics_meal_action(
         self,
@@ -3566,8 +3701,12 @@ class LogisticsStore:
                     "SELECT table_no, sort_order FROM meals WHERE meal_date = ? AND meal_slot = ?",
                     (meal_date, meal_slot),
                 ).fetchall()
+                used = {str(r["table_no"] or "").strip() for r in existing}
                 if not table_no:
-                    table_no = f"{len(existing) + 1}号桌"
+                    seq = len(existing) + 1
+                    while f"{seq}号桌" in used:
+                        seq += 1
+                    table_no = f"{seq}号桌"
                 max_so = max((int(r["sort_order"] or 0) for r in existing), default=len(existing))
                 mlid = f"ml_man_{uuid.uuid4().hex[:8]}"
                 conn.execute(
@@ -3576,11 +3715,14 @@ class LogisticsStore:
                         meal_id, meal_date, meal_slot, table_no, capacity,
                         slots_json, review_state, source_note, updated_at,
                         is_main, locked, table_kind, sort_order
-                    ) VALUES (?, ?, ?, ?, ?, '[]', 'human_edited', '人工新增空桌', ?, ?, 0, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, '[]', 'agent_pending', '人工新增空桌', ?, ?, 0, ?, ?)
                     """,
                     (mlid, meal_date, meal_slot, table_no, cap, now, is_main, table_kind, max_so + 1),
                 )
-            return {"meal_id": mlid, "table_no": table_no}
+                self._renumber_default_tables(conn, meal_date, meal_slot, now)
+                row_after = conn.execute("SELECT table_no FROM meals WHERE meal_id = ?", (mlid,)).fetchone()
+                final_no = row_after["table_no"] if row_after else table_no
+            return {"meal_id": mlid, "table_no": final_no}
 
         if act == "update_table":
             mlid = str(p.get("meal_id") or "").strip()
@@ -3616,8 +3758,157 @@ class LogisticsStore:
             if not mlid:
                 raise ValueError("缺少 meal_id")
             with self._connect(task_id) as conn:
+                row = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (mlid,)).fetchone()
+                if not row:
+                    return {"deleted": mlid}
+                m_date = str(row["meal_date"] or "")
+                m_slot = str(row["meal_slot"] or "晚餐")
+                # Return any external placeholder guests from this table back to the unseated external pool
+                ph_slots = [sl for sl in _normalize_slots(row["slots_json"]) if sl["type"] == "placeholder" and sl.get("id")]
+                if ph_slots:
+                    pool = self._load_external_pool(conn)
+                    k = f"{m_date}|{m_slot}"
+                    lst = list(pool.get(k) or [])
+                    seen = {x["id"] for x in lst}
+                    for sl in ph_slots:
+                        if sl["id"] not in seen:
+                            lst.append({"id": sl["id"], "name": sl.get("label") or "外部占位"})
+                            seen.add(sl["id"])
+                    pool[k] = lst
+                    self._save_meta_json(conn, "meal_external_pool", pool)
                 conn.execute("DELETE FROM meals WHERE meal_id = ?", (mlid,))
+                self._renumber_default_tables(conn, m_date, m_slot, now)
             return {"deleted": mlid}
+
+        if act == "clean_empty_tables":
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            removed = 0
+            with self._connect(task_id) as conn:
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                        (meal_date, meal_slot),
+                    ).fetchall()
+                ]
+                del_ids = [
+                    r["meal_id"]
+                    for r in rows
+                    if int(r.get("locked") or 0) != 1 and len(_normalize_slots(r["slots_json"])) == 0
+                ]
+                if del_ids:
+                    ph = ",".join("?" for _ in del_ids)
+                    conn.execute(f"DELETE FROM meals WHERE meal_id IN ({ph})", del_ids)
+                    removed = len(del_ids)
+                    self._renumber_default_tables(conn, meal_date, meal_slot, now)
+            return {"removed_count": removed}
+
+        if act == "swap_tables":
+            id_a = str(p.get("meal_id_a") or "").strip()
+            id_b = str(p.get("meal_id_b") or "").strip()
+            if not id_a or not id_b or id_a == id_b:
+                raise ValueError("请选择两张不同的餐桌进行互换")
+            with self._connect(task_id) as conn:
+                ra = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (id_a,)).fetchone()
+                rb = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (id_b,)).fetchone()
+                if not ra or not rb:
+                    raise KeyError("未找到要互换的餐桌")
+                m_date = str(ra["meal_date"] or "")
+                m_slot = str(ra["meal_slot"] or "晚餐")
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                        (m_date, m_slot),
+                    ).fetchall()
+                ]
+                rows.sort(key=self._natural_meal_sort_key)
+                order_ids = [r["meal_id"] for r in rows]
+                if id_a not in order_ids or id_b not in order_ids:
+                    raise ValueError("只能互换同一餐次内的餐桌")
+                ia, ib = order_ids.index(id_a), order_ids.index(id_b)
+                order_ids[ia], order_ids[ib] = order_ids[ib], order_ids[ia]
+                for idx, mid in enumerate(order_ids, start=1):
+                    conn.execute(
+                        "UPDATE meals SET sort_order = ?, updated_at = ? WHERE meal_id = ?",
+                        (idx, now, mid),
+                    )
+                self._renumber_default_tables(conn, m_date, m_slot, now)
+            return {"swapped": [id_a, id_b]}
+
+        if act == "add_external_guests":
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            target_mlid = str(p.get("target_meal_id") or "").strip()
+            raw_names = p.get("names")
+            if isinstance(raw_names, str):
+                name_list = [ln.strip() for ln in re.split(r"[\r\n]+", raw_names) if ln.strip()]
+            elif isinstance(raw_names, list):
+                name_list = [str(x or "").strip() for x in raw_names if str(x or "").strip()]
+            else:
+                name_list = []
+            if not name_list:
+                raise ValueError("请输入至少一个名单外人员姓名")
+            created_items = [{"id": f"ext_{uuid.uuid4().hex[:8]}", "name": nm} for nm in name_list]
+            with self._connect(task_id) as conn:
+                if target_mlid:
+                    trow = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (target_mlid,)).fetchone()
+                    if not trow:
+                        raise KeyError("目标餐桌不存在")
+                    tslots = _normalize_slots(trow["slots_json"])
+                    for it in created_items:
+                        tslots.append({"type": "placeholder", "id": it["id"], "label": it["name"]})
+                    conn.execute(
+                        "UPDATE meals SET slots_json = ?, updated_at = ? WHERE meal_id = ?",
+                        (json.dumps(tslots, ensure_ascii=False), now, target_mlid),
+                    )
+                else:
+                    pool = self._load_external_pool(conn)
+                    k = f"{meal_date}|{meal_slot}"
+                    lst = list(pool.get(k) or [])
+                    lst.extend(created_items)
+                    pool[k] = lst
+                    self._save_meta_json(conn, "meal_external_pool", pool)
+            return {"added": created_items, "added_count": len(created_items), "target_meal_id": target_mlid}
+
+        if act == "delete_external_guests":
+            ext_ids_in = p.get("ext_ids") if isinstance(p.get("ext_ids"), list) else []
+            ext_ids = [str(x).strip() for x in ext_ids_in if str(x).strip()]
+            single = str(p.get("ext_id") or "").strip()
+            if single and single not in ext_ids:
+                ext_ids.append(single)
+            meal_date = str(p.get("meal_date") or "").strip()
+            meal_slot = str(p.get("meal_slot") or "晚餐").strip()
+            if not ext_ids:
+                raise ValueError("缺少 ext_id")
+            ext_set = set(ext_ids)
+            removed = 0
+            with self._connect(task_id) as conn:
+                same_slot = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                        (meal_date, meal_slot),
+                    ).fetchall()
+                ]
+                for ml in same_slot:
+                    slots = _normalize_slots(ml["slots_json"])
+                    new_slots = [s for s in slots if not (s.get("type") == "placeholder" and s.get("id") in ext_set)]
+                    if len(new_slots) != len(slots):
+                        removed += len(slots) - len(new_slots)
+                        conn.execute(
+                            "UPDATE meals SET slots_json = ?, updated_at = ? WHERE meal_id = ?",
+                            (json.dumps(new_slots, ensure_ascii=False), now, ml["meal_id"]),
+                        )
+                pool = self._load_external_pool(conn)
+                k = f"{meal_date}|{meal_slot}"
+                if k in pool:
+                    before = len(pool[k])
+                    pool[k] = [x for x in pool[k] if x["id"] not in ext_set]
+                    removed += before - len(pool[k])
+                    self._save_meta_json(conn, "meal_external_pool", pool)
+            return {"removed_count": removed}
 
         if act == "save_presets":
             raw_list = p.get("presets") if isinstance(p.get("presets"), list) else []
@@ -3645,7 +3936,12 @@ class LogisticsStore:
             target_mlid = str(p.get("target_meal_id") or "").strip()
             if not gids:
                 raise ValueError("缺少 guest_id")
-            gid_set = set(gids)
+            regular_ids = [x for x in gids if not x.startswith("ext_")]
+            ext_ids = [x for x in gids if x.startswith("ext_")]
+            reg_set = set(regular_ids)
+            ext_set = set(ext_ids)
+            ext_names: dict[str, str] = {}
+
             with self._connect(task_id) as conn:
                 same_slot = [
                     dict(r)
@@ -3656,26 +3952,62 @@ class LogisticsStore:
                 ]
                 for ml in same_slot:
                     slots = _normalize_slots(ml["slots_json"])
-                    new_slots = [s for s in slots if not (s.get("type") == "guest" and s.get("guest_id") in gid_set)]
+                    new_slots = []
+                    for s in slots:
+                        if s.get("type") == "guest" and s.get("guest_id") in reg_set:
+                            continue
+                        if s.get("type") == "placeholder" and s.get("id") in ext_set:
+                            ext_names[s["id"]] = s.get("label") or "外部占位"
+                            continue
+                        new_slots.append(s)
                     if len(new_slots) != len(slots):
                         conn.execute(
-                            "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
+                            "UPDATE meals SET slots_json = ?, updated_at = ? WHERE meal_id = ?",
                             (json.dumps(new_slots, ensure_ascii=False), now, ml["meal_id"]),
                         )
+
+                pool = self._load_external_pool(conn) if ext_ids else {}
+                k = f"{meal_date}|{meal_slot}"
+                if ext_ids:
+                    kept_pool = []
+                    for it in pool.get(k) or []:
+                        if it["id"] in ext_set:
+                            ext_names[it["id"]] = it["name"]
+                        else:
+                            kept_pool.append(it)
+                    pool[k] = kept_pool
+
                 if target_mlid:
                     trow = conn.execute("SELECT * FROM meals WHERE meal_id = ?", (target_mlid,)).fetchone()
                     if not trow:
                         raise KeyError("目标餐桌不存在")
                     tslots = _normalize_slots(trow["slots_json"])
-                    existing_t = {s.get("guest_id") for s in tslots if s.get("type") == "guest"}
-                    for gid in gids:
-                        if gid not in existing_t:
+                    existing_g = {s.get("guest_id") for s in tslots if s.get("type") == "guest"}
+                    existing_e = {s.get("id") for s in tslots if s.get("type") == "placeholder" and s.get("id")}
+                    for gid in regular_ids:
+                        if gid not in existing_g:
                             tslots.append({"type": "guest", "guest_id": gid})
-                            existing_t.add(gid)
+                            existing_g.add(gid)
+                    for eid in ext_ids:
+                        if eid not in existing_e:
+                            tslots.append({"type": "placeholder", "id": eid, "label": ext_names.get(eid) or "外部占位"})
+                            existing_e.add(eid)
                     conn.execute(
-                        "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
+                        "UPDATE meals SET slots_json = ?, updated_at = ? WHERE meal_id = ?",
                         (json.dumps(tslots, ensure_ascii=False), now, target_mlid),
                     )
+                elif ext_ids:
+                    lst = list(pool.get(k) or [])
+                    seen = {x["id"] for x in lst}
+                    for eid in ext_ids:
+                        if eid not in seen:
+                            lst.append({"id": eid, "name": ext_names.get(eid) or "外部占位"})
+                            seen.add(eid)
+                    pool[k] = lst
+
+                if ext_ids:
+                    self._save_meta_json(conn, "meal_external_pool", pool)
+
             return {"guest_ids": gids, "moved_count": len(gids), "target_meal_id": target_mlid}
 
         if act == "toggle_guest_vip":
@@ -7819,6 +8151,7 @@ class LogisticsStore:
             meal_presets = self._load_meta_json(conn, "meal_presets", None)
             if not isinstance(meal_presets, list) or not meal_presets:
                 meal_presets = ["酒店自助", "自行安排·事后报销", "工作餐/简餐", "外出聚餐", "统一桌餐"]
+            meal_external_pool = self._load_external_pool(conn)
             m_col = conn.execute("SELECT value FROM meta WHERE key = 'trip_column_map'").fetchone()
             if m_col:
                 try:
@@ -8164,6 +8497,7 @@ class LogisticsStore:
             "meal_calendar": meal_calendar,
             "meal_seating_config": meal_seating_config,
             "meal_presets": meal_presets,
+            "meal_external_pool": meal_external_pool,
             "conflicts": conflicts,
         }
 

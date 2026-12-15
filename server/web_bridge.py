@@ -316,6 +316,22 @@ def authorize_lan_tool_call(
             acts = capabilities(account, is_admin=account.get("role") == "admin")["actions"]
             if "master.update" not in acts:
                 return "权限不足：修改总表 VIP 标识需要总表维护权限，请通过协同变更流提交申请"
+            return None
+        meal_edit_actions = {
+            "save_calendar_day",
+            "save_presets",
+            "auto_assign",
+            "add_table",
+            "update_table",
+            "delete_table",
+            "clean_empty_tables",
+            "swap_tables",
+            "move_guest",
+            "add_external_guests",
+            "delete_external_guests",
+        }
+        if act not in meal_edit_actions:
+            return f"不支持的餐食操作：{act}"
         return None
 
     if name == "app_logistics_report_action":
