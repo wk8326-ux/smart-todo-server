@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.7.0';
+export const APP_VERSION = 'v2.0.0';
 import { icon } from './icons.js';
 
 export function applyDocumentTheme(theme) {
@@ -158,6 +158,14 @@ export const state = {
       return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
     } catch {
       return [];
+    }
+  })(),
+  masterMobileMode: (() => {
+    try {
+      const m = localStorage.getItem('zywoo_master_mobile_mode_v1');
+      return m === 'table' ? 'table' : 'cards';
+    } catch {
+      return 'cards';
     }
   })(),
   masterColMenuOpen: false,

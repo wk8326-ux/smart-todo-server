@@ -1106,8 +1106,76 @@ export function renderMasterSubView(project) {
     `;
   };
 
+  const mobileMode = state.masterMobileMode === 'table' ? 'table' : 'cards';
+
+  const renderMobileCard = (x) => {
+    const isStaff = Number(x.g.is_staff || 0) === 1;
+    const deptTxt = String(x.g.dept || x.g.department || '').trim();
+    const cleanTel = String(x.phone || '').replace(/[^\d+]/g, '');
+    const arrParts = [x.arrF, [x.arrDate, x.arrTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const depParts = [x.depF, [x.depDate, x.depTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const extraObj = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? x.g.extra_fields : {};
+    const extraEntries = Object.entries(extraObj).filter(([, v]) => String(v || '').trim() !== '');
+    const noteTxt = String(extraObj['备注'] || x.g.source_note || x.g.note || x.g.remarks || '').trim();
+    return `
+      <article class="mv-mc ${x.hasConflict ? 'is-conflict' : ''} ${x.isCancelled ? 'is-cancelled' : ''}">
+        <div class="mv-mc-head">
+          <div class="mv-mc-title">
+            <strong class="mv-mc-name">${esc(x.g.name || '')}</strong>
+            <span class="mv-tag ${isStaff ? '' : 'is-subtle'}">${isStaff ? '员工' : '嘉宾'}</span>
+            ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
+            ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
+            ${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : ''}
+          </div>
+          <span class="mv-mc-score tabular ${x.score === 4 ? 'is-ok' : 'is-warn'}">${x.score}/4</span>
+        </div>
+        <div class="mv-mc-sub">
+          <span class="mv-mc-dept">${esc(deptTxt || '未填部门')}</span>
+          ${x.phone
+            ? `<a class="mv-mc-tel tabular" href="tel:${esc(cleanTel)}">${esc(x.phone)}</a>`
+            : '<span class="mv-miss-txt">缺手机号</span>'}
+        </div>
+        <div class="mv-mc-grid">
+          <div class="mv-mc-item">
+            <span class="mv-mc-k">去程</span>
+            <span class="mv-mc-v tabular">${arrParts ? esc(arrParts) : '<span class="mv-miss-txt">待补航班</span>'}</span>
+          </div>
+          <div class="mv-mc-item">
+            <span class="mv-mc-k">返程</span>
+            <span class="mv-mc-v tabular">${depParts ? esc(depParts) : '<span class="meta-caption">—</span>'}</span>
+          </div>
+          <div class="mv-mc-item">
+            <span class="mv-mc-k">住宿</span>
+            <span class="mv-mc-v">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</span>
+          </div>
+          ${x.diet ? `
+            <div class="mv-mc-item">
+              <span class="mv-mc-k">忌口</span>
+              <span class="mv-mc-v"><span class="mv-tag is-diet">${esc(x.diet)}</span></span>
+            </div>
+          ` : ''}
+        </div>
+        ${(extraEntries.length > 0 || noteTxt) ? `
+          <details class="mv-mc-more">
+            <summary>更多字段 (${extraEntries.length + (noteTxt && !extraObj['备注'] ? 1 : 0)})</summary>
+            <div class="mv-mc-extra-list">
+              ${extraEntries.map(([ek, ev]) => `<div class="mv-mc-extra-row"><span>${esc(ek)}</span><strong>${esc(ev)}</strong></div>`).join('')}
+              ${noteTxt && !extraObj['备注'] ? `<div class="mv-mc-extra-row"><span>备注</span><strong>${esc(noteTxt)}</strong></div>` : ''}
+            </div>
+          </details>
+        ` : ''}
+        <div class="mv-mc-foot">
+          ${canEditMaster && x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">彻底清除</button>` : ''}
+          ${canEditMaster && !x.isCancelled ? `<button type="button" class="btn-secondary btn-xs" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">编辑</button>` : ''}
+          ${!x.isCancelled ? `<button type="button" class="btn-ghost-xs" data-action="master-propose-collab" data-id="${esc(pid)}" data-entity="${esc(`${x.g.name || ''}${deptTxt ? `（${deptTxt}）` : ''}`)}">协同</button>` : ''}
+          ${hasBusinessAction('master.remove') && !x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">移出</button>` : ''}
+        </div>
+      </article>
+    `;
+  };
+
   return `
-    <div class="master-view">
+    <div class="master-view is-mobile-${mobileMode}">
       <section class="l2-toolbar mv-triage-bar" aria-label="汇总表筛选与搜索">
         <div class="l2-left">
           <div class="tag-tabs" role="tablist">
@@ -1140,6 +1208,10 @@ export function renderMasterSubView(project) {
               ${icon('checkSm')}<span>消标 (${syncAlerts.length})</span>
             </button>
           ` : ''}
+          <div class="mv-mobile-view-seg" role="group" aria-label="手机视图切换">
+            <button type="button" class="mv-mseg-btn ${mobileMode === 'cards' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="cards">卡片</button>
+            <button type="button" class="mv-mseg-btn ${mobileMode === 'table' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="table">表格</button>
+          </div>
           <div class="menu-wrap master-col-wrap">
             <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列（含原表全部字段）">
               ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${visibleCols.length}/${allMasterCols.length})` : ''}</span>
@@ -1210,6 +1282,22 @@ export function renderMasterSubView(project) {
             ${ICON_COL_FILTER}<span>清空列筛选 (${activeColFilterKeys.length})</span>
           </button>
         ` : ''}
+      </div>
+      <div class="mv-mobile-cards" aria-label="移动端人员卡片列表">
+        ${filtered.length === 0 ? `
+          <div class="collab-empty">
+            <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无匹配人员。'}</p>
+            ${activeColFilterKeys.length > 0 ? `<div class="db-empty-actions"><button type="button" class="ui-btn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">清空列筛选 (${activeColFilterKeys.length})</button></div>` : ''}
+          </div>
+        ` : `
+          <div class="mv-mobile-summary-bar tabular">
+            <span>${filtered.length !== baseTotal ? `筛选 <strong>${filtered.length}</strong> / 共 ${baseTotal} 人` : `共 <strong>${filtered.length}</strong> 人`}</span>
+            ${filtered.length > 300 ? '<span class="meta-caption">展示前 300 条</span>' : ''}
+          </div>
+          <div class="mv-mc-list">
+            ${filtered.slice(0, 300).map((x) => renderMobileCard(x)).join('')}
+          </div>
+        `}
       </div>
       <div class="master-table-wrap">
         ${filtered.length === 0 ? `

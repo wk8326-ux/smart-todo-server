@@ -836,6 +836,14 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'master-set-mobile-mode': {
+      const mode = target.getAttribute('data-mode') === 'table' ? 'table' : 'cards';
+      state.masterMobileMode = mode;
+      try { localStorage.setItem('zywoo_master_mobile_mode_v1', mode); } catch {}
+      render();
+      break;
+    }
+
     case 'master-toggle-col-menu': {
       state.masterColMenuOpen = !state.masterColMenuOpen;
       render();
