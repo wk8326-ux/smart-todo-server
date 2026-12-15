@@ -138,6 +138,52 @@ def test_meals_v2_calendar_and_seating() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+
+def test_meals_v2_batch_move_presets_and_auth() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="meals_v2_auth_"))
+    try:
+        store = LogisticsStore(tmp)
+        tid = "task_auth_1"
+        store.upsert_items(tid, "guests", [
+            {"guest_id": "g1", "name": "张三", "dept": "一部", "is_staff": 0},
+            {"guest_id": "g2", "name": "李四", "dept": "一部", "is_staff": 1},
+        ], actor="human")
+
+        # Custom presets persistence
+        pr = store.logistics_meal_action(tid, "save_presets", {"presets": ["不管饭", "酒店自助", "盒饭"]})
+        assert "不管饭" in pr["presets"] and "统一桌餐" in pr["presets"]
+        b = store.get_board(tid)
+        assert "不管饭" in b["meal_presets"]
+
+        # Batch move
+        t1 = store.logistics_meal_action(tid, "add_table", {"meal_date": "2026-12-24", "meal_slot": "晚餐", "table_no": "1号桌"})
+        mv = store.logistics_meal_action(tid, "move_guest", {
+            "guest_ids": ["g1", "g2"],
+            "meal_date": "2026-12-24",
+            "meal_slot": "晚餐",
+            "target_meal_id": t1["meal_id"],
+        })
+        assert mv["moved_count"] == 2
+
+        # Permission matrix checks via web_bridge.authorize_lan_tool_call
+        import web_bridge as wb
+        admin_acc = {"role": "admin", "allowed_projects": [tid], "permissions": {}}
+        meals_lead = {"role": "user", "allowed_projects": [tid], "permissions": {"meals": "edit"}}
+        meals_ro = {"role": "user", "allowed_projects": [tid], "permissions": {"meals": "read"}}
+
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "save_calendar_day"}, admin_acc) is None
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "auto_assign"}, meals_lead) is None
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "toggle_guest_vip"}, admin_acc) is None
+        # meals_lead without master.update should be prompted to use collab flow for VIP toggle
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "toggle_guest_vip"}, meals_lead) is not None
+        # read-only cannot edit meals
+        assert wb.authorize_lan_tool_call("app_logistics_meal_action", {"task_id": tid, "action": "auto_assign"}, meals_ro) is not None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_meals_v2_calendar_and_seating()
+    test_meals_v2_batch_move_presets_and_auth()
     print("MEALS_V2_TEST_OK")

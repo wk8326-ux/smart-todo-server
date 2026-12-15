@@ -3619,13 +3619,33 @@ class LogisticsStore:
                 conn.execute("DELETE FROM meals WHERE meal_id = ?", (mlid,))
             return {"deleted": mlid}
 
+        if act == "save_presets":
+            raw_list = p.get("presets") if isinstance(p.get("presets"), list) else []
+            cleaned_presets = []
+            seen_p: set[str] = set()
+            for item in raw_list:
+                s = str(item or "").strip()
+                if s and s not in seen_p:
+                    seen_p.add(s)
+                    cleaned_presets.append(s)
+            if "统一桌餐" not in seen_p:
+                cleaned_presets.append("统一桌餐")
+            with self._connect(task_id) as conn:
+                self._save_meta_json(conn, "meal_presets", cleaned_presets)
+            return {"presets": cleaned_presets}
+
         if act == "move_guest":
-            gid = str(p.get("guest_id") or "").strip()
+            gids_in = p.get("guest_ids") if isinstance(p.get("guest_ids"), list) else []
+            gids = [str(x).strip() for x in gids_in if str(x).strip()]
+            single_gid = str(p.get("guest_id") or "").strip()
+            if single_gid and single_gid not in gids:
+                gids.append(single_gid)
             meal_date = str(p.get("meal_date") or "").strip()
             meal_slot = str(p.get("meal_slot") or "晚餐").strip()
             target_mlid = str(p.get("target_meal_id") or "").strip()
-            if not gid:
+            if not gids:
                 raise ValueError("缺少 guest_id")
+            gid_set = set(gids)
             with self._connect(task_id) as conn:
                 same_slot = [
                     dict(r)
@@ -3636,7 +3656,7 @@ class LogisticsStore:
                 ]
                 for ml in same_slot:
                     slots = _normalize_slots(ml["slots_json"])
-                    new_slots = [s for s in slots if not (s.get("type") == "guest" and s.get("guest_id") == gid)]
+                    new_slots = [s for s in slots if not (s.get("type") == "guest" and s.get("guest_id") in gid_set)]
                     if len(new_slots) != len(slots):
                         conn.execute(
                             "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
@@ -3647,13 +3667,16 @@ class LogisticsStore:
                     if not trow:
                         raise KeyError("目标餐桌不存在")
                     tslots = _normalize_slots(trow["slots_json"])
-                    if not any(s.get("type") == "guest" and s.get("guest_id") == gid for s in tslots):
-                        tslots.append({"type": "guest", "guest_id": gid})
+                    existing_t = {s.get("guest_id") for s in tslots if s.get("type") == "guest"}
+                    for gid in gids:
+                        if gid not in existing_t:
+                            tslots.append({"type": "guest", "guest_id": gid})
+                            existing_t.add(gid)
                     conn.execute(
                         "UPDATE meals SET slots_json = ?, review_state = 'human_edited', updated_at = ? WHERE meal_id = ?",
                         (json.dumps(tslots, ensure_ascii=False), now, target_mlid),
                     )
-            return {"guest_id": gid, "target_meal_id": target_mlid}
+            return {"guest_ids": gids, "moved_count": len(gids), "target_meal_id": target_mlid}
 
         if act == "toggle_guest_vip":
             gid = str(p.get("guest_id") or "").strip()
@@ -7793,6 +7816,9 @@ class LogisticsStore:
             meal_seating_config = self._load_meta_json(conn, "meal_seating_config", {})
             if not isinstance(meal_seating_config, dict):
                 meal_seating_config = {}
+            meal_presets = self._load_meta_json(conn, "meal_presets", None)
+            if not isinstance(meal_presets, list) or not meal_presets:
+                meal_presets = ["酒店自助", "自行安排·事后报销", "工作餐/简餐", "外出聚餐", "统一桌餐"]
             m_col = conn.execute("SELECT value FROM meta WHERE key = 'trip_column_map'").fetchone()
             if m_col:
                 try:
@@ -8137,6 +8163,7 @@ class LogisticsStore:
             "meals": meals,
             "meal_calendar": meal_calendar,
             "meal_seating_config": meal_seating_config,
+            "meal_presets": meal_presets,
             "conflicts": conflicts,
         }
 

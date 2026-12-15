@@ -6,7 +6,7 @@ import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
 import { renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
 import { getEffectiveHotels } from './views/logistics.js';
-import { getMealUI, getActiveSeatingConfig, MEAL_SLOTS } from './views/meals.js';
+import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
 import { renderSidebar } from './views/sidebar.js';
 import { renderTodoListHtml, renderTodoView } from './views/todo.js';
@@ -1530,7 +1530,8 @@ document.addEventListener('click', async (ev) => {
       const ui = getMealUI(pid);
       ui.activeKey = key;
       ui.draftCfg = null;
-      ui.selectedGuestId = null;
+      ui.selectedGuestIds = [];
+      ui.menuPos = null;
       ui.selectedDept = '';
       ui.selectedRole = '';
       render();
@@ -1548,9 +1549,12 @@ document.addEventListener('click', async (ev) => {
         return;
       }
       const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
       if (!ui.extraDays.includes(d)) ui.extraDays.push(d);
       ui.calCollapsed = false;
       ui.editDay = d;
+      ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, d)));
+      ui.presetsDraft = [...getMealPresets(board, null)];
       render();
       break;
     }
@@ -1560,7 +1564,12 @@ document.addEventListener('click', async (ev) => {
       const dt = target.getAttribute('data-date') || '';
       if (!pid || !dt) return;
       const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
       ui.editDay = dt;
+      ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, dt)));
+      ui.presetsDraft = [...getMealPresets(board, null)];
+      ui.selectedGuestIds = [];
+      ui.menuPos = null;
       render();
       break;
     }
@@ -1568,29 +1577,72 @@ document.addEventListener('click', async (ev) => {
     case 'ml2-close-day': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) return;
-      getMealUI(pid).editDay = null;
+      const ui = getMealUI(pid);
+      ui.editDay = null;
+      ui.dayDraft = null;
+      ui.presetsDraft = null;
       render();
       break;
     }
 
     case 'ml2-pick-preset': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const sl = target.getAttribute('data-slot') || '';
       const mode = target.getAttribute('data-mode') || '';
-      const box = target.closest('[data-ml2-slot-box]');
-      if (!box || !sl || !mode) return;
-      box.querySelectorAll('.ml2-preset-btn').forEach((b) => b.classList.toggle('is-active', b.getAttribute('data-mode') === mode));
-      const head = box.querySelector('.ml2-edit-slot-head');
-      const existingSwitch = head?.querySelector('.ml2-switch-wrap');
-      if (mode === '统一桌餐') {
-        if (head && !existingSwitch) {
-          const lbl = document.createElement('label');
-          lbl.className = 'ml2-switch-wrap';
-          lbl.innerHTML = `<input type="checkbox" data-ml2-field="need_seating" data-slot="${sl}" checked /><span class="ml2-switch-track"></span><span class="ml2-switch-txt">启用预排桌</span>`;
-          head.appendChild(lbl);
-        }
-      } else if (existingSwitch) {
-        existingSwitch.remove();
+      if (!pid || !sl || !mode) return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      if (!ui.dayDraft) ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, ui.editDay || '')));
+      const cur = ui.dayDraft[sl] || { mode, note: '', need_seating: false };
+      cur.mode = mode;
+      cur.need_seating = mode === '统一桌餐' ? (cur.need_seating !== false) : false;
+      ui.dayDraft[sl] = cur;
+      render();
+      break;
+    }
+
+    case 'ml2-add-preset': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const sl = target.getAttribute('data-slot') || '';
+      if (!pid) return;
+      const raw = window.prompt('请输入自定义用餐形式（例如：不管饭、盒饭、冷餐会）：');
+      const label = String(raw || '').trim();
+      if (!label) return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const list = [...getMealPresets(board, ui)];
+      if (!list.includes(label)) {
+        const idx = list.indexOf('统一桌餐');
+        if (idx >= 0) list.splice(idx, 0, label);
+        else list.push(label);
       }
+      ui.presetsDraft = list;
+      if (sl) {
+        if (!ui.dayDraft) ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, ui.editDay || '')));
+        ui.dayDraft[sl] = { ...(ui.dayDraft[sl] || {}), mode: label, need_seating: false };
+      }
+      render();
+      break;
+    }
+
+    case 'ml2-del-preset': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const mode = target.getAttribute('data-mode') || '';
+      if (!pid || !mode || mode === '统一桌餐') return;
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const list = getMealPresets(board, ui).filter((x) => x !== mode);
+      if (!list.length) return;
+      ui.presetsDraft = list;
+      if (ui.dayDraft) {
+        for (const sl of MEAL_SLOTS) {
+          if (ui.dayDraft[sl]?.mode === mode) {
+            ui.dayDraft[sl].mode = list[0];
+            ui.dayDraft[sl].need_seating = list[0] === '统一桌餐';
+          }
+        }
+      }
+      render();
       break;
     }
 
@@ -1598,28 +1650,34 @@ document.addEventListener('click', async (ev) => {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const dt = target.getAttribute('data-date') || '';
       if (!pid || !dt) return;
-      const modal = target.closest('.ml2-modal');
+      const ui = getMealUI(pid);
+      const board = state.logisticsBoards?.[pid];
+      const draft = ui.dayDraft || getDayPlan(board, dt);
       const slotsPayload = {};
       let firstSeatingKey = '';
       for (const sl of MEAL_SLOTS) {
-        const box = modal?.querySelector(`[data-ml2-slot-box="${sl}"]`);
-        const activeBtn = box?.querySelector('.ml2-preset-btn.is-active');
-        const mode = activeBtn?.getAttribute('data-mode') || (sl === '早餐' ? '酒店自助' : '自行安排·事后报销');
-        const noteEl = box?.querySelector('input[data-ml2-field="note"]');
-        const swEl = box?.querySelector('input[data-ml2-field="need_seating"]');
-        const need_seating = mode === '统一桌餐' ? Boolean(swEl?.checked) : false;
-        slotsPayload[sl] = { mode, note: String(noteEl?.value || '').trim(), need_seating };
+        const cur = draft[sl] || { mode: sl === '早餐' ? '酒店自助' : '自行安排·事后报销', note: '', need_seating: false };
+        const need_seating = cur.mode === '统一桌餐' ? Boolean(cur.need_seating) : false;
+        slotsPayload[sl] = { mode: cur.mode, note: String(cur.note || '').trim(), need_seating };
         if (need_seating && !firstSeatingKey) firstSeatingKey = `${dt}|${sl}`;
       }
       try {
+        if (Array.isArray(ui.presetsDraft) && ui.presetsDraft.length) {
+          await callAppTool('app_logistics_meal_action', {
+            task_id: pid,
+            action: 'save_presets',
+            payload: { presets: ui.presetsDraft },
+          });
+        }
         const res = await callAppTool('app_logistics_meal_action', {
           task_id: pid,
           action: 'save_calendar_day',
           payload: { date: dt, slots: slotsPayload },
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
-        const ui = getMealUI(pid);
         ui.editDay = null;
+        ui.dayDraft = null;
+        ui.presetsDraft = null;
         if (firstSeatingKey) ui.activeKey = firstSeatingKey;
         showToast(`已保存 ${dt} 用餐安排`, 'check');
         render();
@@ -1663,7 +1721,8 @@ document.addEventListener('click', async (ev) => {
         if (sc?.logistics_board) state.logisticsBoards[pid] = sc.logistics_board;
         const ar = sc?.action_result || {};
         ui.draftCfg = null;
-        ui.selectedGuestId = null;
+        ui.selectedGuestIds = [];
+        ui.menuPos = null;
         showToast(`已粗排 ${ar.assigned_guests || 0} 人至 ${ar.created_tables || 0} 桌（锁定桌已保留）`, 'check');
         render();
       } catch (err) {
@@ -1698,7 +1757,10 @@ document.addEventListener('click', async (ev) => {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mlid = target.getAttribute('data-meal-id') || '';
       if (!pid || !mlid) return;
-      getMealUI(pid).editTableId = mlid;
+      const ui = getMealUI(pid);
+      ui.editTableId = mlid;
+      ui.selectedGuestIds = [];
+      ui.menuPos = null;
       render();
       break;
     }
@@ -1799,9 +1861,39 @@ document.addEventListener('click', async (ev) => {
     case 'ml2-select-guest': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const gid = target.getAttribute('data-guest-id') || '';
+      const scope = target.getAttribute('data-scope') || '';
       if (!pid || !gid) return;
       const ui = getMealUI(pid);
-      ui.selectedGuestId = ui.selectedGuestId === gid ? null : gid;
+      const isCtrl = Boolean(ev.ctrlKey || ev.metaKey);
+      const isShift = Boolean(ev.shiftKey);
+      let next = [...(ui.selectedGuestIds || [])];
+      if (isShift && ui.lastClickedGuestId && ui.lastClickedScope === scope) {
+        const scopeEl = target.closest('[data-ml2-scope]');
+        const ids = scopeEl
+          ? Array.from(scopeEl.querySelectorAll('[data-guest-id]')).map((el) => el.getAttribute('data-guest-id') || '').filter(Boolean)
+          : [];
+        const a = ids.indexOf(ui.lastClickedGuestId);
+        const b = ids.indexOf(gid);
+        if (a >= 0 && b >= 0) {
+          const slice = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+          const merged = new Set(isCtrl ? next : []);
+          slice.forEach((id) => merged.add(id));
+          next = Array.from(merged);
+        } else if (!next.includes(gid)) {
+          next.push(gid);
+        }
+      } else if (isCtrl) {
+        if (next.includes(gid)) next = next.filter((id) => id !== gid);
+        else next.push(gid);
+      } else {
+        if (next.length === 1 && next[0] === gid) next = [];
+        else next = [gid];
+      }
+      ui.selectedGuestIds = next;
+      ui.lastClickedGuestId = gid;
+      ui.lastClickedScope = scope;
+      const rect = target.getBoundingClientRect();
+      ui.menuPos = next.length ? { x: ev.clientX || rect.right, y: ev.clientY || rect.bottom } : null;
       render();
       break;
     }
@@ -1809,27 +1901,31 @@ document.addEventListener('click', async (ev) => {
     case 'ml2-clear-guest': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) return;
-      getMealUI(pid).selectedGuestId = null;
+      const ui = getMealUI(pid);
+      ui.selectedGuestIds = [];
+      ui.menuPos = null;
       render();
       break;
     }
 
     case 'ml2-confirm-move': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
-      const gid = target.getAttribute('data-guest-id') || '';
-      if (!pid || !gid) return;
-      const targetMlid = String(document.getElementById('ml2-move-target')?.value || '');
+      if (!pid) return;
       const ui = getMealUI(pid);
+      const gids = [...(ui.selectedGuestIds || [])];
+      if (!gids.length) return;
+      const targetMlid = String(document.getElementById('ml2-move-target')?.value || '');
       const [meal_date, meal_slot] = (ui.activeKey || '|晚餐').split('|');
       try {
         const res = await callAppTool('app_logistics_meal_action', {
           task_id: pid,
           action: 'move_guest',
-          payload: { guest_id: gid, meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', target_meal_id: targetMlid },
+          payload: { guest_ids: gids, meal_date: meal_date || '', meal_slot: meal_slot || '晚餐', target_meal_id: targetMlid },
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[pid] = res.structuredContent.logistics_board;
-        ui.selectedGuestId = null;
-        showToast(targetMlid ? '已调整桌位' : '已移回待排池', 'check');
+        ui.selectedGuestIds = [];
+        ui.menuPos = null;
+        showToast(targetMlid ? `已移动 ${gids.length} 人到目标桌` : `已将 ${gids.length} 人移回待排池`, 'check');
         render();
       } catch (err) {
         showToast(err?.message || '调整桌位失败', 'alert');
@@ -1853,6 +1949,30 @@ document.addEventListener('click', async (ev) => {
       } catch (err) {
         showToast(err?.message || '更新 VIP 失败', 'alert');
       }
+      break;
+    }
+
+    case 'ml2-propose-vip': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const gid = target.getAttribute('data-guest-id') || '';
+      if (!pid || !gid) return;
+      const g = (state.logisticsBoards?.[pid]?.guests || []).find((x) => x.guest_id === gid);
+      const nm = g?.name || gid;
+      const isCurVip = Boolean(String(g?.vip_level || '').trim());
+      const ui = getMealUI(pid);
+      ui.selectedGuestIds = [];
+      ui.menuPos = null;
+      state.collabDrawer = { open: true, projectId: pid };
+      state.collab.composerOpen = true;
+      state.collab.form = {
+        ...(state.collab.form || {}),
+        target_entity: nm,
+        summary: `${isCurVip ? '申请取消' : '申请设为'} ${nm} 的 VIP 嘉宾标识`,
+        impact_level: 'L1',
+        affected_modules: ['master', 'meals'],
+      };
+      render();
+      loadCollabRequests(pid);
       break;
     }
 
@@ -8677,19 +8797,85 @@ document.addEventListener('keydown', ev => {
   }
 });
 
-// Meals v2 strategy select & zero-jump legend hover highlight
+// Meals v2 strategy select, modal draft sync, backdrop/outside-click close, & zero-jump legend hover
 document.addEventListener('change', (ev) => {
   const sel = ev.target?.closest?.('select[data-action="ml2-cfg-change"]');
-  if (!sel) return;
-  const pid = sel.getAttribute('data-id') || state.activeProjectId || '';
-  const cfgKey = sel.getAttribute('data-cfg') || '';
-  if (!pid || !cfgKey) return;
+  if (sel) {
+    const pid = sel.getAttribute('data-id') || state.activeProjectId || '';
+    const cfgKey = sel.getAttribute('data-cfg') || '';
+    if (!pid || !cfgKey) return;
+    const ui = getMealUI(pid);
+    const board = state.logisticsBoards?.[pid];
+    const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
+    cur[cfgKey] = ['main_count', 'main_cap', 'std_cap'].includes(cfgKey) ? Number(sel.value) : sel.value;
+    ui.draftCfg = cur;
+    render();
+    return;
+  }
+  const sw = ev.target?.closest?.('input[data-ml2-field="need_seating"]');
+  if (sw) {
+    const pid = sw.getAttribute('data-id') || state.activeProjectId || '';
+    const sl = sw.getAttribute('data-slot') || '';
+    if (!pid || !sl) return;
+    const ui = getMealUI(pid);
+    const board = state.logisticsBoards?.[pid];
+    if (!ui.dayDraft) ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, ui.editDay || '')));
+    if (!ui.dayDraft[sl]) ui.dayDraft[sl] = { mode: '统一桌餐', note: '', need_seating: false };
+    ui.dayDraft[sl].need_seating = Boolean(sw.checked);
+  }
+});
+
+document.addEventListener('input', (ev) => {
+  const inp = ev.target?.closest?.('input[data-ml2-field="note"]');
+  if (!inp) return;
+  const pid = inp.getAttribute('data-id') || state.activeProjectId || '';
+  const sl = inp.getAttribute('data-slot') || '';
+  if (!pid || !sl) return;
   const ui = getMealUI(pid);
   const board = state.logisticsBoards?.[pid];
-  const cur = getActiveSeatingConfig(board, ui, ui.activeKey);
-  cur[cfgKey] = ['main_count', 'main_cap', 'std_cap'].includes(cfgKey) ? Number(sel.value) : sel.value;
-  ui.draftCfg = cur;
-  render();
+  if (!ui.dayDraft) ui.dayDraft = JSON.parse(JSON.stringify(getDayPlan(board, ui.editDay || '')));
+  if (!ui.dayDraft[sl]) ui.dayDraft[sl] = { mode: '自行安排·事后报销', note: '', need_seating: false };
+  ui.dayDraft[sl].note = inp.value;
+});
+
+document.addEventListener('click', (ev) => {
+  // 1. Only close modal when clicking directly on the backdrop itself (never inner inputs/switches)
+  if (ev.target && ev.target.hasAttribute && ev.target.hasAttribute('data-ml2-backdrop')) {
+    const kind = ev.target.getAttribute('data-ml2-backdrop');
+    const pid = ev.target.getAttribute('data-id') || state.activeProjectId || '';
+    if (pid) {
+      const ui = getMealUI(pid);
+      if (kind === 'day') { ui.editDay = null; ui.dayDraft = null; ui.presetsDraft = null; }
+      else if (kind === 'table') { ui.editTableId = null; }
+      render();
+    }
+    return;
+  }
+  // 2. Close floating guest popover when clicking outside popover and guest chips
+  const pid = state.activeProjectId || '';
+  if (pid && state.mealsUI?.[pid]?.selectedGuestIds?.length) {
+    if (!ev.target?.closest?.('[data-ml2-popover]') && !ev.target?.closest?.('[data-action="ml2-select-guest"]')) {
+      state.mealsUI[pid].selectedGuestIds = [];
+      state.mealsUI[pid].menuPos = null;
+      render();
+    }
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  const pid = state.activeProjectId || '';
+  const ui = pid ? state.mealsUI?.[pid] : null;
+  if (!ui) return;
+  if (ui.editDay || ui.editTableId || (ui.selectedGuestIds && ui.selectedGuestIds.length)) {
+    ui.editDay = null;
+    ui.dayDraft = null;
+    ui.presetsDraft = null;
+    ui.editTableId = null;
+    ui.selectedGuestIds = [];
+    ui.menuPos = null;
+    render();
+  }
 });
 
 document.addEventListener('mouseover', (ev) => {

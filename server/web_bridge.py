@@ -307,6 +307,17 @@ def authorize_lan_tool_call(
             return err
         return None
 
+    if name == "app_logistics_meal_action":
+        err = _check_project_access(account, task_id)
+        if err:
+            return err
+        act = str(arguments.get("action") or "").strip().lower()
+        if act == "toggle_guest_vip":
+            acts = capabilities(account, is_admin=account.get("role") == "admin")["actions"]
+            if "master.update" not in acts:
+                return "权限不足：修改总表 VIP 标识需要总表维护权限，请通过协同变更流提交申请"
+        return None
+
     if name == "app_logistics_report_action":
         err = _check_project_access(account, task_id)
         if err:

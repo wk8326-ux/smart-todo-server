@@ -3726,20 +3726,20 @@
 }
 
 .ml2-chip.is-vip {
-  background: rgba(245, 158, 11, 0.24);
-  border-color: rgba(245, 158, 11, 0.46);
+  background: rgba(245, 158, 11, 0.28);
+  border-color: rgba(245, 158, 11, 0.56);
   color: #eef1f6;
 }
 
 .ml2-chip.is-client {
   background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.30);
   color: #eef1f6;
 }
 
 .ml2-chip.is-staff {
-  background: rgba(167, 139, 250, 0.26);
-  border-color: rgba(167, 139, 250, 0.46);
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.56);
   color: #eef1f6;
 }
 
@@ -3985,8 +3985,8 @@
 }
 
 .ml2-leg-card-swatch.is-staff {
-  background: rgba(167, 139, 250, 0.3);
-  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(16, 185, 129, 0.32);
+  border-color: rgba(52, 211, 153, 0.58);
 }
 
 .ml2-leg-name {
@@ -4169,4 +4169,137 @@
   font-size: 12px;
   color: #fde68a;
   font-weight: 500;
+}
+
+/* Floating Context Popover near clicked guest(s) */
+.ml2-popover {
+  position: fixed;
+  z-index: 1250;
+  width: 286px;
+  background: #181c24;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 6px;
+  padding: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ml2-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ml2-pop-who {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.ml2-pop-who span {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ml2-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ml2-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ml2-pop-tip {
+  font-size: 10px;
+  color: #64748b;
+}
+
+/* Editable Meal Presets & Banquet Sub-row */
+.ml2-preset-wrap {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+}
+
+.ml2-preset-wrap.is-active {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.ml2-preset-wrap .ml2-preset-btn {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+
+.ml2-preset-del {
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  padding: 0 6px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.ml2-preset-del:hover {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.ml2-preset-add {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px dashed rgba(255, 255, 255, 0.2);
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ml2-preset-add:hover {
+  color: #f1f5f9;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.ml2-banquet-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.26);
+}
+
+.ml2-banquet-arrow {
+  color: #fbbf24;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ml2-banquet-hint {
+  font-size: 11px;
+  color: #94a3b8;
 }

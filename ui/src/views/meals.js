@@ -1,7 +1,7 @@
-import { canEditSubTab, esc, state } from '../state.js';
+import { canEditSubTab, esc, hasBusinessAction, state } from '../state.js';
 import { icon } from '../icons.js';
 
-export const MEAL_PRESETS = ['酒店自助', '自行安排·事后报销', '工作餐/简餐', '外出聚餐', '统一桌餐'];
+export const DEFAULT_MEAL_PRESETS = ['酒店自助', '自行安排·事后报销', '工作餐/简餐', '外出聚餐', '统一桌餐'];
 export const MEAL_SLOTS = ['早餐', '午餐', '晚餐'];
 
 const DEPT_PALETTE = [
@@ -17,8 +17,13 @@ export function getMealUI(pid) {
       calCollapsed: false,
       activeKey: '',
       editDay: null,
+      dayDraft: null,
+      presetsDraft: null,
       editTableId: null,
-      selectedGuestId: null,
+      selectedGuestIds: [],
+      lastClickedGuestId: '',
+      lastClickedScope: '',
+      menuPos: null,
       selectedDept: '',
       selectedRole: '',
       hoveredMealId: '',
@@ -26,7 +31,16 @@ export function getMealUI(pid) {
       extraDays: [],
     };
   }
-  return state.mealsUI[pid];
+  const u = state.mealsUI[pid];
+  if (!Array.isArray(u.selectedGuestIds)) u.selectedGuestIds = [];
+  return u;
+}
+
+export function getMealPresets(board, ui) {
+  if (Array.isArray(ui?.presetsDraft) && ui.presetsDraft.length) return ui.presetsDraft;
+  const saved = board?.meal_presets;
+  if (Array.isArray(saved) && saved.length) return saved;
+  return DEFAULT_MEAL_PRESETS;
 }
 
 export function isGuestVip(g) {
@@ -155,6 +169,7 @@ export function renderMealsSubView(project, board) {
   const pid = project.id;
   const ui = getMealUI(pid);
   const canEdit = canEditSubTab('meals');
+  const canEditVipDirect = hasBusinessAction('master.update');
   const meals = board?.meals || [];
   const guests = (board?.guests || []).filter((g) => (g.attendance_status || 'confirmed') !== 'cancelled');
   const guestMap = {};
@@ -162,7 +177,7 @@ export function renderMealsSubView(project, board) {
 
   const days = collectCalendarDays(board, ui);
 
-  // Collect all seating-enabled meal keys (from calendar or existing meals)
+  // Collect all seating-enabled meal keys
   const seatingKeys = [];
   const seenKeys = new Set();
   for (const d of days) {
@@ -203,9 +218,6 @@ export function renderMealsSubView(project, board) {
     (ml) => String(ml.meal_date || '') === String(activeDate || '') && String(ml.meal_slot || '晚餐') === String(activeSlot || '晚餐')
   );
   const presentGuests = getPresentGuestsForDate(board, activeDate);
-  const presentMap = {};
-  for (const g of presentGuests) presentMap[g.guest_id] = g;
-
   const seatedIds = new Set();
   for (const ml of activeTables) {
     for (const sl of (ml.slots || [])) {
@@ -222,6 +234,7 @@ export function renderMealsSubView(project, board) {
   const cfg = getActiveSeatingConfig(board, ui, ui.activeKey);
   const searchRaw = String(state.mealsSearch?.[pid] || '');
   const searchQ = searchRaw.trim().toLowerCase();
+  const selSet = new Set(ui.selectedGuestIds || []);
 
   // Calendar section
   const calHeaderHtml = `
@@ -259,7 +272,8 @@ export function renderMealsSubView(project, board) {
           const dayCnt = getPresentGuestsForDate(board, d).length;
           const isEditing = ui.editDay === d;
           return `
-            <div class="ml2-day-card ${isEditing ? 'is-editing' : ''}" data-action="ml2-open-day" data-id="${esc(pid)}" data-date="${esc(d)}">
+            <div class="ml2-day-card ${isEditing ? 'is-editing' : ''} ${canEdit ? 'is-clickable' : ''}"
+                 ${canEdit ? `data-action="ml2-open-day" data-id="${esc(pid)}" data-date="${esc(d)}"` : ''}>
               <div class="ml2-day-top">
                 <div class="ml2-day-date"><strong>${esc(fmtShortDate(d))}</strong><span>${esc(fmtWeekday(d))}</span></div>
                 <span class="ml2-day-cnt tabular">${dayCnt}人</span>
@@ -270,10 +284,13 @@ export function renderMealsSubView(project, board) {
                   const k = `${d}|${sl}`;
                   const isSeat = info.mode === '统一桌餐' && info.need_seating;
                   const isAct = isSeat && ui.activeKey === k;
+                  const dispText = info.note ? `${info.mode} · ${info.note}` : info.mode;
                   return `
-                    <div class="ml2-day-slot ${isSeat ? 'is-seating' : ''} ${isAct ? 'is-active' : ''}" ${isSeat ? `data-action="ml2-select-slot" data-id="${esc(pid)}" data-key="${esc(k)}"` : ''}>
+                    <div class="ml2-day-slot ${isSeat ? 'is-seating' : ''} ${isAct ? 'is-active' : ''}"
+                         ${isSeat ? `data-action="ml2-select-slot" data-id="${esc(pid)}" data-key="${esc(k)}"` : ''}
+                         title="${esc(dispText)}">
                       <span class="ml2-slot-lbl">${sl[0]}</span>
-                      <span class="ml2-slot-val">${esc(info.note || info.mode)}</span>
+                      <span class="ml2-slot-val">${esc(dispText)}</span>
                       ${isSeat ? `<span class="ml2-slot-tag">排桌</span>` : ''}
                     </div>
                   `;
@@ -286,15 +303,16 @@ export function renderMealsSubView(project, board) {
     `;
   }
 
-  // Day edit modal
+  // Day edit modal (no data-action on backdrop; uses data-ml2-backdrop="day" checked strictly on ev.target)
   let dayModalHtml = '';
-  if (ui.editDay) {
+  if (ui.editDay && canEdit) {
     const ed = ui.editDay;
-    const plan = getDayPlan(board, ed);
+    const plan = ui.dayDraft || getDayPlan(board, ed);
+    const presets = getMealPresets(board, ui);
     const dayCnt = getPresentGuestsForDate(board, ed).length;
     dayModalHtml = `
-      <div class="ml2-modal-backdrop" data-action="ml2-close-day" data-id="${esc(pid)}">
-        <div class="ml2-modal" onclick="event.stopPropagation()">
+      <div class="ml2-modal-backdrop" data-ml2-backdrop="day" data-id="${esc(pid)}">
+        <div class="ml2-modal">
           <div class="ml2-modal-head">
             <div>
               <strong>${esc(ed)} ${esc(fmtWeekday(ed))} 用餐安排</strong>
@@ -304,26 +322,34 @@ export function renderMealsSubView(project, board) {
           </div>
           <div class="ml2-modal-body">
             ${MEAL_SLOTS.map((sl) => {
-              const info = plan[sl];
+              const info = plan[sl] || { mode: '自行安排·事后报销', note: '', need_seating: false };
               const isBanquet = info.mode === '统一桌餐';
               return `
                 <div class="ml2-edit-slot-box" data-ml2-slot-box="${esc(sl)}">
                   <div class="ml2-edit-slot-head">
                     <strong>${esc(sl)}</strong>
-                    ${isBanquet ? `
+                  </div>
+                  <div class="ml2-preset-row">
+                    ${presets.map((pm) => `
+                      <span class="ml2-preset-wrap ${info.mode === pm ? 'is-active' : ''}">
+                        <button type="button" class="ml2-preset-btn ${info.mode === pm ? 'is-active' : ''}" data-action="ml2-pick-preset" data-id="${esc(pid)}" data-slot="${esc(sl)}" data-mode="${esc(pm)}">${esc(pm)}</button>
+                        ${pm !== '统一桌餐' ? `<button type="button" class="ml2-preset-del" data-action="ml2-del-preset" data-id="${esc(pid)}" data-mode="${esc(pm)}" title="删除此用餐形式">×</button>` : ''}
+                      </span>
+                    `).join('')}
+                    <button type="button" class="ml2-preset-add" data-action="ml2-add-preset" data-id="${esc(pid)}" data-slot="${esc(sl)}" title="新增自定义用餐形式">+ 自定义</button>
+                  </div>
+                  ${isBanquet ? `
+                    <div class="ml2-banquet-sub">
+                      <span class="ml2-banquet-arrow">↳</span>
                       <label class="ml2-switch-wrap">
-                        <input type="checkbox" data-ml2-field="need_seating" data-slot="${esc(sl)}" ${info.need_seating ? 'checked' : ''} />
+                        <input type="checkbox" data-ml2-field="need_seating" data-id="${esc(pid)}" data-slot="${esc(sl)}" ${info.need_seating ? 'checked' : ''} />
                         <span class="ml2-switch-track"></span>
                         <span class="ml2-switch-txt">启用预排桌</span>
                       </label>
-                    ` : ''}
-                  </div>
-                  <div class="ml2-preset-row">
-                    ${MEAL_PRESETS.map((pm) => `
-                      <button type="button" class="ml2-preset-btn ${info.mode === pm ? 'is-active' : ''}" data-action="ml2-pick-preset" data-id="${esc(pid)}" data-slot="${esc(sl)}" data-mode="${esc(pm)}">${esc(pm)}</button>
-                    `).join('')}
-                  </div>
-                  <input type="text" class="ml2-input" data-ml2-field="note" data-slot="${esc(sl)}" value="${esc(info.note)}" placeholder="补充说明（如：宴会厅欢迎晚宴 / 酒店二楼自助）" />
+                      <span class="ml2-banquet-hint">开启后将当日在场人员纳入下方排桌工作台</span>
+                    </div>
+                  ` : ''}
+                  <input type="text" class="ml2-input" data-ml2-field="note" data-id="${esc(pid)}" data-slot="${esc(sl)}" value="${esc(info.note)}" placeholder="补充说明（如：各自酒店用早 / 集中至宴会厅欢迎晚宴）" />
                 </div>
               `;
             }).join('')}
@@ -339,13 +365,13 @@ export function renderMealsSubView(project, board) {
 
   // Table edit modal
   let tableModalHtml = '';
-  if (ui.editTableId) {
+  if (ui.editTableId && canEdit) {
     const t = activeTables.find((x) => x.meal_id === ui.editTableId);
     if (t) {
       const isMain = Number(t.is_main || 0) === 1 || t.table_kind === 'main';
       tableModalHtml = `
-        <div class="ml2-modal-backdrop" data-action="ml2-close-table-modal" data-id="${esc(pid)}">
-          <div class="ml2-modal ml2-modal-sm" onclick="event.stopPropagation()">
+        <div class="ml2-modal-backdrop" data-ml2-backdrop="table" data-id="${esc(pid)}">
+          <div class="ml2-modal ml2-modal-sm">
             <div class="ml2-modal-head">
               <strong>编辑餐桌</strong>
               <button type="button" class="ml2-icon-btn" data-action="ml2-close-table-modal" data-id="${esc(pid)}">${icon('close')}</button>
@@ -378,31 +404,50 @@ export function renderMealsSubView(project, board) {
     }
   }
 
-  // Selected guest quick move bar
-  let moveBarHtml = '';
-  if (ui.selectedGuestId && canEdit) {
-    const sg = guestMap[ui.selectedGuestId];
-    if (sg) {
-      const sgVip = isGuestVip(sg);
-      const curTable = activeTables.find((t) => (t.slots || []).some((s) => s.type === 'guest' && s.guest_id === sg.guest_id));
-      moveBarHtml = `
-        <div class="ml2-move-bar">
-          <div class="ml2-move-who">
-            <strong>${esc(sg.name)}</strong>
-            <span class="meta-caption">${esc(sg.dept || '未分部门')} · ${curTable ? `当前：${esc(curTable.table_no)}` : '待排池'}</span>
+  // Floating context popover near clicked guest(s)
+  let popoverHtml = '';
+  const validSel = (ui.selectedGuestIds || []).filter((id) => guestMap[id]);
+  if (validSel.length > 0 && canEdit) {
+    const singleG = validSel.length === 1 ? guestMap[validSel[0]] : null;
+    const singleVip = singleG ? isGuestVip(singleG) : false;
+    const curTable = singleG
+      ? activeTables.find((t) => (t.slots || []).some((s) => s.type === 'guest' && s.guest_id === singleG.guest_id))
+      : null;
+    const pos = ui.menuPos || { x: 260, y: 200 };
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const popW = 286;
+    const popH = singleG ? 168 : 136;
+    const left = Math.max(12, Math.min(pos.x + 10, vw - popW - 14));
+    const top = Math.max(12, Math.min(pos.y + 12, vh - popH - 14));
+
+    popoverHtml = `
+      <div class="ml2-popover" style="left:${Math.round(left)}px;top:${Math.round(top)}px;" data-ml2-popover="1">
+        <div class="ml2-pop-head">
+          <div class="ml2-pop-who">
+            ${singleG ? `<strong>${esc(singleG.name)}</strong><span>${esc(singleG.dept || '未分部门')}</span>` : `<strong>已选中 ${validSel.length} 人</strong><span>Ctrl/Shift 可继续增减</span>`}
           </div>
-          <div class="ml2-move-actions">
-            <select class="ml2-select ml2-select-sm" id="ml2-move-target">
-              <option value="">移回待排池</option>
-              ${activeTables.map((t) => `<option value="${esc(t.meal_id)}" ${curTable?.meal_id === t.meal_id ? 'selected' : ''}>${esc(t.table_no)} (${(t.slots || []).length}/${t.capacity || 10})</option>`).join('')}
-            </select>
-            <button type="button" class="ml2-btn-primary" data-action="ml2-confirm-move" data-id="${esc(pid)}" data-guest-id="${esc(sg.guest_id)}">确认移动</button>
-            <button type="button" class="ml2-btn-sm ${sgVip ? 'is-amber-on' : ''}" data-action="ml2-toggle-vip" data-id="${esc(pid)}" data-guest-id="${esc(sg.guest_id)}">${sgVip ? '取消 VIP' : '设为 VIP'}</button>
-            <button type="button" class="ml2-icon-btn" data-action="ml2-clear-guest" data-id="${esc(pid)}">${icon('close')}</button>
-          </div>
+          <button type="button" class="ml2-icon-btn" data-action="ml2-clear-guest" data-id="${esc(pid)}">${icon('close')}</button>
         </div>
-      `;
-    }
+        <div class="ml2-pop-row">
+          <select class="ml2-select ml2-select-sm" id="ml2-move-target" style="flex:1;min-width:0;">
+            <option value="">移回待排池</option>
+            ${activeTables.map((t) => `<option value="${esc(t.meal_id)}" ${curTable?.meal_id === t.meal_id ? 'selected' : ''}>${esc(t.table_no)} (${(t.slots || []).length}/${t.capacity || 10})</option>`).join('')}
+          </select>
+          <button type="button" class="ml2-btn-primary" data-action="ml2-confirm-move" data-id="${esc(pid)}">${validSel.length > 1 ? `移入(${validSel.length})` : '确认移动'}</button>
+        </div>
+        ${singleG ? `
+          <div class="ml2-pop-foot">
+            ${canEditVipDirect ? `
+              <button type="button" class="ml2-btn-sm ${singleVip ? 'is-amber-on' : ''}" data-action="ml2-toggle-vip" data-id="${esc(pid)}" data-guest-id="${esc(singleG.guest_id)}">${singleVip ? '取消 VIP' : '设为 VIP'}</button>
+            ` : `
+              <button type="button" class="ml2-btn-sm" data-action="ml2-propose-vip" data-id="${esc(pid)}" data-guest-id="${esc(singleG.guest_id)}">${singleVip ? '申请取消 VIP（协同）' : '申请设为 VIP（协同）'}</button>
+            `}
+            <span class="ml2-pop-tip">Ctrl多选 · Shift连选</span>
+          </div>
+        ` : ''}
+      </div>
+    `;
   }
 
   // Main workbench
@@ -473,10 +518,8 @@ export function renderMealsSubView(project, board) {
           </div>
         ` : ''}
 
-        ${moveBarHtml}
-
         ${activeTables.length === 0 ? `
-          <div class="ml2-empty-box">当前餐次尚未排桌，点击「按规则粗排」或「+ 加空桌」开始配置。</div>
+          <div class="ml2-empty-box">当前餐次尚未排桌${canEdit ? '，点击「按规则粗排」或「+ 加空桌」开始配置' : ''}。</div>
         ` : `
           <div class="ml2-table-grid" data-ml2-grid="${esc(pid)}">
             ${activeTables.map((t) => {
@@ -487,7 +530,6 @@ export function renderMealsSubView(project, board) {
               const isLocked = Number(t.locked || 0) === 1;
               const guestObjs = slots.map((sl) => (sl.type === 'guest' ? guestMap[sl.guest_id] : null)).filter(Boolean);
 
-              // Department composition for top 5px segmented bar
               const deptCounts = {};
               for (const g of guestObjs) {
                 const dn = String(g.dept || '未分部门').trim() || '未分部门';
@@ -496,7 +538,6 @@ export function renderMealsSubView(project, board) {
               const deptEntries = Object.entries(deptCounts).sort((a, b) => b[1] - a[1]);
               const deptListAttr = deptEntries.map(([d, c]) => `${d}:${c}`).join('|');
 
-              // Highlight / dim state from legend click or search
               let cardDim = false;
               let cardMatch = false;
               if (ui.selectedDept) {
@@ -545,7 +586,7 @@ export function renderMealsSubView(project, board) {
                       ` : ''}
                     </div>
                   </div>
-                  <div class="ml2-chips">
+                  <div class="ml2-chips" data-ml2-scope="${esc(t.meal_id)}">
                     ${slots.map((sl) => {
                       if (sl.type === 'placeholder') {
                         return `<span class="ml2-chip is-ph">${esc(sl.label || '占位')}</span>`;
@@ -555,11 +596,11 @@ export function renderMealsSubView(project, board) {
                       const role = getGuestRole(g);
                       const diet = String(g.diet_note || g.diet || '').trim();
                       const halal = isGuestHalal(g);
-                      const isSel = ui.selectedGuestId === g.guest_id;
+                      const isSel = selSet.has(g.guest_id);
                       const isHit = searchQ && `${g.name} ${g.dept || ''} ${diet}`.toLowerCase().includes(searchQ);
                       return `
                         <button type="button" class="ml2-chip is-${role} ${isSel ? 'is-selected' : ''} ${isHit ? 'is-hit' : ''}"
-                                data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}"
+                                ${canEdit ? `data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="${esc(t.meal_id)}"` : ''}
                                 title="${esc(`${g.name} · ${g.dept || '未分部门'}${role === 'vip' ? ' · VIP' : role === 'staff' ? ' · 工作人员' : ' · 客户'}${diet ? ' · 忌口：' + diet : ''}`)}">
                           <span class="ml2-chip-name">${esc(g.name)}</span>
                           ${role === 'vip' ? `<span class="ml2-badge-vip">VIP</span>` : ''}
@@ -580,13 +621,13 @@ export function renderMealsSubView(project, board) {
             <div class="ml2-unseated-head">
               <strong>待排人员（${unseatedGuests.length} 人）</strong>
             </div>
-            <div class="ml2-chips">
+            <div class="ml2-chips" data-ml2-scope="__unseated__">
               ${unseatedGuests.slice(0, 80).map((g) => {
                 const role = getGuestRole(g);
-                const isSel = ui.selectedGuestId === g.guest_id;
+                const isSel = selSet.has(g.guest_id);
                 return `
                   <button type="button" class="ml2-chip is-${role} ${isSel ? 'is-selected' : ''}"
-                          data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}"
+                          ${canEdit ? `data-action="ml2-select-guest" data-id="${esc(pid)}" data-guest-id="${esc(g.guest_id)}" data-scope="__unseated__"` : ''}
                           title="${esc(`${g.name} · ${g.dept || '未分部门'}`)}">
                     <span class="ml2-chip-name">${esc(g.name)}</span>
                     ${role === 'vip' ? `<span class="ml2-badge-vip">VIP</span>` : ''}
@@ -670,6 +711,7 @@ export function renderMealsSubView(project, board) {
         ${calBodyHtml}
       </section>
       ${workbenchHtml}
+      ${popoverHtml}
       ${dayModalHtml}
       ${tableModalHtml}
     </div>
