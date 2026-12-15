@@ -1421,45 +1421,4 @@
     height: 30px;
     min-height: 30px;
   }
-
-  /* 11.7 Full-Width Settings Tabs (All 5 Tabs Visible) & Single-Row Dashboard Widget Head */
-  .modal-card > .modal-head {
-    position: relative;
-    padding: 10px 14px 8px;
-  }
-
-  .modal-card > .modal-head > .icon-btn-sm {
-    position: absolute;
-    top: 6px;
-    right: 10px;
-  }
-
-  .lan-settings-head h3 {
-    padding-right: 38px;
-  }
-
-  .lan-settings-tabs {
-    gap: 12px;
-  }
-
-  .db-widget-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: nowrap;
-    gap: 8px;
-  }
-
-  .db-widget-head h3 {
-    margin: 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .db-widget-head .db-btn {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
 }
