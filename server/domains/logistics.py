@@ -396,7 +396,7 @@ def _effective_trip_date(tr: dict[str, Any]) -> tuple[str, int]:
     """
     direction = "departure" if tr.get("direction") == "departure" else "arrival"
     base_day = str(tr.get("trip_date") or "").strip()
-    legs = tr.get("legs") if isinstance(tr.get("legs"), list) else _parse_legs_json(tr.get("legs_json"))
+    legs = _reconcile_trip_legs(tr)
     if legs:
         prim = next((lg for lg in legs if lg.get("is_primary")), legs[0] if direction == "departure" else legs[-1])
         if prim.get("date"):
@@ -743,6 +743,56 @@ def _parse_legs_json(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+
+def _split_trip_leg_codes(transport_no: str) -> list[str]:
+    raw = str(transport_no or "").strip()
+    if not raw or _is_self_travel_no(raw):
+        return []
+    parts = [s.strip().upper() for s in re.split(r"[/、,，]+", raw) if s.strip()]
+    return parts
+
+
+def _rebuild_legs_from_transport(
+    transport_no: str,
+    trip_date: str,
+    direction: str = "arrival",
+    prev_legs: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    codes = _split_trip_leg_codes(transport_no)
+    if not codes:
+        return []
+    dir_norm = "departure" if direction == "departure" else "arrival"
+    prev_date_by_code = {
+        str(lg.get("code") or "").strip().upper(): str(lg.get("date") or "").strip()
+        for lg in (prev_legs or [])
+        if isinstance(lg, dict) and str(lg.get("code") or "").strip()
+    }
+    primary_idx = 0 if dir_norm == "departure" else len(codes) - 1
+    out: list[dict[str, Any]] = []
+    for idx, code in enumerate(codes):
+        dt = prev_date_by_code.get(code) or str(trip_date or "").strip()
+        out.append({"date": dt, "code": code, "is_primary": idx == primary_idx})
+    return out
+
+
+def _reconcile_trip_legs(tr: dict[str, Any]) -> list[dict[str, Any]]:
+    """Ensure trip legs stay strictly aligned with authoritative transport_no (heals stale legs_json)."""
+    raw_no = str(tr.get("transport_no") or "").strip()
+    trip_date = str(tr.get("trip_date") or "").strip()
+    direction = "departure" if tr.get("direction") == "departure" else "arrival"
+    legs = tr.get("legs") if isinstance(tr.get("legs"), list) else _parse_legs_json(tr.get("legs_json"))
+    if not raw_no:
+        return []
+    if _is_self_travel_no(raw_no):
+        return []
+    expected_codes = _split_trip_leg_codes(raw_no)
+    if not expected_codes:
+        return []
+    leg_codes = [str(lg.get("code") or "").strip().upper() for lg in legs if isinstance(lg, dict) and str(lg.get("code") or "").strip()]
+    if leg_codes == expected_codes:
+        return legs
+    return _rebuild_legs_from_transport(raw_no, trip_date, direction, prev_legs=legs)
+
 def _hash_raw_trip(t_raw: str, n_raw: str, rk_raw: str) -> str:
     payload = f"v4||{str(t_raw or '').strip()}||{str(n_raw or '').strip()}||{str(rk_raw or '').strip()}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -1044,7 +1094,7 @@ def _extract_transfer_leg_info(tr: dict[str, Any]) -> tuple[str, str, str, str]:
     direction = "departure" if tr.get("direction") == "departure" else "arrival"
     day = str(tr.get("trip_date") or "").strip()
     raw_no = str(tr.get("transport_no") or "").strip().upper()
-    legs = tr.get("legs") if isinstance(tr.get("legs"), list) else _parse_legs_json(tr.get("legs_json"))
+    legs = _reconcile_trip_legs(tr)
 
     # 1. Primary code & day from legs (or connecting chain split by '/')
     code = raw_no
@@ -2951,19 +3001,28 @@ class LogisticsStore:
                     tid = str(item.get("trip_id") or f"trp_{direction[:3]}_{gid}").strip()
                     if not gid:
                         continue
-                    cur = conn.execute("SELECT review_state FROM trips WHERE trip_id = ?", (tid,)).fetchone()
+                    cur = conn.execute(
+                        "SELECT review_state, transport_no, trip_date, legs_json FROM trips WHERE trip_id = ?",
+                        (tid,),
+                    ).fetchone()
                     if cur and cur["review_state"] == "human_edited" and actor != "human":
                         skipped_locked.append(tid)
                         continue
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
+                    t_no_in = str(item.get("transport_no") or "").strip()
+                    eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
+                    eff_t_date = t_date or (str(cur["trip_date"] or "").strip() if cur else "")
+                    prev_legs = _parse_legs_json(cur["legs_json"]) if cur else []
+                    rebuilt_legs = _rebuild_legs_from_transport(eff_t_no, eff_t_date, direction, prev_legs=prev_legs)
+                    legs_json_val = json.dumps(rebuilt_legs, ensure_ascii=False)
                     conn.execute(
                         """
                         INSERT INTO trips(
                             trip_id, guest_id, direction, transport_no, terminal, eta,
-                            trip_date, trip_time, route, remark, parse_status,
+                            trip_date, trip_time, route, remark, parse_status, legs_json,
                             status, review_state, source_note, updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'clean', ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'clean', ?, ?, ?, ?, ?)
                         ON CONFLICT(trip_id) DO UPDATE SET
                             transport_no=COALESCE(NULLIF(excluded.transport_no,''), trips.transport_no),
                             terminal=COALESCE(NULLIF(excluded.terminal,''), trips.terminal),
@@ -2973,6 +3032,7 @@ class LogisticsStore:
                             route=COALESCE(NULLIF(excluded.route,''), trips.route),
                             remark=COALESCE(NULLIF(excluded.remark,''), trips.remark),
                             parse_status='clean',
+                            legs_json=excluded.legs_json,
                             status=excluded.status,
                             review_state=excluded.review_state,
                             source_note=excluded.source_note,
@@ -2982,13 +3042,14 @@ class LogisticsStore:
                             tid,
                             gid,
                             direction,
-                            str(item.get("transport_no") or "").strip(),
+                            t_no_in,
                             str(item.get("terminal") or "").strip(),
                             eta_val,
                             t_date,
                             t_time,
                             route_val,
                             remark_val,
+                            legs_json_val,
                             str(item.get("status") or "ontime").strip(),
                             state_val,
                             str(item.get("source_note") or "").strip(),
@@ -8137,7 +8198,7 @@ class LogisticsStore:
                 tr["eta"] = ev
                 tr["route"] = rt
                 tr["remark"] = rk
-                tr["legs"] = _parse_legs_json(tr.get("legs_json"))
+                tr["legs"] = _reconcile_trip_legs(tr)
             transfers = [dict(r) for r in conn.execute("SELECT * FROM transfers ORDER BY depart_time, label").fetchall()]
             rooms = [dict(r) for r in conn.execute("SELECT * FROM rooms ORDER BY rowid").fetchall()]
             meals = [dict(r) for r in conn.execute("SELECT * FROM meals").fetchall()]
@@ -9035,7 +9096,7 @@ class LogisticsStore:
                     eff_tid = cur_t["trip_id"] if cur_t else trp_id
                     eta = f"{d_val} {t_val}".strip() if (d_val or t_val) else ""
                     p_status = "clean" if f_val else "empty"
-                    legs_json = json.dumps([{"date": d_val, "code": f_val, "is_primary": True}], ensure_ascii=False) if f_val else "[]"
+                    legs_json = json.dumps(_rebuild_legs_from_transport(f_val, d_val, direction), ensure_ascii=False) if f_val else "[]"
                     conn.execute(
                         """
                         INSERT INTO trips(

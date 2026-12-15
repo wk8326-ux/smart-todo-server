@@ -120,17 +120,17 @@ function resolvePrimaryTransferLeg(tr) {
 
   let code = rawNo;
   let isConnecting = false;
-  if (legs.length > 0) {
+  const rawSegs = rawNo ? rawNo.split(/[/、,，]+/).map((s) => s.trim()).filter(Boolean) : [];
+  const legCodes = legs.map((lg) => String(lg?.code || '').trim().toUpperCase()).filter(Boolean);
+  const legsAligned = legs.length > 0 && rawSegs.length > 0 && legCodes.length === rawSegs.length && legCodes.every((c, idx) => c === rawSegs[idx]);
+  if (legsAligned) {
     const prim = legs.find((lg) => lg?.is_primary) || (direction === 'departure' ? legs[0] : legs[legs.length - 1]);
     if (prim?.code) code = String(prim.code).trim().toUpperCase();
     if (prim?.date) day = String(prim.date).trim();
     if (legs.length > 1) isConnecting = true;
-  } else if (/[/、,，]/.test(rawNo)) {
-    const segs = rawNo.split(/[/、,，]+/).map((s) => s.trim()).filter(Boolean);
-    if (segs.length > 1) {
-      code = direction === 'departure' ? segs[0] : segs[segs.length - 1];
-      isConnecting = true;
-    }
+  } else if (rawSegs.length > 1) {
+    code = direction === 'departure' ? rawSegs[0] : rawSegs[rawSegs.length - 1];
+    isConnecting = true;
   }
 
   const rawTime = String(tr?.trip_time || '').trim();
@@ -989,8 +989,12 @@ function renderDayInspector(projectId, blk, model) {
             <span class="tf-label">本批次人员（${blk.guests.length} 人）</span>
             ${staffGuests.length > 0 ? (
               pendingStaff.length > 0 && canEdit
-                ? `<button type="button" class="btn-ghost-xs" data-action="tf-staff-self-block" data-id="${esc(projectId)}" data-block="${esc(blk.id)}">员工一键自行（${pendingStaff.length}）</button>`
-                : (pendingStaff.length === 0 ? `<span class="meta-caption">员工已全设自行</span>` : '')
+                ? `<button type="button" class="btn-ghost-xs" data-action="tf-staff-self-block" data-id="${esc(projectId)}" data-block="${esc(blk.id)}" title="将本批次所有未设自行的员工批量设为自行安排">员工一键自行（${pendingStaff.length}）</button>`
+                : (pendingStaff.length === 0
+                    ? (canEdit
+                        ? `<button type="button" class="btn-ghost-xs" data-action="tf-staff-follow-block" data-id="${esc(projectId)}" data-block="${esc(blk.id)}" title="点击将本批次所有员工一键恢复为随本批次">员工已全设自行 · 恢复随车</button>`
+                        : `<span class="meta-caption">员工已全设自行</span>`)
+                    : '')
             ) : ''}
           </div>
           <div class="tf-guest-list">

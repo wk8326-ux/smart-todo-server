@@ -4372,6 +4372,36 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'tf-staff-follow-block': {
+      if (!canEditSubTab('transfers')) return;
+      const tid = target.getAttribute('data-id');
+      const bid = target.getAttribute('data-block');
+      if (!tid || !bid) return;
+      const board = state.logisticsBoards?.[tid];
+      if (!board) return;
+      const model = buildTransferModel(board);
+      const blk = model.blockById[bid];
+      if (!blk) return;
+      const items = blk.guests
+        .filter((g) => Number(g.is_staff || 0) === 1 && model.overrides[`${bid}::${g.guest_id}`]?.mode === 'self')
+        .map((g) => ({ block_id: bid, guest_id: g.guest_id, mode: 'follow', note: '' }));
+      if (!items.length) return;
+      try {
+        const res = await callAppTool('app_logistics_transfer_action', {
+          task_id: tid,
+          action: 'batch_guest_override',
+          payload: { items },
+        });
+        const nb = res?.structuredContent?.logistics_board || res?.logistics_board;
+        if (nb) state.logisticsBoards[tid] = nb;
+        showToast(`已将 ${items.length} 位员工恢复为随本批次`);
+        render();
+      } catch (err) {
+        showToast(`批量恢复失败：${err.message || err}`);
+      }
+      break;
+    }
+
     case 'tf-staff-self-scatter': {
       const tid = target.getAttribute('data-id');
       if (!tid) return;
