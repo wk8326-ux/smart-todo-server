@@ -1,10 +1,10 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
-import { renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
+import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
@@ -23,6 +23,24 @@ const app = new App(
   {},
   { autoResize: false },
 );
+
+function cloneMasterGroupConfig(pid) {
+  const saved = getMasterColGroupConfig(pid);
+  if (saved && Array.isArray(saved.groups)) {
+    return {
+      groups: saved.groups.map((g) => ({ ...g })),
+      colMap: { ...(saved.colMap || {}) },
+    };
+  }
+  const colMap = {};
+  for (const c of MASTER_COLUMNS) {
+    if (c.group) colMap[c.key] = c.group;
+  }
+  return {
+    groups: MASTER_COL_GROUPS.map((g) => ({ id: g.id, label: g.label, short: g.short || g.label.slice(0, 4) })),
+    colMap,
+  };
+}
 
 function syncSettingsFormFromDom() {
   const sf = state.settingsForm;
@@ -751,6 +769,10 @@ document.addEventListener('click', async (ev) => {
       state.masterColMenuOpen = false;
       render();
     }
+    if (state.masterColFilterOpen && !ev.target?.closest?.('.mv-th-filterable')) {
+      state.masterColFilterOpen = null;
+      render();
+    }
     if (state.roomPoolFilterOpen && !ev.target?.closest?.('.rm2-filter-wrap, .rm2-pool-filter-wrap, .rm2-pool-funnel-btn')) {
       state.roomPoolFilterOpen = false;
       render();
@@ -763,6 +785,9 @@ document.addEventListener('click', async (ev) => {
   }
   if (!['master-toggle-col-menu', 'master-toggle-col', 'master-reset-cols'].includes(action || '') && state.masterColMenuOpen) {
     state.masterColMenuOpen = false;
+  }
+  if (!String(action || '').startsWith('master-col-filter-') && action !== 'master-toggle-col-filter' && state.masterColFilterOpen) {
+    state.masterColFilterOpen = null;
   }
   if (
     ![
@@ -847,6 +872,164 @@ document.addEventListener('click', async (ev) => {
 
     case 'master-unfold-all-groups': {
       saveMasterFoldedGroups([]);
+      render();
+      break;
+    }
+
+    case 'master-open-group-config': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) break;
+      state.masterColFilterOpen = null;
+      state.masterGroupConfigOpen = { pid, newGroupName: '' };
+      render();
+      break;
+    }
+
+    case 'master-close-group-config': {
+      state.masterGroupConfigOpen = null;
+      render();
+      break;
+    }
+
+    case 'master-add-group': {
+      const pid = target.getAttribute('data-id') || state.masterGroupConfigOpen?.pid || '';
+      if (!pid) break;
+      const inp = document.querySelector('input[data-field="master-new-group-name"]');
+      const name = String(inp?.value || state.masterGroupConfigOpen?.newGroupName || '').trim();
+      if (!name) {
+        showToast('请输入新折叠标签名称', 'error');
+        break;
+      }
+      const cfg = cloneMasterGroupConfig(pid);
+      if (cfg.groups.some((g) => g.label === name)) {
+        showToast('已存在同名折叠标签', 'error');
+        break;
+      }
+      const id = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      cfg.groups.push({ id, label: name, short: name.slice(0, 4) });
+      saveMasterColGroupConfig(pid, cfg);
+      if (state.masterGroupConfigOpen) state.masterGroupConfigOpen.newGroupName = '';
+      render();
+      break;
+    }
+
+    case 'master-delete-group': {
+      const pid = target.getAttribute('data-id') || state.masterGroupConfigOpen?.pid || '';
+      const grpId = target.getAttribute('data-group') || '';
+      if (!pid || !grpId) break;
+      const cfg = cloneMasterGroupConfig(pid);
+      cfg.groups = cfg.groups.filter((g) => g.id !== grpId);
+      for (const k of Object.keys(cfg.colMap)) {
+        if (cfg.colMap[k] === grpId) cfg.colMap[k] = '';
+      }
+      saveMasterColGroupConfig(pid, cfg);
+      const curFolded = (Array.isArray(state.masterFoldedGroups) ? state.masterFoldedGroups : []).filter((x) => x !== grpId);
+      saveMasterFoldedGroups(curFolded);
+      render();
+      break;
+    }
+
+    case 'master-reset-group-config': {
+      const pid = target.getAttribute('data-id') || state.masterGroupConfigOpen?.pid || '';
+      if (!pid) break;
+      resetMasterColGroupConfig(pid);
+      saveMasterFoldedGroups([]);
+      showToast('已恢复默认列组配置', 'success');
+      render();
+      break;
+    }
+
+    case 'master-toggle-col-filter': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (!pid || !colKey) break;
+      if (state.masterColFilterOpen?.pid === pid && state.masterColFilterOpen?.colKey === colKey) {
+        state.masterColFilterOpen = null;
+      } else {
+        state.masterColFilterOpen = { pid, colKey, search: '' };
+      }
+      render();
+      break;
+    }
+
+    case 'master-close-col-filter': {
+      state.masterColFilterOpen = null;
+      render();
+      break;
+    }
+
+    case 'master-col-filter-toggle-val': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      const val = target.getAttribute('data-val');
+      if (!pid || !colKey || val === null) break;
+      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+      const allVals = (state._masterColFilterAllVals?.pid === pid && state._masterColFilterAllVals?.colKey === colKey)
+        ? state._masterColFilterAllVals.allVals
+        : [];
+      const curArr = state.masterColFilters[pid][colKey];
+      const nextSet = new Set(Array.isArray(curArr) ? curArr : allVals);
+      if (nextSet.has(val)) nextSet.delete(val);
+      else nextSet.add(val);
+      if (allVals.length > 0 && nextSet.size === allVals.length && allVals.every((v) => nextSet.has(v))) {
+        delete state.masterColFilters[pid][colKey];
+      } else {
+        state.masterColFilters[pid][colKey] = Array.from(nextSet);
+      }
+      render();
+      break;
+    }
+
+    case 'master-col-filter-select-all':
+    case 'master-col-filter-reset-col': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (pid && colKey && state.masterColFilters[pid]) {
+        delete state.masterColFilters[pid][colKey];
+      }
+      render();
+      break;
+    }
+
+    case 'master-col-filter-clear-all': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (!pid || !colKey) break;
+      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+      state.masterColFilters[pid][colKey] = [];
+      render();
+      break;
+    }
+
+    case 'master-col-filter-only-empty': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (!pid || !colKey) break;
+      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+      state.masterColFilters[pid][colKey] = ['__EMPTY__'];
+      render();
+      break;
+    }
+
+    case 'master-col-filter-only-nonempty': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (!pid || !colKey) break;
+      const allVals = (state._masterColFilterAllVals?.pid === pid && state._masterColFilterAllVals?.colKey === colKey)
+        ? state._masterColFilterAllVals.allVals
+        : [];
+      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+      state.masterColFilters[pid][colKey] = allVals.filter((v) => v !== '__EMPTY__');
+      render();
+      break;
+    }
+
+    case 'master-clear-all-col-filters': {
+      const pid = target.getAttribute('data-id') || '';
+      if (pid && state.masterColFilters[pid]) {
+        state.masterColFilters[pid] = {};
+      }
+      state.masterColFilterOpen = null;
       render();
       break;
     }
@@ -6892,6 +7075,12 @@ document.addEventListener('keydown', async (ev) => {
     } else if (state.masterColMenuOpen) {
       state.masterColMenuOpen = false;
       render();
+    } else if (state.masterGroupConfigOpen) {
+      state.masterGroupConfigOpen = null;
+      render();
+    } else if (state.masterColFilterOpen) {
+      state.masterColFilterOpen = null;
+      render();
     } else if (state.l1MoreOpen) {
       state.l1MoreOpen = false;
       render();
@@ -8952,6 +9141,16 @@ document.addEventListener('input', (ev) => {
       render();
       restoreFocus(`input[data-field="master-search"][data-id="${pid}"]`);
     }
+  } else if (field === 'master-col-filter-search') {
+    if (state.masterColFilterOpen) {
+      state.masterColFilterOpen.search = el.value;
+      render();
+      restoreFocus('input[data-field="master-col-filter-search"]');
+    }
+  } else if (field === 'master-new-group-name') {
+    if (state.masterGroupConfigOpen) {
+      state.masterGroupConfigOpen.newGroupName = el.value;
+    }
   } else if (field === 'meals-search') {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
@@ -8982,6 +9181,34 @@ document.addEventListener('change', async (ev) => {
   const mf = el?.getAttribute?.('data-me-field');
   if (mf && state.masterEditModal) {
     state.masterEditModal[mf] = el.value;
+    return;
+  }
+  const chgAct = el?.getAttribute?.('data-action-change');
+  if (chgAct === 'master-assign-col-group') {
+    const pid = el.getAttribute('data-id') || '';
+    const colKey = el.getAttribute('data-col') || '';
+    if (pid && colKey) {
+      const cfg = cloneMasterGroupConfig(pid);
+      cfg.colMap[colKey] = String(el.value || '');
+      saveMasterColGroupConfig(pid, cfg);
+      render();
+    }
+    return;
+  }
+  if (chgAct === 'master-rename-group') {
+    const pid = el.getAttribute('data-id') || '';
+    const grpId = el.getAttribute('data-group') || '';
+    const nextLabel = String(el.value || '').trim();
+    if (pid && grpId && nextLabel) {
+      const cfg = cloneMasterGroupConfig(pid);
+      const targetGrp = cfg.groups.find((g) => g.id === grpId);
+      if (targetGrp) {
+        targetGrp.label = nextLabel;
+        targetGrp.short = nextLabel.slice(0, 4);
+        saveMasterColGroupConfig(pid, cfg);
+        render();
+      }
+    }
     return;
   }
   if (el?.id === 'sheetImportFileInput' && el.files?.length && state.sheetImportModal) {

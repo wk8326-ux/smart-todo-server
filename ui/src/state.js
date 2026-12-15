@@ -153,6 +153,17 @@ export const state = {
     }
   })(),
   masterColMenuOpen: false,
+  masterColFilters: {},
+  masterColFilterOpen: null,
+  masterGroupConfigOpen: null,
+  masterColGroupConfigs: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('zywoo_master_col_group_configs_v1') || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  })(),
   masterEditModal: null,
   sheetImportModal: null,
   tripsViewMode: {},
@@ -1042,6 +1053,39 @@ export function saveMasterFoldedGroups(groups) {
   state.masterFoldedGroups = Array.isArray(groups) ? groups : [];
   try {
     localStorage.setItem('zywoo_master_folded_groups_v1', JSON.stringify(state.masterFoldedGroups));
+  } catch {}
+}
+
+export function getMasterGroupScopeKey(pid) {
+  const acct = state.auth?.account?.id || state.auth?.account?.username || 'default';
+  return `${acct}::${pid || 'global'}`;
+}
+
+export function getMasterColGroupConfig(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  const cfg = state.masterColGroupConfigs?.[key];
+  if (cfg && typeof cfg === 'object' && Array.isArray(cfg.groups)) return cfg;
+  return null;
+}
+
+export function saveMasterColGroupConfig(pid, cfg) {
+  const key = getMasterGroupScopeKey(pid);
+  if (!state.masterColGroupConfigs || typeof state.masterColGroupConfigs !== 'object') {
+    state.masterColGroupConfigs = {};
+  }
+  state.masterColGroupConfigs[key] = cfg;
+  try {
+    localStorage.setItem('zywoo_master_col_group_configs_v1', JSON.stringify(state.masterColGroupConfigs));
+  } catch {}
+}
+
+export function resetMasterColGroupConfig(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  if (state.masterColGroupConfigs && key in state.masterColGroupConfigs) {
+    delete state.masterColGroupConfigs[key];
+  }
+  try {
+    localStorage.setItem('zywoo_master_col_group_configs_v1', JSON.stringify(state.masterColGroupConfigs || {}));
   } catch {}
 }
 
