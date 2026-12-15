@@ -851,9 +851,43 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'chat-toggle-plan-preview': {
+      const planId = target.getAttribute('data-plan-id') || '';
+      const pid = target.getAttribute('data-id') || state.chat?.activeProjectId || state.activeProjectId || '';
+      if (!planId || !pid) break;
+      if (!state.chat.planPreviews) state.chat.planPreviews = {};
+      const cur = state.chat.planPreviews[planId];
+      if (cur?.open) {
+        state.chat.planPreviews[planId] = { ...cur, open: false };
+        render();
+        break;
+      }
+      if (cur?.data) {
+        state.chat.planPreviews[planId] = { ...cur, open: true };
+        render();
+        break;
+      }
+      state.chat.planPreviews[planId] = { open: true, loading: true, data: null, error: '' };
+      render();
+      try {
+        const resp = await fetch(`/api/business/plan/preview?project_id=${encodeURIComponent(pid)}&plan_id=${encodeURIComponent(planId)}`, { credentials: 'same-origin' });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          state.chat.planPreviews[planId] = { open: true, loading: false, data: null, error: data.error || '加载明细失败' };
+        } else {
+          state.chat.planPreviews[planId] = { open: true, loading: false, data: data.preview || null, error: '' };
+        }
+      } catch (err) {
+        state.chat.planPreviews[planId] = { open: true, loading: false, data: null, error: err?.message || '网络异常' };
+      }
+      render();
+      break;
+    }
+
     case 'chat-review-plan': {
       const planId = target.getAttribute('data-plan-id') || '';
       const pid = target.getAttribute('data-id') || state.chat?.activeProjectId || state.activeProjectId || '';
+      const thid = target.getAttribute('data-thread-id') || state.chat?.activeThreadId || '';
       const decision = target.getAttribute('data-decision') || 'approve';
       if (!planId || !pid) break;
       try {
@@ -861,7 +895,7 @@ document.addEventListener('click', async (ev) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin',
-          body: JSON.stringify({ project_id: pid, plan_id: planId, decision }),
+          body: JSON.stringify({ project_id: pid, plan_id: planId, decision, thread_id: thid }),
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.error) {
@@ -873,9 +907,42 @@ document.addEventListener('click', async (ev) => {
         showToast(decision === 'approve' ? '已确认执行并落库' : '已驳回该变更计划', 'ok');
         loadLogisticsBoard(pid, true);
         loadCollabRequests(pid);
+        if (thid) loadChatMessages(thid);
         render();
       } catch (err) {
         showToast(err?.message || '审核请求失败', 'alert');
+      }
+      break;
+    }
+
+    case 'chat-rollback-plan': {
+      const planId = target.getAttribute('data-plan-id') || '';
+      const pid = target.getAttribute('data-id') || state.chat?.activeProjectId || state.activeProjectId || '';
+      const thid = target.getAttribute('data-thread-id') || state.chat?.activeThreadId || '';
+      if (!planId || !pid) break;
+      try {
+        const resp = await fetch('/api/business/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ project_id: pid, plan_id: planId, thread_id: thid }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          showToast(data.error || '撤销失败', 'alert');
+          break;
+        }
+        if (!state.chat.planDecisions) state.chat.planDecisions = {};
+        state.chat.planDecisions[planId] = 'rolled_back';
+        const rs = data.rollback_summary || {};
+        const skipMsg = rs.skipped_dirty_count > 0 ? `（跳过被他人修改 ${rs.skipped_dirty_count} 人）` : '';
+        showToast(`已撤销回滚 ${rs.restored_count || 0} 人${skipMsg}`, 'ok');
+        loadLogisticsBoard(pid, true);
+        loadCollabRequests(pid);
+        if (thid) loadChatMessages(thid);
+        render();
+      } catch (err) {
+        showToast(err?.message || '撤销请求失败', 'alert');
       }
       break;
     }

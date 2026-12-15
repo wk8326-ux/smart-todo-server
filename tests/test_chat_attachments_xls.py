@@ -444,6 +444,57 @@ def test_phase2_schema_mode_dedup_and_pending_review_propagation():
         assert job["status"] == "staged"
 
 
+def test_phase3_preview_overwrite_and_dirty_aware_rollback():
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = WorkdeskStorage(data_dir=Path(tmp))
+        task = storage.create_task(title="Phase3回滚测试")
+        pid = task["id"]
+        g1 = storage.logistics.upsert_master_guest(pid, {"name": "张三", "dept": "一部", "extra_fields": {"出票状态": "待出票"}})
+        g2 = storage.logistics.upsert_master_guest(pid, {"name": "李四", "dept": "二部"})
+
+        svc = BusinessService(storage)
+        plan = svc.prepare(
+            pid,
+            "master_upsert",
+            {
+                "rows": [
+                    {"guest_id": g1["guest_id"], "name": "张三", "extra_fields": {"出票状态": "已出票"}},
+                    {"guest_id": g2["guest_id"], "name": "李四", "extra_fields": {"出票状态": "已出票"}},
+                ]
+            },
+            account={},
+            is_admin=True,
+            notification_mode="silent",
+        )
+        prev = svc.preview(pid, plan["id"], account={}, is_admin=True)
+        assert prev["total"] == 2
+        assert prev["overwrite_count"] == 1  # 张三 overwrote 待出票 -> 已出票
+
+        applied = svc.execute(pid, plan["id"], account={}, is_admin=True)
+        assert applied["status"] == "applied"
+        assert applied["can_rollback"] is True
+
+        # Simulate a colleague manually editing 李四 after the batch ran!
+        storage.logistics.upsert_master_guest(pid, {"guest_id": g2["guest_id"], "name": "李四", "diet_note": "清真"})
+
+        # Rollback must restore 张三 (untouched) and SKIP 李四 (dirty write protection!)
+        rb = svc.rollback(pid, plan["id"], account={}, is_admin=True)
+        assert rb["status"] == "rolled_back"
+        assert rb["rollback_summary"]["restored_count"] == 1
+        assert rb["rollback_summary"]["skipped_dirty_count"] == 1
+        assert "李四" in rb["rollback_summary"]["skipped_dirty_names"]
+
+        board = storage.get_logistics_board(pid)
+        gmap = {g["name"]: g for g in board["guests"]}
+        assert gmap["张三"]["extra_fields"]["出票状态"] == "待出票"
+        assert gmap["李四"]["extra_fields"]["出票状态"] == "已出票"
+        assert gmap["李四"]["diet_note"] == "清真"
+
+        # Second rollback is naturally idempotent
+        rb2 = svc.rollback(pid, plan["id"], account={}, is_admin=True)
+        assert rb2["already_rolled_back"] is True
+
+
 if __name__ == "__main__":
     test_tabular_reader_supports_xls_html_and_xml()
     test_chat_attachment_readable_for_collaborator_and_path_safe()
@@ -451,4 +502,5 @@ if __name__ == "__main__":
     test_reconcile_table_with_master_and_module_summary_and_actionable_errors()
     test_phase1_staging_apply_idempotency_and_tool_traces()
     test_phase2_schema_mode_dedup_and_pending_review_propagation()
+    test_phase3_preview_overwrite_and_dirty_aware_rollback()
     print("AGENT_NATIVE_ALL_TESTS_OK")

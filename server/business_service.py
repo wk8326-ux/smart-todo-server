@@ -17,6 +17,14 @@ from business_policy import capabilities, require
 from domains.logistics import _iter_iso_dates, _normalize_slots, _now_iso
 
 
+def _guest_row_hash(row: dict | None) -> str:
+    if not row:
+        return ''
+    clean = {k: v for k, v in row.items() if k not in {'updated_at'}}
+    raw = json.dumps(clean, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+
+
 class BusinessService:
     def __init__(self, storage: Any):
         self.storage = storage
@@ -68,7 +76,9 @@ class BusinessService:
                 value = re.sub(r'(?<!\d)(\d{3})\d{11}(\d{3}[\dXx])(?!\d)', r'\1***********\2', value)
                 return re.sub(r'(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)', r'\1****\2', value)
             return value
-        return redact({k: v for k, v in plan.items() if k not in {'operations', 'revision'}})
+        pub = {k: v for k, v in plan.items() if k not in {'operations', 'revision', 'undo_snapshot'}}
+        pub['can_rollback'] = bool(plan.get('undo_snapshot')) and plan.get('status') == 'applied'
+        return redact(pub)
 
     def prepare(self, project_id: str, kind: str, data: dict, *, account: dict,
                 is_admin: bool = False, notification_mode: str = 'notify', origin: str = 'human') -> dict:
@@ -127,8 +137,23 @@ class BusinessService:
                     if bad_keys:
                         raise ValueError(f"含有不支持的总表字段：{', '.join(bad_keys)}；自定义列请放进 extra_fields 字典，标准字段支持：{', '.join(sorted(allowed))}")
                     changes = []
+                    has_overwrite = False
                     for key, val in row.items():
                         if key == 'guest_id':
+                            continue
+                        if key == 'extra_fields' and isinstance(val, dict):
+                            raw_old_ef = (old or {}).get('extra_fields_json') or (old or {}).get('extra_fields') or '{}'
+                            try:
+                                old_ef = json.loads(raw_old_ef) if isinstance(raw_old_ef, str) else (raw_old_ef if isinstance(raw_old_ef, dict) else {})
+                            except Exception:
+                                old_ef = {}
+                            for ek, ev in val.items():
+                                prev_ev = old_ef.get(ek, '')
+                                if str(prev_ev or '') != str(ev or ''):
+                                    ov = bool(str(prev_ev or '').strip())
+                                    if ov:
+                                        has_overwrite = True
+                                    changes.append({'field': str(ek), 'before': prev_ev, 'after': ev, 'is_overwrite': ov})
                             continue
                         previous = (old or {}).get(key, '')
                         if key.startswith(('arr_', 'dep_')) and old:
@@ -136,11 +161,24 @@ class BusinessService:
                             tr = conn.execute('SELECT * FROM trips WHERE guest_id=? AND direction=?', (old['guest_id'], 'departure' if prefix == 'dep' else 'arrival')).fetchone()
                             col = {'date':'trip_date','flight':'transport_no','time':'trip_time','route':'route','remark':'remark'}[suffix]
                             previous = tr[col] if tr else ''
-                        if str(previous) != str(val):
-                            changes.append({'field': key, 'before': '***' if key in {'mobile','id_card','inviter_phone'} else previous,
-                                            'after': '***' if key in {'mobile','id_card','inviter_phone'} else val})
+                        if str(previous or '') != str(val or ''):
+                            ov = bool(str(previous or '').strip())
+                            if ov:
+                                has_overwrite = True
+                            changes.append({
+                                'field': key,
+                                'before': '***' if key in {'mobile','id_card','inviter_phone'} else previous,
+                                'after': '***' if key in {'mobile','id_card','inviter_phone'} else val,
+                                'is_overwrite': ov,
+                            })
                     if changes:
-                        diffs.append({'guest_id': row.get('guest_id',''), 'name': row['name'], 'changes': changes})
+                        diffs.append({
+                            'guest_id': row.get('guest_id',''),
+                            'name': row['name'],
+                            'is_new': old is None,
+                            'has_overwrite': has_overwrite,
+                            'changes': changes,
+                        })
                         operations.append({'kind': kind, 'data': row})
                 if len(rows) > 20:
                     reasons.append('大批量总表变更')
@@ -203,7 +241,7 @@ class BusinessService:
                     'kind':kind,'module':mod,'action':action,'status':'pending','requires_review':bool(reasons),
                     'review_reasons':reasons,'issues':issues,'diffs':diffs,'operations':operations,
                     'revision':self._revision(conn),'notification_mode':notification_mode,'origin':origin,
-                    'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
+                    'overwrite_count': sum(1 for df in diffs if isinstance(df, dict) and df.get('has_overwrite')), 'expires_at': int(time.time()) + 1800, 'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
             self._save(conn, plan)
         return self._public(plan)
 
@@ -320,7 +358,7 @@ class BusinessService:
                 require(account, project_id, 'master.create', is_admin=is_admin)
             if not human_review and str(account.get('id') or 'local_admin') != plan['owner']:
                 raise PermissionError('只能执行自己的计划')
-            if plan['status'] in {'applied','rejected'}:
+            if plan['status'] in {'applied','rejected','rolled_back'}:
                 return self._public(plan)
             if reject:
                 if not human_review:
@@ -331,9 +369,12 @@ class BusinessService:
                     raise ValueError('存在未解决问题，请修改条件后重新规划：'+'；'.join(plan['issues'][:4]))
                 if plan['requires_review'] and not human_review:
                     return {**self._public(plan), 'needs_review':True}
+                if plan.get('expires_at') and int(time.time()) > int(plan['expires_at']):
+                    raise ValueError('该预览计划已超过 30 分钟有效期，请重新生成')
                 if self._revision(conn) != plan['revision']:
                     raise ValueError('业务数据已变化，此计划已过期，请重新预检')
                 results=[]
+                undo_snapshot=[]
                 before_guard = self.store._room_guard_state(conn)
                 # Authorize pairing only via the trusted human review endpoint.
                 for op in plan['operations']:
@@ -347,6 +388,7 @@ class BusinessService:
                     d=op['data']
                     if op['kind']=='master_upsert':
                         old = conn.execute('SELECT * FROM guests WHERE guest_id=?',(d.get('guest_id',''),)).fetchone()
+                        before_row = dict(old) if old is not None else None
                         old_trips=[dict(r) for r in conn.execute('SELECT * FROM trips WHERE guest_id=?',(d.get('guest_id',''),))]
                         r=self.store.upsert_master_guest(project_id,d,actor=plan['proposer_name'])
                         authority=self.store._load_meta_json(conn,'online_master_authority',{})
@@ -355,6 +397,14 @@ class BusinessService:
                         r['effects']=self._sync_trip_effects(conn,project_id,r['guest_id'],old_trips,d)
                         if d.get('attendance_status') == 'cancelled':
                             self._clear_meal_slots(conn, r['guest_id'])
+                        after_row_q = conn.execute('SELECT * FROM guests WHERE guest_id=?',(r['guest_id'],)).fetchone()
+                        undo_snapshot.append({
+                            'guest_id': r['guest_id'],
+                            'name': str(d.get('name') or (before_row or {}).get('name') or ''),
+                            'created': before_row is None,
+                            'before_row': before_row,
+                            'after_hash': _guest_row_hash(dict(after_row_q) if after_row_q is not None else None),
+                        })
                     elif op['kind']=='master_remove':
                         gid=d['guest_id']
                         authority=self.store._load_meta_json(conn,'online_master_authority',{})
@@ -388,6 +438,8 @@ class BusinessService:
                 if any(k not in before_guard or value[0] > before_guard[k][0] for k,value in after_guard.items()):
                     raise ValueError('变更未保存：会产生新的容量、重复分房或同住冲突，请调整安排后重新预检')
                 plan['results']=results
+                if undo_snapshot:
+                    plan['undo_snapshot']=undo_snapshot
                 plan['status']='applied'
             plan['reviewed_by']=str(account.get('id') or 'local_admin') if human_review else ''
             plan['updated_at']=int(time.time())
@@ -496,3 +548,78 @@ class BusinessService:
             p.setdefault('followup_actors',{})[module]={'id':account.get('id','local_admin'),'at':int(time.time()),'state':state}
             self._save(conn,p)
             return self._public(p)
+
+    def preview(self, project_id: str, plan_id: str, *, account: dict, is_admin: bool = False) -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        with self.store.transaction(project_id) as conn:
+            plan = self._read_plan(conn, plan_id)
+            if not is_admin and str(account.get('id') or '') != plan.get('owner'):
+                require(account, project_id, 'master.approve' if plan.get('module') == 'master' else plan.get('action', 'master.update'), is_admin=is_admin)
+            diffs = plan.get('diffs') if isinstance(plan.get('diffs'), list) else []
+            now = int(time.time())
+            exp = int(plan.get('expires_at') or 0)
+            return {
+                'plan_id': plan['id'],
+                'kind': plan.get('kind', ''),
+                'status': plan.get('status', ''),
+                'expired': bool(exp and now > exp and plan.get('status') == 'pending'),
+                'expires_at': exp,
+                'total': len(diffs),
+                'overwrite_count': sum(1 for d in diffs if isinstance(d, dict) and d.get('has_overwrite')),
+                'can_rollback': bool(plan.get('undo_snapshot')) and plan.get('status') == 'applied',
+                'items': diffs[:30],
+                'truncated': len(diffs) > 30,
+            }
+
+    def rollback(self, project_id: str, plan_id: str, *, account: dict, is_admin: bool = False) -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        with self.store.transaction(project_id) as conn:
+            plan = self._read_plan(conn, plan_id)
+            require(account, project_id, 'master.update', is_admin=is_admin)
+            if not is_admin and str(account.get('id') or 'local_admin') != plan.get('owner'):
+                require(account, project_id, 'master.approve', is_admin=is_admin)
+            if plan.get('status') == 'rolled_back':
+                return {**self._public(plan), 'already_rolled_back': True, 'rollback_summary': plan.get('rollback_summary') or {}}
+            if plan.get('status') != 'applied':
+                raise ValueError('仅已执行的计划可撤销')
+            snap = plan.get('undo_snapshot')
+            if not isinstance(snap, list) or not snap:
+                raise ValueError('该计划未保存撤销快照，无法回滚')
+            restored = 0
+            skipped_dirty_names: list[str] = []
+            now_iso = _now_iso()
+            for item in snap:
+                gid = str(item.get('guest_id') or '')
+                if not gid:
+                    continue
+                cur = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid,)).fetchone()
+                cur_dict = dict(cur) if cur is not None else None
+                # Dirty-write check: skip rows modified by others since this batch ran
+                if _guest_row_hash(cur_dict) != str(item.get('after_hash') or ''):
+                    skipped_dirty_names.append(str(item.get('name') or gid))
+                    continue
+                if item.get('created'):
+                    conn.execute(
+                        "UPDATE guests SET status='archived', attendance_status='cancelled', updated_at=? WHERE guest_id=?",
+                        (now_iso, gid),
+                    )
+                    restored += 1
+                else:
+                    before_row = item.get('before_row')
+                    if isinstance(before_row, dict):
+                        cols = [k for k in before_row.keys() if k != 'guest_id']
+                        set_sql = ', '.join(f'"{c}"=?' for c in cols)
+                        vals = [before_row[c] for c in cols] + [gid]
+                        conn.execute(f'UPDATE guests SET {set_sql} WHERE guest_id=?', vals)
+                        restored += 1
+            summary = {
+                'restored_count': restored,
+                'skipped_dirty_count': len(skipped_dirty_names),
+                'skipped_dirty_names': skipped_dirty_names[:20],
+            }
+            plan['status'] = 'rolled_back'
+            plan['rolled_back_at'] = int(time.time())
+            plan['rollback_summary'] = summary
+            plan['updated_at'] = int(time.time())
+            self._save(conn, plan)
+            return {**self._public(plan), 'rollback_summary': summary}

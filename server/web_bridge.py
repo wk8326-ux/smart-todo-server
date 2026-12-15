@@ -1526,6 +1526,28 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "requests": reqs}, status=200)
                         return
 
+                    if parsed.path == '/api/business/plan/preview':
+                        sess_pp = self._resolve_session()
+                        if not sess_pp['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        qs_pp = parse_qs(parsed.query)
+                        pid_pp = str((qs_pp.get('project_id') or [''])[0] or '').strip()
+                        plan_pp = str((qs_pp.get('plan_id') or [''])[0] or '').strip()
+                        if not pid_pp or not plan_pp or bridge.storage is None or not hasattr(bridge.storage, 'logistics'):
+                            self._send_json({'error': '缺少 project_id 或 plan_id'}, status=400)
+                            return
+                        try:
+                            prev_data = BusinessService(bridge.storage).preview(
+                                pid_pp, plan_pp, account=sess_pp.get('account') or {}, is_admin=sess_pp['is_admin']
+                            )
+                            self._send_json({'ok': True, 'preview': prev_data}, status=200)
+                        except PermissionError as exc:
+                            self._send_json({'error': str(exc)}, status=403)
+                        except (ValueError, KeyError) as exc:
+                            self._send_json({'error': str(exc)}, status=400)
+                        return
+
                     if parsed.path == '/api/business/capabilities':
                         sess_b = self._resolve_session()
                         if not sess_b['authenticated']:
@@ -2512,7 +2534,7 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "request": updated}, status=200)
                         return
 
-                    if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/followup', '/api/master/guest/remove', '/api/master/guest/upsert'}:
+                    if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/rollback', '/api/business/followup', '/api/master/guest/remove', '/api/master/guest/upsert'}:
                         sess_b = self._resolve_session()
                         if not sess_b['authenticated']:
                             self._send_json({'error':'请先登录'}, status=401)
@@ -2522,13 +2544,17 @@ class LocalWebBridge:
                             self._send_json({'error':'请求或业务存储无效'}, status=400)
                             return
                         pid_b = str(body_b.get('project_id') or '').strip()
+                        thid_b = str(body_b.get('thread_id') or '').strip()
                         actor_b = {'account':sess_b.get('account') or {}, 'is_admin':sess_b['is_admin']}
                         service_b = BusinessService(bridge.storage)
                         try:
                             if parsed.path == '/api/business/followup':
                                 plan_b = service_b.followup(pid_b, str(body_b.get('plan_id') or ''), str(body_b.get('module') or ''), str(body_b.get('state') or ''), **actor_b)
+                            elif parsed.path == '/api/business/rollback':
+                                plan_b = service_b.rollback(pid_b, str(body_b.get('plan_id') or ''), **actor_b)
                             elif parsed.path in {'/api/business/execute', '/api/business/review'}:
-                                plan_b = service_b.execute(pid_b, str(body_b.get('plan_id') or ''), human_review=parsed.path.endswith('/review'), reject=body_b.get('decision')=='rejected', **actor_b)
+                                is_rej = str(body_b.get('decision') or '').lower() in {'reject', 'rejected'}
+                                plan_b = service_b.execute(pid_b, str(body_b.get('plan_id') or ''), human_review=parsed.path.endswith('/review'), reject=is_rej, **actor_b)
                             else:
                                 direct_b = parsed.path.startswith('/api/master/')
                                 kind_b = ('master_remove' if parsed.path.endswith('/remove') else 'master_upsert') if direct_b else str(body_b.get('kind') or '')
@@ -2537,10 +2563,33 @@ class LocalWebBridge:
                                 if direct_b:
                                     plan_b = service_b.execute(pid_b, plan_b['id'], **actor_b)
                             bridge._record_audit(action='business.'+parsed.path.rsplit('/',1)[-1], status=plan_b['status'], actor_id=str(actor_b['account'].get('id') or 'local_admin'), task_id=pid_b, detail={'plan_id':plan_b['id'],'kind':plan_b['kind']})
+                            # Thread Sync: write compact system receipt into chat thread when direct-confirming or rolling back
+                            if thid_b and parsed.path in {'/api/business/review', '/api/business/rollback'} and getattr(bridge, 'chat_store', None) is not None:
+                                try:
+                                    acct_id_b = str(sess_b.get('account_id') or (actor_b['account'].get('id') or '__local_admin__'))
+                                    if parsed.path == '/api/business/rollback':
+                                        rs = plan_b.get('rollback_summary') or {}
+                                        skip_s = f"，跳过被他人修改 {rs.get('skipped_dirty_count', 0)} 人" if rs.get('skipped_dirty_count') else ''
+                                        rcpt = f"> **[系统回执]** 用户已撤销批量计划 `{plan_b['id']}`：恢复 {rs.get('restored_count', 0)} 人{skip_s}。"
+                                    elif plan_b['status'] == 'rejected':
+                                        rcpt = f"> **[系统回执]** 用户已驳回批量变更计划 `{plan_b['id']}`（未落库）。"
+                                    else:
+                                        cnt_b = len(plan_b.get('results') or plan_b.get('diffs') or [])
+                                        rcpt = f"> **[系统回执]** 用户已确认并完成执行批量计划 `{plan_b['id']}`（落库 {cnt_b} 人）。"
+                                    bridge.chat_store.append_message(
+                                        thread_id=thid_b,
+                                        owner_account_id=acct_id_b,
+                                        role='assistant',
+                                        content=rcpt,
+                                    )
+                                except Exception:
+                                    pass
                             response_b = {'ok':True, 'plan':plan_b, 'needs_review':plan_b.get('requires_review',False) and plan_b['status']=='pending'}
-                            if plan_b['status']=='applied':
+                            if plan_b.get('rollback_summary'):
+                                response_b['rollback_summary'] = plan_b['rollback_summary']
+                            if plan_b['status'] in {'applied', 'rolled_back'}:
                                 response_b['logistics_board'] = _filter_logistics_board_for_account(bridge.storage.get_logistics_board(pid_b), actor_b['account']) if not _business_admin_session(sess_b) else bridge.storage.get_logistics_board(pid_b)
-                                if plan_b.get('results'):
+                                if plan_b.get('results') and plan_b['status'] == 'applied':
                                     response_b.update({k:v for k,v in plan_b['results'][0].items() if k in {'guest_id','created','archived'}})
                             self._send_json(response_b, status=200)
                         except PermissionError as exc:

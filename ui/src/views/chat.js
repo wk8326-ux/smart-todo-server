@@ -205,19 +205,47 @@ export function renderChatView() {
                           ${isUser ? `<div class="chat-user-text">${esc(m.content || '').replace(/\n/g, '<br>')}</div>` : renderMarkdownLite(m.content || '')}
                         </div>
                         ${tcs.length > 0 ? (() => {
-                          const collapsedTcs = [];
+                          const toolNames = {
+                            get_project_overview: '项目态势总览',
+                            search_guests: '汇总表名单检索',
+                            search_reference_tables: '项目参考表检索',
+                            read_chat_attachment: '读取对话附件',
+                            reconcile_table_with_master: '外部表对账快照',
+                            apply_reconcile_job: '快照批量落库',
+                            batch_upsert_master_guests_tool: '批量写入总表',
+                            upsert_master_guest_tool: '汇总表权威写入',
+                            remove_master_guest_tool: '汇总表权威移出',
+                            get_module_summary: '模块态势摘要',
+                            get_accommodation_context: '住宿库存核查',
+                            prepare_business_plan: '预演业务方案',
+                            execute_business_plan: '执行业务方案',
+                            list_logistics_exceptions: '异常与冲突排查',
+                            search_project_rules: '项目规则检索',
+                            propose_change_request: '发布变更协同',
+                          };
+                          const foldedTools = [];
+                          let totalToolCalls = 0;
+                          const primaryCards = [];
                           for (const tc of tcs) {
-                            const prev = collapsedTcs[collapsedTcs.length - 1];
-                            if (tc && tc.kind === 'tool_call' && prev && prev.kind === 'tool_call' && prev.tool === tc.tool) {
-                              prev._count = (prev._count || 1) + 1;
+                            if (!tc) continue;
+                            if (tc.kind === 'tool_call') {
+                              totalToolCalls += 1;
+                              const prev = foldedTools[foldedTools.length - 1];
+                              if (prev && prev.tool === tc.tool) {
+                                prev._count += 1;
+                              } else {
+                                foldedTools.push({ ...tc, _count: 1 });
+                              }
                             } else {
-                              collapsedTcs.push({ ...tc, _count: 1 });
+                              primaryCards.push(tc);
                             }
                           }
                           const liveFeed = project ? (state.collab?.requestsByProject?.[project.id] || []) : [];
+                          const toolSummaryLabels = foldedTools.slice(0, 3).map((t) => `${toolNames[t.tool] || t.tool || '工具'}${t._count > 1 ? ` ×${t._count}` : ''}`).join(' · ');
+                          const curThreadId = activeThread?.thread_id || '';
                           return `
                           <div class="chat-tool-cards">
-                            ${collapsedTcs.map((tc) => {
+                            ${primaryCards.map((tc) => {
                               if (tc.kind === 'master_upsert') {
                                 const autoHint = Array.isArray(tc.autofilled_fields) && tc.autofilled_fields.length > 0
                                   ? ` · 已自动补齐：${tc.autofilled_fields.join('、')}`
@@ -257,10 +285,13 @@ export function renderChatView() {
                                 const st = localDec || liveItem?.status || tc.status || 'pending';
                                 const isPending = st === 'pending' || st === 'needs_review';
                                 const isApplied = st === 'applied' || st === 'executed' || st === 'approved';
+                                const isRolledBack = st === 'rolled_back';
                                 const isRejected = st === 'rejected';
                                 const reasons = Array.isArray(tc.summary) ? tc.summary.filter(Boolean).join('；') : String(tc.summary || '');
                                 const cntText = tc.row_count ? `（涉及 ${tc.row_count} 人）` : '';
-                                const stLabel = isApplied ? '已执行落库' : (isRejected ? '已驳回' : '待人工确认');
+                                const stLabel = isRolledBack ? '已撤销回滚' : (isApplied ? '已执行落库' : (isRejected ? '已驳回' : '待人工确认'));
+                                const prevState = state.chat?.planPreviews?.[planId] || null;
+                                const canRollback = isApplied && (!tc.plan_kind || tc.plan_kind === 'master_upsert') && planId && planPid;
                                 return `
                                   <div class="chat-plan-card ${isPending ? 'is-pending' : (isApplied ? 'is-applied' : 'is-rejected')}">
                                     <div class="chat-plan-card-head">
@@ -269,14 +300,24 @@ export function renderChatView() {
                                       ${planId ? `<code class="chat-plan-id">${esc(planId)}</code>` : ''}
                                     </div>
                                     ${reasons ? `<div class="chat-plan-reason">${esc(reasons)}</div>` : ''}
-                                    ${isPending && planId && planPid ? `
-                                      <div class="chat-plan-actions">
+                                    <div class="chat-plan-actions">
+                                      ${planId && planPid ? `
+                                        <button
+                                          type="button"
+                                          class="chat-plan-btn is-preview"
+                                          data-action="chat-toggle-plan-preview"
+                                          data-plan-id="${esc(planId)}"
+                                          data-id="${esc(planPid)}"
+                                        >${prevState?.open ? '收起明细' : '查看明细'}</button>
+                                      ` : ''}
+                                      ${isPending && planId && planPid ? `
                                         <button
                                           type="button"
                                           class="chat-plan-btn is-approve"
                                           data-action="chat-review-plan"
                                           data-plan-id="${esc(planId)}"
                                           data-id="${esc(planPid)}"
+                                          data-thread-id="${esc(curThreadId)}"
                                           data-decision="approve"
                                         >确认执行</button>
                                         <button
@@ -285,37 +326,46 @@ export function renderChatView() {
                                           data-action="chat-review-plan"
                                           data-plan-id="${esc(planId)}"
                                           data-id="${esc(planPid)}"
+                                          data-thread-id="${esc(curThreadId)}"
                                           data-decision="reject"
                                         >驳回</button>
+                                      ` : ''}
+                                      ${canRollback ? `
+                                        <button
+                                          type="button"
+                                          class="chat-plan-btn is-reject"
+                                          data-action="chat-rollback-plan"
+                                          data-plan-id="${esc(planId)}"
+                                          data-id="${esc(planPid)}"
+                                          data-thread-id="${esc(curThreadId)}"
+                                        >撤销本次更新</button>
+                                      ` : ''}
+                                    </div>
+                                    ${prevState?.open ? `
+                                      <div class="chat-plan-preview-box">
+                                        ${prevState.loading ? '<div class="chat-plan-prev-empty">正在加载变更明细…</div>' : (
+                                          prevState.error ? `<div class="chat-plan-prev-empty">${esc(prevState.error)}</div>` : `
+                                            <div class="chat-plan-prev-meta">
+                                              <span>共 <strong>${Number(prevState.data?.total || 0)}</strong> 人</span>
+                                              ${prevState.data?.overwrite_count > 0 ? `<span class="is-ov-warn">覆盖已有非空字段：${prevState.data.overwrite_count} 人</span>` : '<span>无覆盖冲突</span>'}
+                                            </div>
+                                            <div class="chat-plan-prev-list">
+                                              ${(prevState.data?.items || []).slice(0, 20).map((it) => `
+                                                <div class="chat-plan-prev-row ${it.has_overwrite ? 'is-overwrite' : ''}">
+                                                  <span class="chat-plan-prev-name">${esc(it.name || '')}${it.is_new ? ' <em>新增</em>' : ''}</span>
+                                                  <span class="chat-plan-prev-changes">
+                                                    ${(it.changes || []).map((ch) => `
+                                                      <span class="chat-plan-diff-chip ${ch.is_overwrite ? 'is-overwrite' : ''}">${esc(ch.field)}: ${ch.before ? `${esc(String(ch.before))} → ` : ''}${esc(String(ch.after ?? ''))}</span>
+                                                    `).join('')}
+                                                  </span>
+                                                </div>
+                                              `).join('')}
+                                            </div>
+                                            ${prevState.data?.truncated ? '<div class="chat-plan-prev-empty">仅展示前 20 条明细</div>' : ''}
+                                          `
+                                        )}
                                       </div>
                                     ` : ''}
-                                  </div>
-                                `;
-                              }
-                              if (tc.kind === 'tool_call') {
-                                const toolNames = {
-                                  get_project_overview: '项目态势总览',
-                                  search_guests: '汇总表名单检索',
-                                  search_reference_tables: '项目参考表检索',
-                                  read_chat_attachment: '读取对话附件',
-                                  reconcile_table_with_master: '外部表对账快照',
-                                  apply_reconcile_job: '快照批量落库',
-                                  batch_upsert_master_guests_tool: '批量写入总表',
-                                  upsert_master_guest_tool: '汇总表权威写入',
-                                  remove_master_guest_tool: '汇总表权威移出',
-                                  get_module_summary: '模块态势摘要',
-                                  get_accommodation_context: '住宿库存核查',
-                                  prepare_business_plan: '预演业务方案',
-                                  execute_business_plan: '执行业务方案',
-                                  list_logistics_exceptions: '异常与冲突排查',
-                                  search_project_rules: '项目规则检索',
-                                  propose_change_request: '发布变更协同',
-                                };
-                                const cntBadge = tc._count > 1 ? ` <span class="chat-tool-cnt">×${tc._count}</span>` : '';
-                                return `
-                                  <div class="chat-tool-pill">
-                                    <span class="chat-tool-dot"></span>
-                                    <span>已调用：${esc(toolNames[tc.tool] || tc.tool || '业务工具')}${cntBadge}</span>
                                   </div>
                                 `;
                               }
@@ -333,6 +383,26 @@ export function renderChatView() {
                                 </div>
                               `;
                             }).join('')}
+                            ${foldedTools.length > 0 ? `
+                              <details class="chat-tools-fold">
+                                <summary class="chat-tools-fold-sum">
+                                  <span class="chat-tools-fold-caret">▸</span>
+                                  <span>已调用 ${totalToolCalls} 次工具</span>
+                                  <span class="chat-tools-fold-preview">（${esc(toolSummaryLabels)}${foldedTools.length > 3 ? ' …' : ''}）</span>
+                                </summary>
+                                <div class="chat-tools-fold-body">
+                                  ${foldedTools.map((tc) => {
+                                    const cntBadge = tc._count > 1 ? ` <span class="chat-tool-cnt">×${tc._count}</span>` : '';
+                                    return `
+                                      <div class="chat-tool-pill">
+                                        <span class="chat-tool-dot"></span>
+                                        <span>${esc(toolNames[tc.tool] || tc.tool || '业务工具')}${cntBadge}</span>
+                                      </div>
+                                    `;
+                                  }).join('')}
+                                </div>
+                              </details>
+                            ` : ''}
                           </div>
                         `;
                         })() : ''}
