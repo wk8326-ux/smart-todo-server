@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "server"))
 from tabular_reader import read_tables  # noqa: E402
 from agent_runtime import (  # noqa: E402
     WorkdeskAgentDeps,
-    _WORKDESK_AGENT,
+    _batch_upsert_master_guests_impl,
     build_chat_attachment_prompt_context,
     _read_chat_attachment_tool_impl,
     resolve_agent_llm_config,
@@ -138,8 +138,7 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
         )
         assert cfg_over["max_tool_steps"] == 100
 
-        # Verify batch_upsert_master_guests_tool executes atomic batch update
-        assert _WORKDESK_AGENT is not None
+        # Verify _batch_upsert_master_guests_impl executes atomic batch update
         task = storage.create_task(title="黑河康养测试项目")
         pid = task["id"]
         storage.logistics.upsert_master_guest(pid, {"name": "于敬", "dept": "公益二部一局", "extra_fields": {"原有列": "保留"}})
@@ -157,12 +156,8 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
             ai_access="propose",
         )
 
-        class _DummyCtx:
-            deps = admin_deps
-
-        fn = _WORKDESK_AGENT._function_toolset.tools["batch_upsert_master_guests_tool"].function
-        out = fn(
-            _DummyCtx(),
+        out = _batch_upsert_master_guests_impl(
+            admin_deps,
             guests=[
                 {"name": "于敬", "extra_fields": {"出票状态": "已出票", "票号": "784-1234567890"}},
                 {"name": "张涛静", "extra_fields": {"出票状态": "已出票", "票号": "784-9876543210"}},

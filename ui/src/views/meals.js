@@ -165,9 +165,9 @@ export function getActiveSeatingConfig(board, ui, activeKey) {
 }
 
 // Crisp symbolic SVG icons for toolbar
-const SVG_ADD_PERSON = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="5.5" r="2.8"/><path d="M2.2 14.8c.5-2.6 2.3-4.1 4.8-4.1s4.3 1.5 4.8 4.1"/><path d="M14.2 6.2v4.6M11.9 8.5h4.6"/></svg>`;
-const SVG_ADD_TABLE = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="7.5" cy="7.5" rx="5.2" ry="3.2"/><path d="M4.2 10.3v4.2M10.8 10.3v4.2"/><path d="M14.2 9.5v4.6M11.9 11.8h4.6"/></svg>`;
-const SVG_DEL_EMPTY_TABLE = `<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="7.5" cy="7.5" rx="5.2" ry="3.2"/><path d="M4.2 10.3v4.2M10.8 10.3v4.2"/><path d="M12.3 10.2l3.8 3.8M16.1 10.2l-3.8 3.8"/></svg>`;
+const SVG_ADD_PERSON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7.5" r="3.5"/><path d="M3 19.5c.7-3.4 3-5.3 6-5.3s5.3 1.9 6 5.3"/><path d="M19 8.5v6M16 11.5h6"/></svg>`;
+const SVG_ADD_TABLE = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="16" height="3.5" rx="1"/><path d="M5 10v8.5M16 10v2.2M5 13.5h6.5"/><path d="M17.5 14v6M14.5 17h6"/></svg>`;
+const SVG_DEL_EMPTY_TABLE = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6.5" width="16" height="3.5" rx="1"/><path d="M5 10v8.5M16 10v2.2M5 13.5h6.5"/><path d="M15 14.5l5 5M20 14.5l-5 5"/></svg>`;
 
 export function renderMealsSubView(project, board) {
   const pid = project.id;
