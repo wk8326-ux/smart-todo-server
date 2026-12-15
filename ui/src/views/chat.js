@@ -1112,8 +1112,9 @@ export function renderMasterSubView(project) {
     const isStaff = Number(x.g.is_staff || 0) === 1;
     const deptTxt = String(x.g.dept || x.g.department || '').trim();
     const cleanTel = String(x.phone || '').replace(/[^\d+]/g, '');
-    const arrParts = [x.arrF, [x.arrDate, x.arrTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
-    const depParts = [x.depF, [x.depDate, x.depTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const shortMd = (d) => String(d || '').replace(/^\d{4}-/, '');
+    const arrParts = [x.arrF, [shortMd(x.arrDate), x.arrTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const depParts = [x.depF, [shortMd(x.depDate), x.depTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
     const extraObj = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? x.g.extra_fields : {};
     const extraEntries = Object.entries(extraObj).filter(([, v]) => String(v || '').trim() !== '');
     const noteTxt = String(extraObj['备注'] || x.g.source_note || x.g.note || x.g.remarks || '').trim();
