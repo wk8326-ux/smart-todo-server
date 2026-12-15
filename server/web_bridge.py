@@ -2389,10 +2389,18 @@ class LocalWebBridge:
                             self.send_header("Connection", "close")
                             self.end_headers()
 
+                            sse_disconnected = False
+
                             def _send_sse(ev_name: str, payload: dict[str, Any]) -> None:
+                                nonlocal sse_disconnected
+                                if sse_disconnected:
+                                    return
                                 raw_ev = f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
-                                self.wfile.write(raw_ev)
-                                self.wfile.flush()
+                                try:
+                                    self.wfile.write(raw_ev)
+                                    self.wfile.flush()
+                                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                                    sse_disconnected = True
 
                             try:
                                 _send_sse("meta", {"thread": thr, "user_message": user_msg})

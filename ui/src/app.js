@@ -1097,6 +1097,10 @@ document.addEventListener('click', async (ev) => {
       const thid = target.getAttribute('data-thread-id') || state.chat?.activeThreadId || '';
       const decision = target.getAttribute('data-decision') || 'approve';
       if (!planId || !pid) break;
+      if (!state.chat.planSubmitting) state.chat.planSubmitting = {};
+      if (state.chat.planSubmitting[planId] || state.chat.planDecisions?.[planId]) break;
+      state.chat.planSubmitting[planId] = decision;
+      render();
       try {
         const resp = await fetch('/api/business/review', {
           method: 'POST',
@@ -1106,7 +1110,17 @@ document.addEventListener('click', async (ev) => {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || data.error) {
-          showToast(data.error || '提交审核失败', 'alert');
+          const errMsg = String(data.error || '');
+          if (/已执行|已应用|已处理|已审批|already|applied|not pending/i.test(errMsg)) {
+            if (!state.chat.planDecisions) state.chat.planDecisions = {};
+            state.chat.planDecisions[planId] = 'applied';
+            showToast('该变更计划已执行并落库', 'ok');
+            loadLogisticsBoard(pid, true);
+            loadCollabRequests(pid);
+            if (thid) loadChatMessages(thid);
+            break;
+          }
+          showToast(errMsg || '提交审核失败', 'alert');
           break;
         }
         if (!state.chat.planDecisions) state.chat.planDecisions = {};
@@ -1115,9 +1129,12 @@ document.addEventListener('click', async (ev) => {
         loadLogisticsBoard(pid, true);
         loadCollabRequests(pid);
         if (thid) loadChatMessages(thid);
-        render();
       } catch (err) {
-        showToast(err?.message || '审核请求失败', 'alert');
+        showToast(err?.message || '网络波动，请稍后确认是否已落库', 'alert');
+        if (thid) loadChatMessages(thid);
+      } finally {
+        delete state.chat.planSubmitting[planId];
+        render();
       }
       break;
     }
@@ -9014,19 +9031,73 @@ async function sendChatMessage() {
       }
     }
     if (!finalApplied && state.chat.activeThreadId) {
-      await loadChatMessages(state.chat.activeThreadId);
+      await recoverChatReply(state.chat.activeThreadId);
     }
   } catch (err) {
-    state.chat.error = err?.message || '网络异常，请稍后重试';
+    const tid = state.chat.activeThreadId || '';
+    if (tid && !finalApplied) {
+      const recovered = await recoverChatReply(tid);
+      if (!recovered) {
+        state.chat.error = '网络波动导致连接中断，后端可能仍在处理，请稍后下拉或点刷新查看回复';
+      }
+    } else {
+      state.chat.error = err?.message || '网络异常，请稍后重试';
+    }
   } finally {
     clearInterval(elapsedTimer);
     state.chat.sending = false;
+    state.chat.recovering = false;
     state.chat.sendingStartedAt = 0;
     state.chat.streamText = '';
     state.chat.streamTools = [];
     render();
     scrollBottom();
   }
+}
+
+async function recoverChatReply(threadId) {
+  if (!threadId) return false;
+  const beforeList = state.chat.messagesByThread[threadId] || [];
+  const lastAssistantBefore = [...beforeList].reverse().find((m) => m && m.role === 'assistant');
+  const prevAssistId = lastAssistantBefore?.msg_id || '';
+  state.chat.recovering = true;
+  state.chat.error = '';
+  render();
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await new Promise((r) => setTimeout(r, attempt === 0 ? 1200 : 2500));
+    try {
+      await loadChatMessages(threadId);
+      const list = state.chat.messagesByThread[threadId] || [];
+      const latestAssist = [...list].reverse().find((m) => m && m.role === 'assistant');
+      if (latestAssist && latestAssist.msg_id && latestAssist.msg_id !== prevAssistId) {
+        state.chat.recovering = false;
+        state.chat.error = '';
+        const projId = state.chat.activeProjectId || '';
+        if (projId) {
+          loadCollabRequests(projId);
+          loadLogisticsBoard(projId, true);
+        }
+        render();
+        return true;
+      }
+    } catch (_) {}
+  }
+  state.chat.recovering = false;
+  return false;
+}
+
+if (typeof document !== 'undefined' && !window.__zywooChatVisBound) {
+  window.__zywooChatVisBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.activeView === 'chat' && state.chat?.activeThreadId) {
+      if (state.chat.sending || state.chat.recovering || state.chat.error) {
+        loadChatMessages(state.chat.activeThreadId).then(() => {
+          if (state.chat.error) state.chat.error = '';
+          render();
+        }).catch(() => {});
+      }
+    }
+  });
 }
 
 async function loadCollabRequests(projectId) {

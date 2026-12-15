@@ -314,36 +314,42 @@ export function renderChatView() {
                                           data-id="${esc(planPid)}"
                                         >${prevState?.open ? '收起明细' : '查看明细'}</button>
                                       ` : ''}
-                                      ${isPending && planId && planPid ? `
-                                        <button
-                                          type="button"
-                                          class="chat-plan-btn is-approve"
-                                          data-action="chat-review-plan"
-                                          data-plan-id="${esc(planId)}"
-                                          data-id="${esc(planPid)}"
-                                          data-thread-id="${esc(curThreadId)}"
-                                          data-decision="approve"
-                                        >确认执行</button>
-                                        <button
-                                          type="button"
-                                          class="chat-plan-btn is-reject"
-                                          data-action="chat-review-plan"
-                                          data-plan-id="${esc(planId)}"
-                                          data-id="${esc(planPid)}"
-                                          data-thread-id="${esc(curThreadId)}"
-                                          data-decision="reject"
-                                        >驳回</button>
-                                      ` : ''}
-                                      ${canRollback ? `
-                                        <button
-                                          type="button"
-                                          class="chat-plan-btn is-reject"
-                                          data-action="chat-rollback-plan"
-                                          data-plan-id="${esc(planId)}"
-                                          data-id="${esc(planPid)}"
-                                          data-thread-id="${esc(curThreadId)}"
-                                        >撤销本次更新</button>
-                                      ` : ''}
+                                      ${(() => {
+                                        const subDec = state.chat?.planSubmitting?.[planId] || '';
+                                        const isSub = Boolean(subDec);
+                                        return `${isPending && planId && planPid ? `
+                                          <button
+                                            type="button"
+                                            class="chat-plan-btn is-approve ${isSub ? 'is-loading' : ''}"
+                                            data-action="chat-review-plan"
+                                            data-plan-id="${esc(planId)}"
+                                            data-id="${esc(planPid)}"
+                                            data-thread-id="${esc(curThreadId)}"
+                                            data-decision="approve"
+                                            ${isSub ? 'disabled' : ''}
+                                          >${subDec === 'approve' ? '执行中…' : '确认执行'}</button>
+                                          <button
+                                            type="button"
+                                            class="chat-plan-btn is-reject ${isSub ? 'is-loading' : ''}"
+                                            data-action="chat-review-plan"
+                                            data-plan-id="${esc(planId)}"
+                                            data-id="${esc(planPid)}"
+                                            data-thread-id="${esc(curThreadId)}"
+                                            data-decision="reject"
+                                            ${isSub ? 'disabled' : ''}
+                                          >${subDec === 'reject' ? '处理中…' : '驳回'}</button>
+                                        ` : ''}${canRollback ? `
+                                          <button
+                                            type="button"
+                                            class="chat-plan-btn is-reject ${isSub ? 'is-loading' : ''}"
+                                            data-action="chat-rollback-plan"
+                                            data-plan-id="${esc(planId)}"
+                                            data-id="${esc(planPid)}"
+                                            data-thread-id="${esc(curThreadId)}"
+                                            ${isSub ? 'disabled' : ''}
+                                          >${subDec === 'rollback' ? '撤销中…' : '撤销本次更新'}</button>
+                                        ` : ''}`;
+                                      })()}
                                     </div>
                                     ${prevState?.open ? `
                                       <div class="chat-plan-preview-box">

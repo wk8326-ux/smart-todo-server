@@ -1234,4 +1234,232 @@
     grid-template-columns: 1fr !important;
     grid-auto-rows: auto;
   }
+
+  /* ============================================================================
+   * 11. Canvas-Parity Mobile Polish (Settings Inputs, Sidebar Fit, Cards & Buttons)
+   * ============================================================================ */
+
+  /* 11.1 Settings Modal: True Vertical Field Stack + Crisp Rounded Input Boxes + Amber CTA */
+  .modal-card,
+  .modal-card.modal-sm,
+  .modal-card.modal-card-wide {
+    border-top: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14)) !important;
+  }
+
+  .lan-stab.is-active::after {
+    background: var(--accent, #f59e0b);
+  }
+
+  .prop-row {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 6px !important;
+    padding: 10px 0 !important;
+  }
+
+  .prop-key {
+    width: auto !important;
+    min-width: 0 !important;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .prop-val {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .prop-ghost-input,
+  .prop-ghost-select {
+    width: 100%;
+    min-width: 0 !important;
+    height: 40px;
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: 9px;
+    background: var(--bg-canvas, #111318);
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+    color: var(--text-1);
+    font-size: 14px;
+    box-sizing: border-box;
+  }
+
+  .prop-ghost-input:focus,
+  .prop-ghost-select:focus {
+    border-color: var(--accent, #f59e0b);
+    outline: none;
+  }
+
+  .modal-actions-row .btn-primary {
+    background: var(--accent, #f59e0b);
+    color: #111827;
+    font-weight: 600;
+    border: none;
+    border-radius: 9px;
+  }
+
+  .modal-actions-row .btn-secondary {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+    border-radius: 9px;
+    color: var(--text-1);
+  }
+
+  /* 11.2 Mobile Sidebar: Slim 236px (Never Clips Brand Version) + Crisp Nav Rows */
+  .sidebar,
+  .sidebar.is-collapsed,
+  .sidebar.mobile-open {
+    width: min(236px, 68vw) !important;
+    max-width: 244px !important;
+  }
+
+  .sidebar .sb-brand {
+    min-width: 0;
+    flex: 1 1 auto;
+    gap: 6px;
+  }
+
+  .sidebar .brand-text {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .sidebar .brand-ver {
+    flex-shrink: 0;
+    font-size: 10.5px;
+    padding: 1px 6px;
+    white-space: nowrap;
+  }
+
+  .sidebar .nav-item {
+    min-height: 38px;
+    padding: 6px 10px;
+    border-radius: 8px;
+  }
+
+  /* 11.3 Collab Drawer Cards & Action Pills */
+  .collab-card {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12)) !important;
+    border-radius: 12px;
+    padding: 13px 14px;
+    background: var(--bg-card);
+  }
+
+  .collab-node-actions .btn-secondary {
+    border: 1px solid var(--accent-border, rgba(245, 158, 11, 0.45));
+    background: var(--accent-bg, rgba(245, 158, 11, 0.12));
+    color: var(--accent, #f59e0b);
+    border-radius: 8px;
+    min-height: 34px;
+    padding: 0 12px;
+    font-weight: 500;
+  }
+
+  .collab-node-actions .btn-ghost-xs {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 8px;
+    min-height: 34px;
+    padding: 0 12px;
+    color: var(--text-1);
+  }
+
+  /* 11.4 Dashboard Customizer Widget Cards */
+  .db-custom-row {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+    border-radius: 11px;
+    padding: 12px 14px;
+    background: var(--bg-surface);
+  }
+
+  /* 11.5 Todo Cards & Always-Visible Bordered Action Buttons */
+  .sb-card {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+    border-radius: 11px;
+    padding: 11px 12px;
+  }
+
+  .sb-card-main {
+    align-items: center;
+  }
+
+  .todo-hover-btn {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  /* 11.6 Meals Table Cards & Confirm Button Loading State */
+  .ml2-table-card {
+    border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+
+  .chat-plan-btn.is-loading,
+  .chat-plan-btn:disabled {
+    opacity: 0.65;
+    pointer-events: none;
+    cursor: wait;
+  }
+
+  .prop-val > input.prop-ghost-input {
+    flex: 1 0 100% !important;
+    width: 100% !important;
+  }
+
+  .sidebar .brand-ver {
+    font-size: 10px;
+    padding: 1px 5px;
+    overflow: visible;
+  }
+
+  .sidebar .sb-mobile-close-btn {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px;
+  }
+
+  /* 11.7 Full-Width Settings Tabs (All 5 Tabs Visible) & Single-Row Dashboard Widget Head */
+  .modal-card > .modal-head {
+    position: relative;
+    padding: 10px 14px 8px;
+  }
+
+  .modal-card > .modal-head > .icon-btn-sm {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+  }
+
+  .lan-settings-head h3 {
+    padding-right: 38px;
+  }
+
+  .lan-settings-tabs {
+    gap: 12px;
+  }
+
+  .db-widget-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .db-widget-head h3 {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .db-widget-head .db-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
 }
