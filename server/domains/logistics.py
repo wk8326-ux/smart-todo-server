@@ -744,12 +744,47 @@ def _parse_legs_json(raw: Any) -> list[dict[str, Any]]:
 
 
 
+_TRANS_DATE_RE = re.compile(r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b")
+_TRANS_TIME_RE = re.compile(r"\b\d{1,2}[:：]\d{2}(?:\s*[-–—~至]\s*\d{1,2}[:：]\d{2})?(?:\(\+\d+\))?")
+
+
+def _clean_transport_seg(seg: str) -> str:
+    s = str(seg or "").strip().upper()
+    if not s:
+        return ""
+    s = _TRANS_DATE_RE.sub(" ", s)
+    s = _TRANS_TIME_RE.sub(" ", s)
+    s = re.sub(r"\(\+\d+\)", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -–—~|/、,，;；")
+    return s
+
+
+def _normalize_transport_no(transport_no: Any) -> str:
+    """Normalize multi-leg flight/train codes to 'CODE1 / CODE2' and strip accidental date/time tails."""
+    raw = str(transport_no or "").strip()
+    if not raw:
+        return ""
+    if _is_self_travel_no(raw):
+        return raw.upper()
+    raw_parts = [p.strip() for p in re.split(r"[/、,，]+", raw) if p.strip()]
+    cleaned: list[str] = []
+    for p in raw_parts:
+        c = _clean_transport_seg(p)
+        if c:
+            cleaned.append(c)
+    if not cleaned:
+        return raw.upper()
+    return " / ".join(cleaned)
+
+
 def _split_trip_leg_codes(transport_no: str) -> list[str]:
     raw = str(transport_no or "").strip()
     if not raw or _is_self_travel_no(raw):
         return []
-    parts = [s.strip().upper() for s in re.split(r"[/、,，]+", raw) if s.strip()]
-    return parts
+    norm = _normalize_transport_no(raw)
+    if not norm:
+        return []
+    return [s.strip().upper() for s in re.split(r"[/、,，]+", norm) if s.strip()]
 
 
 def _rebuild_legs_from_transport(
@@ -8997,11 +9032,11 @@ class LogisticsStore:
         dep_date, dd_err = self._norm_import_date(payload.get("dep_date"), "返程日期")
         if dd_err:
             raise ValueError(dd_err)
-        arr_flight = str(payload.get("arr_flight") or "").strip().upper()
+        arr_flight = _normalize_transport_no(payload.get("arr_flight"))
         arr_time = str(payload.get("arr_time") or "").strip()
         arr_route = str(payload.get("arr_route") or "").strip()
         arr_remark = str(payload.get("arr_remark") or "").strip()
-        dep_flight = str(payload.get("dep_flight") or "").strip().upper()
+        dep_flight = _normalize_transport_no(payload.get("dep_flight"))
         dep_time = str(payload.get("dep_time") or "").strip()
         dep_route = str(payload.get("dep_route") or "").strip()
         dep_remark = str(payload.get("dep_remark") or "").strip()
@@ -9389,7 +9424,7 @@ class LogisticsStore:
                 else:
                     clean["arr_date"] = dv
             if "arr_flight" in matched_fields:
-                clean["arr_flight"] = str(mapped.get("arr_flight") or "").strip().upper()
+                clean["arr_flight"] = _normalize_transport_no(mapped.get("arr_flight"))
             if "arr_time" in matched_fields:
                 clean["arr_time"] = str(mapped.get("arr_time") or "").strip()
             if "arr_route" in matched_fields:
@@ -9403,7 +9438,7 @@ class LogisticsStore:
                 else:
                     clean["dep_date"] = dv
             if "dep_flight" in matched_fields:
-                clean["dep_flight"] = str(mapped.get("dep_flight") or "").strip().upper()
+                clean["dep_flight"] = _normalize_transport_no(mapped.get("dep_flight"))
             if "dep_time" in matched_fields:
                 clean["dep_time"] = str(mapped.get("dep_time") or "").strip()
             if "dep_route" in matched_fields:

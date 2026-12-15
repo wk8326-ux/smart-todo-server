@@ -72,6 +72,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表并批量标记或回填列时：第1步直接调 reconcile_table_with_master 冻结快照拿到 reconcile_job_id（已自动按人去重）；若有同名冲突（ambiguous）先向用户确认，无冲突后第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性落库，严禁手抄大批量 JSON。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
     "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；住宿/接送机/餐食写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【多段联程航班规范】中转/联程行程必须在 arr_flight / dep_flight 中按顺序写全所有航段并用 ' / ' 分隔（仅填纯航班或车次号，严禁混入日期时刻），arr_time / arr_route（及 dep_*）同步用 ' / ' 对应各段、跨天标 (+1)，arr_date / dep_date 填抵达/离开活动地的核心日期。后端与接送机/住宿模块原生解析 '/' 多段并自动锁定「去程末段、返程首段」作接送锚点，严禁为防错乱而截断为单段或改塞 extra_fields。正例：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00'；反例：arr_flight='CN7139 / EU2795 2026-12-24' 或只填 'EU2795'。\n"
     "【典型范例】\n"
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
     "2. 分析附件结构：read_chat_attachment(mode='schema') -> 从 column_distinct_summary 直接读出航段/部门分布 -> 仅对异常行用 columns=[...] 抽查。\n"
@@ -2213,7 +2214,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         notification_mode: str = "notify",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """【核对后批量落库·第2步】基于 reconcile_table_with_master 返回的 reconcile_job_id 快照，由后端代码一次性确定性更新所有匹配人员（支持 1~500 人，天然幂等防重）。示例：set_extra_fields={'出票状态': '已出票'}，或 copy_columns={'票号': '票号', '航班号': 'arr_flight'}。若快照存在未消歧同名冲突会被代码拦截，需传 disambiguation_map={姓名或行号: guest_id}。"""
+        """【核对后批量落库·第2步】基于 reconcile_table_with_master 返回的 reconcile_job_id 快照，由后端代码一次性确定性更新所有匹配人员（支持 1~500 人，天然幂等防重）。示例：set_extra_fields={'出票状态': '已出票'}，或 copy_columns={'票号': '票号', '航班号': 'arr_flight'}。多段联程写入 arr_flight/dep_flight 时必须用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期、勿截断单段），后端与接送机原生自动取去程末段/返程首段。若快照存在未消歧同名冲突会被代码拦截，需传 disambiguation_map={姓名或行号: guest_id}。"""
         return _apply_reconcile_job_impl(
             ctx.deps,
             reconcile_job_id=reconcile_job_id,
@@ -2366,7 +2367,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         project_id: str = "",
         notification_mode: str = "notify",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，并自动从项目参考表安全补齐性别/手机号/身份证号（隐私不外泄），落库后自动向右侧「变更协同流」广播知会下游模块。"""
+        """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，并自动从项目参考表安全补齐性别/手机号/身份证号（隐私不外泄），落库后自动向右侧「变更协同流」广播知会下游模块。多段联程请在 arr_flight/dep_flight 用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'、'V3140 / G108'，勿混入日期），arr_time/dep_time 同步用 ' / ' 对应（跨天标 (+1)）；后端与接送机原生自动取去程末段/返程首段，不会错乱，勿截断单段或退回 extra_fields。"""
         deps = ctx.deps
         can_master = deps.is_admin or (
             not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"
@@ -2515,7 +2516,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         notification_mode: str = "notify",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/dep_date/dep_flight/dep_time、extra_fields。未传字段自动保留原值。"""
+        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线（跨天标 (+1)）；后端与接送机原生自动取去程末段/返程首段，勿截断单段或改塞 extra_fields。未传字段自动保留原值。"""
         return _batch_upsert_master_guests_impl(
             ctx.deps,
             guests=guests,
