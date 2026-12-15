@@ -30,7 +30,7 @@ from store.net_guard import read_bounded, safe_urlopen
 logger = logging.getLogger("workdesk.llm_failover")
 
 DEFAULT_COOLDOWN_MINUTES = 20
-_RETRYABLE_STATUS_CODES = {401, 402, 403, 408, 429, 500, 502, 503, 504, 520, 521, 522, 524}
+_RETRYABLE_STATUS_CODES = {401, 402, 403, 404, 408, 429, 500, 502, 503, 504, 520, 521, 522, 524}
 _NON_TRIP_PATTERNS = (
     "context_length_exceeded",
     "maximum context length",
@@ -71,6 +71,10 @@ _TRIP_PATTERNS = (
     "dns",
     "eof",
     "connection reset",
+    "model_not_found",
+    "modelnotfounderror",
+    "not configured for any group",
+    "no available channel",
 )
 
 

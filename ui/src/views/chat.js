@@ -37,7 +37,11 @@ export function renderChatView() {
   const messages = activeThread ? (c.messagesByThread?.[activeThread.thread_id] || []) : [];
   const lanGuest = isLanGuest();
   const models = Array.isArray(c.models) && c.models.length > 0 ? c.models : ['gpt-4o-mini'];
-  const curModel = (activeThread && activeThread.model) || c.selectedModel || c.defaultModel || models[0];
+  const modelOptions = Array.isArray(c.modelOptions) && c.modelOptions.length > 0
+    ? c.modelOptions
+    : models.map((m) => ({ value: m, label: m }));
+  const candModel = c.selectedModel || (activeThread && activeThread.model) || c.defaultModel || models[0];
+  const curModel = models.includes(candModel) ? candModel : (models.includes(c.defaultModel) ? c.defaultModel : models[0]);
   const curEffort = (activeThread && activeThread.effort) || c.selectedEffort || 'balanced';
   const playbooks = Array.isArray(state.playbooks) ? state.playbooks : [];
   const attachments = Array.isArray(c.attachments) ? c.attachments : [];
@@ -528,7 +532,7 @@ export function renderChatView() {
             <div class="chat-bar-right">
               <label class="chat-ctrl-pill" title="切换模型">
                 <select class="chat-select" data-field="chat-model" aria-label="选择模型">
-                  ${models.map((m) => `<option value="${esc(m)}" ${m === curModel ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+                  ${modelOptions.map((opt) => `<option value="${esc(opt.value)}" ${opt.value === curModel ? 'selected' : ''}>${esc(opt.label)}</option>`).join('')}
                 </select>
               </label>
               <label class="chat-ctrl-pill" title="推理强度">

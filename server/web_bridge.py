@@ -827,13 +827,34 @@ class LocalWebBridge:
         return "__local_admin__", "管理员"
 
     def _get_chat_runtime_config(self) -> dict[str, Any]:
-        cfg = resolve_agent_llm_config(self.storage)
+        from agent_runtime import resolve_agent_llm_candidates
+        cfg = resolve_agent_llm_candidates(self.storage)
+        primary = cfg.get("primary") or cfg
+        fallback = cfg.get("fallback") or {}
+        models: list[str] = []
+        model_options: list[dict[str, str]] = []
+        has_fb = bool(fallback.get("configured"))
+        p_main = str(primary.get("main_model") or cfg.get("main_model") or "gpt-4o-mini").strip()
+        p_fast = str(primary.get("fast_model") or "").strip()
+        for m in list(dict.fromkeys([x for x in (p_main, p_fast) if x])):
+            val = f"primary::{m}" if has_fb else m
+            models.append(val)
+            model_options.append({"value": val, "label": f"主 · {m}" if has_fb else m, "slot": "primary"})
+        if has_fb:
+            fb_main = str(fallback.get("main_model") or "").strip()
+            fb_fast = str(fallback.get("fast_model") or "").strip()
+            for m in list(dict.fromkeys([x for x in (fb_main, fb_fast) if x])):
+                val = f"fallback::{m}"
+                models.append(val)
+                model_options.append({"value": val, "label": f"备 · {m}", "slot": "fallback"})
+        default_val = models[0] if models else p_main
         return {
             "base_url": cfg['base_url'],
             "api_key": cfg['api_key'],
             "api_configured": cfg['configured'],
-            "default_model": cfg['main_model'],
-            "models": list(dict.fromkeys([cfg['main_model'], cfg['fast_model']])),
+            "default_model": default_val,
+            "models": models,
+            "model_options": model_options,
         }
 
     def _build_project_context(self, project_id: str, sess: dict[str, Any]) -> str:
@@ -1465,7 +1486,7 @@ class LocalWebBridge:
                         self._send_json({
                             "ok": True,
                             "threads": threads,
-                            "models": rt_cfg["models"],
+                            "models": rt_cfg["models"], "model_options": rt_cfg.get("model_options", []),
                             "default_model": rt_cfg["default_model"],
                             "api_configured": rt_cfg["api_configured"],
                         }, status=200)

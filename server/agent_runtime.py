@@ -2603,34 +2603,56 @@ def _build_slot_llm_configs(storage: Any, *, requested_model: str = "", effort: 
     p_key = str(cfg.get("api_key") or os.environ.get("OPENAI_API_KEY") or "").strip()
     if p_key and not p_url:
         p_url = "https://api.openai.com/v1"
-    p_main = str(requested_model or cfg.get("model") or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
-    p_fast = str(cfg.get("fast_model") or os.environ.get("OPENAI_FAST_MODEL") or "").strip() or p_main
-    primary = {
-        "slot": "primary",
-        "configured": bool(p_url and p_key),
-        "base_url": p_url,
-        "api_key": p_key,
-        "model": p_fast if effort == "fast" else p_main,
-        "main_model": p_main,
-        "fast_model": p_fast,
-        "max_tool_steps": max_steps,
-    }
+    p_main_cfg = str(cfg.get("model") or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
+    p_fast_cfg = str(cfg.get("fast_model") or os.environ.get("OPENAI_FAST_MODEL") or "").strip() or p_main_cfg
 
     fb_enabled = bool(cfg.get("fallback_enabled", False))
     fb_url = str(cfg.get("fallback_base_url") or os.environ.get("OPENAI_FALLBACK_BASE_URL") or "").strip()
     fb_key = str(cfg.get("fallback_api_key") or os.environ.get("OPENAI_FALLBACK_API_KEY") or "").strip()
     if fb_key and not fb_url:
         fb_url = "https://api.openai.com/v1"
-    fb_main = str(cfg.get("fallback_model") or os.environ.get("OPENAI_FALLBACK_MODEL") or p_main or "gpt-4o-mini").strip()
-    fb_fast = str(cfg.get("fallback_fast_model") or os.environ.get("OPENAI_FALLBACK_FAST_MODEL") or "").strip() or fb_main
+    fb_main_cfg = str(cfg.get("fallback_model") or os.environ.get("OPENAI_FALLBACK_MODEL") or p_main_cfg or "gpt-4o-mini").strip()
+    fb_fast_cfg = str(cfg.get("fallback_fast_model") or os.environ.get("OPENAI_FALLBACK_FAST_MODEL") or "").strip() or fb_main_cfg
+
+    req = str(requested_model or "").strip()
+    prefer_fallback = False
+    p_chosen = p_fast_cfg if effort == "fast" else p_main_cfg
+    fb_chosen = fb_fast_cfg if effort == "fast" else fb_main_cfg
+    if req.startswith("fallback::"):
+        prefer_fallback = True
+        raw_req = req.split("::", 1)[1].strip()
+        if raw_req in {fb_main_cfg, fb_fast_cfg}:
+            fb_chosen = raw_req
+    elif req.startswith("primary::"):
+        raw_req = req.split("::", 1)[1].strip()
+        if raw_req in {p_main_cfg, p_fast_cfg}:
+            p_chosen = raw_req
+    elif req:
+        if req in {p_main_cfg, p_fast_cfg}:
+            p_chosen = req
+        elif req in {fb_main_cfg, fb_fast_cfg} and bool(fb_url and fb_key):
+            prefer_fallback = True
+            fb_chosen = req
+        # Otherwise req is a stale model from an older thread before provider switch: ignore it!
+
+    primary = {
+        "slot": "primary",
+        "configured": bool(p_url and p_key),
+        "base_url": p_url,
+        "api_key": p_key,
+        "model": p_chosen,
+        "main_model": p_main_cfg,
+        "fast_model": p_fast_cfg,
+        "max_tool_steps": max_steps,
+    }
     fallback = {
         "slot": "fallback",
         "configured": bool(fb_url and fb_key),
         "base_url": fb_url,
         "api_key": fb_key,
-        "model": fb_fast if effort == "fast" else fb_main,
-        "main_model": fb_main,
-        "fast_model": fb_fast,
+        "model": fb_chosen,
+        "main_model": fb_main_cfg,
+        "fast_model": fb_fast_cfg,
         "max_tool_steps": max_steps,
     }
     return {
@@ -2638,6 +2660,7 @@ def _build_slot_llm_configs(storage: Any, *, requested_model: str = "", effort: 
         "fallback": fallback,
         "fallback_enabled": fb_enabled,
         "failover_cooldown_minutes": cooldown_min,
+        "prefer_fallback": prefer_fallback,
     }
 
 
@@ -2645,12 +2668,17 @@ def resolve_agent_llm_candidates(storage: Any, *, requested_model: str = "", eff
     if storage is not None:
         LLM_CIRCUIT_BREAKER.attach_config_provider(lambda: _build_slot_llm_configs(storage))
     bundle = _build_slot_llm_configs(storage, requested_model=requested_model, effort=effort)
-    candidates = LLM_CIRCUIT_BREAKER.select_candidates(
-        primary=bundle["primary"],
-        fallback=bundle["fallback"],
-        failover_enabled=bundle["fallback_enabled"],
-        cooldown_minutes=bundle["failover_cooldown_minutes"],
-    )
+    if bundle.get("prefer_fallback") and bundle["fallback"].get("configured"):
+        candidates = [bundle["fallback"]]
+        if bundle["primary"].get("configured"):
+            candidates.append(bundle["primary"])
+    else:
+        candidates = LLM_CIRCUIT_BREAKER.select_candidates(
+            primary=bundle["primary"],
+            fallback=bundle["fallback"],
+            failover_enabled=bundle["fallback_enabled"],
+            cooldown_minutes=bundle["failover_cooldown_minutes"],
+        )
     active = candidates[0] if candidates else bundle["primary"]
     return {
         **active,

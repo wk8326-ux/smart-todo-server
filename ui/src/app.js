@@ -1490,7 +1490,11 @@ document.addEventListener('click', async (ev) => {
       if (found) {
         state.chat.activeScope = found.scope || 'ephemeral';
         state.chat.activeProjectId = found.project_id || '';
-        if (found.model) state.chat.selectedModel = found.model;
+        if (found.model && Array.isArray(state.chat.models) && state.chat.models.includes(found.model)) {
+          state.chat.selectedModel = found.model;
+        } else if (state.chat.defaultModel) {
+          state.chat.selectedModel = state.chat.defaultModel;
+        }
         if (found.effort) state.chat.selectedEffort = found.effort;
         if (found.project_id) state.sidebarProjectExpanded[found.project_id] = true;
       }
@@ -8739,6 +8743,11 @@ async function loadChatThreads() {
     if (Array.isArray(data.models) && data.models.length > 0) {
       state.chat.models = data.models;
     }
+    if (Array.isArray(data.model_options) && data.model_options.length > 0) {
+      state.chat.modelOptions = data.model_options;
+    } else if (Array.isArray(data.models)) {
+      state.chat.modelOptions = data.models.map((m) => ({ value: m, label: m }));
+    }
     if (data.default_model) {
       state.chat.defaultModel = data.default_model;
       if (!state.chat.selectedModel || (Array.isArray(data.models) && data.models.length > 0 && !data.models.includes(state.chat.selectedModel))) {
@@ -8863,7 +8872,7 @@ async function sendChatMessage() {
         project_id: state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '',
         content,
         attachments,
-        model: state.chat.selectedModel || state.chat.defaultModel || 'gpt-4o-mini',
+        model: (Array.isArray(state.chat.models) && state.chat.models.includes(state.chat.selectedModel)) ? state.chat.selectedModel : (state.chat.defaultModel || 'gpt-4o-mini'),
         effort: state.chat.selectedEffort || 'balanced',
       }),
     });

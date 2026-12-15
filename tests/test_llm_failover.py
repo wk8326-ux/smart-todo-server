@@ -27,6 +27,7 @@ def test_channel_failure_classification() -> None:
     assert is_channel_failure(_FakeHTTPError(400, "maximum context length exceeded")) is False
     # 400 explicit billing/quota SHOULD trip
     assert is_channel_failure(_FakeHTTPError(400, "insufficient_quota")) is True
+    assert is_channel_failure(_FakeHTTPError(404, "Model deepseek-ai/DeepSeek-V4.1-Flash is not configured for any group")) is True
 
 
 def test_circuit_breaker_20min_cooldown_and_auto_probe() -> None:
@@ -111,8 +112,33 @@ def test_storage_fallback_config_roundtrip() -> None:
         assert pub2["failover_cooldown_minutes"] == 25
 
 
+
+def test_stale_thread_model_and_fallback_selection() -> None:
+    from agent_runtime import resolve_agent_llm_candidates
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td))
+        st.save_prompt_optimizer_config(
+            base_url="https://llmhost.net/v1",
+            api_key="sk-primary-1234",
+            model="deepseek-v4.1-flash",
+            fallback_enabled=True,
+            fallback_base_url="https://backup.example/v1",
+            fallback_api_key="sk-backup-5678",
+            fallback_model="deepseek-chat",
+        )
+        # Stale model from an old thread must be ignored, using primary's configured model
+        res = resolve_agent_llm_candidates(st, requested_model="deepseek-ai/DeepSeek-V4.1-Flash")
+        assert res["slot"] == "primary"
+        assert res["model"] == "deepseek-v4.1-flash"
+        assert [c["slot"] for c in res["candidates"]] == ["primary", "fallback"]
+        # Explicit fallback selection routes to fallback first
+        res_fb = resolve_agent_llm_candidates(st, requested_model="fallback::deepseek-chat")
+        assert res_fb["slot"] == "fallback"
+        assert res_fb["model"] == "deepseek-chat"
+
 if __name__ == "__main__":
     test_channel_failure_classification()
     test_circuit_breaker_20min_cooldown_and_auto_probe()
     test_storage_fallback_config_roundtrip()
+    test_stale_thread_model_and_fallback_selection()
     print("LLM_FAILOVER_ALL_TESTS_OK")
