@@ -2410,14 +2410,17 @@ export function renderLogisticsSubView(project, activeTab) {
                         <div class="trp-cluster-id">
                           <strong class="trp-code tabular">${esc(cl.code)}</strong>
                           <span class="trp-date tabular">${esc(cl.date)}</span>
-                          ${cl.time ? `<span class="trp-time tabular">${esc(cl.time)}</span>` : ''}
                         </div>
                         <div class="trp-cluster-badges tabular">
                           <span class="trp-cnt-pill">${cl.items.length} 人</span>
                           <span class="trp-tf-pill ${tfAssigned === cl.items.length ? 'is-ok' : 'is-warn'}">${tfLabel} ${tfAssigned}/${cl.items.length}</span>
                         </div>
                       </div>
-                      ${cl.route ? `<div class="trp-route">${esc(cl.route)}</div>` : ''}
+                      ${(() => {
+                        const cleanTime = cl.time && cl.time !== cl.date ? cl.time : '';
+                        const metaParts = [cleanTime, cl.route].filter(Boolean);
+                        return `<div class="trp-route tabular">${metaParts.length ? esc(metaParts.join(' · ')) : '&nbsp;'}</div>`;
+                      })()}
                       <div class="trp-chip-list">
                         ${visibleItems.map((r) => `
                           <button

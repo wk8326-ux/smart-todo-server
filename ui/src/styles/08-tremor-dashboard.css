@@ -124,18 +124,20 @@
 .trp-pending-head strong { margin-right: 8px; }
 .trp-cluster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 12px;
-  align-items: start;
+  align-items: stretch;
 }
 .trp-cluster-card {
   border: 1px solid var(--border);
   background: var(--bg-card);
   border-radius: 12px;
-  padding: 13px 14px;
+  padding: 14px 15px;
+  height: 224px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
 }
 .trp-cluster-card.is-conflict {
   border-color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--border));
@@ -145,39 +147,55 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 .trp-cluster-id {
   display: flex;
   align-items: baseline;
   gap: 7px;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 .trp-code {
   font-size: 14px;
   color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .trp-date, .trp-time {
   font-size: 12px;
   color: var(--text-3);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .trp-cluster-badges {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .trp-cnt-pill {
   font-size: 11px;
-  padding: 2px 7px;
+  line-height: 1.4;
+  padding: 2px 8px;
   border-radius: 999px;
   background: var(--bg-elevated);
   color: var(--text-1);
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .trp-tf-pill {
   font-size: 11px;
-  padding: 2px 7px;
+  line-height: 1.4;
+  padding: 2px 8px;
   border-radius: 999px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .trp-tf-pill.is-ok {
   background: color-mix(in srgb, var(--done, #10b981) 14%, transparent);
@@ -189,12 +207,23 @@
 }
 .trp-route {
   font-size: 12px;
-  color: var(--text-2);
+  line-height: 1.3;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .trp-chip-list {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
+}
+.trp-cluster-card .trp-chip-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .trp-guest-chip {
   display: inline-flex;
@@ -418,7 +447,8 @@
 
 /* Flight Cluster Overflow Bar & Per-Flight Roster Drawer */
 .trp-cluster-more {
-  margin-top: 2px;
+  margin-top: auto;
+  flex-shrink: 0;
   width: 100%;
   padding: 7px 10px;
   border: 0;
