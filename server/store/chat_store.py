@@ -167,6 +167,37 @@ class ChatStore:
                 )
                 conn.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS agent_turn_logs (
+                        turn_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL DEFAULT '',
+                        account_id TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        user_prompt_preview TEXT NOT NULL DEFAULT '',
+                        model TEXT NOT NULL DEFAULT '',
+                        slot TEXT NOT NULL DEFAULT 'primary',
+                        failover_switched INTEGER NOT NULL DEFAULT 0,
+                        effort TEXT NOT NULL DEFAULT 'balanced',
+                        tool_count INTEGER NOT NULL DEFAULT 0,
+                        tool_names_json TEXT NOT NULL DEFAULT '[]',
+                        input_tokens INTEGER NOT NULL DEFAULT 0,
+                        output_tokens INTEGER NOT NULL DEFAULT 0,
+                        cached_tokens INTEGER NOT NULL DEFAULT 0,
+                        latency_ms INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'done',
+                        error_code TEXT NOT NULL DEFAULT '',
+                        error_msg TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_turn_logs_created ON agent_turn_logs(created_at DESC)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_turn_logs_status ON agent_turn_logs(status, created_at DESC)"
+                )
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS reconcile_jobs (
                         job_id TEXT PRIMARY KEY,
                         thread_id TEXT NOT NULL DEFAULT '',
@@ -937,6 +968,160 @@ class ChatStore:
         with self._lock, self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+    def record_turn_log(
+        self,
+        *,
+        turn_id: str,
+        thread_id: str = "",
+        account_id: str = "",
+        project_id: str = "",
+        user_prompt_preview: str = "",
+        model: str = "",
+        slot: str = "primary",
+        failover_switched: bool = False,
+        effort: str = "balanced",
+        tool_names: list[str] | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
+        latency_ms: int = 0,
+        status: str = "done",
+        error_code: str = "",
+        error_msg: str = "",
+    ) -> str:
+        import re as _re
+        now = int(time.time())
+        tid = str(turn_id or f"turn_{now}_{secrets.token_hex(4)}")[:80]
+        masked_prompt = _re.sub(r"\b1[3-9]\d{9}\b", "1**********", str(user_prompt_preview or ""))
+        masked_prompt = _re.sub(r"\b\d{17}[\dXx]\b", "******************", masked_prompt)[:240]
+        tnames = [str(x)[:64] for x in (tool_names or []) if x]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO agent_turn_logs
+                   (turn_id, thread_id, account_id, project_id, user_prompt_preview,
+                    model, slot, failover_switched, effort, tool_count, tool_names_json,
+                    input_tokens, output_tokens, cached_tokens, latency_ms,
+                    status, error_code, error_msg, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    tid,
+                    str(thread_id or "")[:80],
+                    str(account_id or "")[:80],
+                    str(project_id or "")[:80],
+                    masked_prompt,
+                    str(model or "")[:120],
+                    str(slot or "primary")[:24],
+                    1 if failover_switched else 0,
+                    str(effort or "balanced")[:24],
+                    len(tnames),
+                    json.dumps(tnames, ensure_ascii=False),
+                    max(0, int(input_tokens or 0)),
+                    max(0, int(output_tokens or 0)),
+                    max(0, int(cached_tokens or 0)),
+                    max(0, int(latency_ms or 0)),
+                    str(status or "done")[:32],
+                    str(error_code or "")[:64],
+                    str(error_msg or "")[:300],
+                    now,
+                ),
+            )
+        return tid
+
+    def get_agent_observability_report(
+        self,
+        *,
+        days: int = 7,
+        status: str = "all",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        days_n = max(1, min(int(days or 7), 90))
+        lim = max(1, min(int(limit or 100), 500))
+        since_ts = int(time.time()) - days_n * 86400
+        clauses = ["created_at >= ?"]
+        params: list[Any] = [since_ts]
+        st_f = str(status or "all").strip().lower()
+        if st_f and st_f != "all":
+            if st_f == "error":
+                clauses.append("status != 'done'")
+            else:
+                clauses.append("status = ?")
+                params.append(st_f)
+        where = "WHERE " + " AND ".join(clauses)
+        with self._lock, self._connect() as conn:
+            turn_rows = conn.execute(
+                f"SELECT * FROM agent_turn_logs {where} ORDER BY created_at DESC LIMIT ?",
+                [*params, lim],
+            ).fetchall()
+            agg_row = conn.execute(
+                """SELECT
+                     COUNT(*) AS total_turns,
+                     SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS success_turns,
+                     SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END) AS error_turns,
+                     SUM(CASE WHEN failover_switched = 1 THEN 1 ELSE 0 END) AS failover_turns,
+                     AVG(tool_count) AS avg_tools,
+                     AVG(latency_ms) AS avg_latency_ms,
+                     SUM(input_tokens) AS sum_in,
+                     SUM(output_tokens) AS sum_out,
+                     SUM(cached_tokens) AS sum_cached
+                   FROM agent_turn_logs WHERE created_at >= ?""",
+                (since_ts,),
+            ).fetchone()
+            tool_rows = conn.execute(
+                """SELECT
+                     tool_name,
+                     COUNT(*) AS calls,
+                     SUM(is_error) AS errors,
+                     ROUND(AVG(latency_ms), 1) AS avg_ms,
+                     ROUND(AVG(result_bytes), 0) AS avg_bytes
+                   FROM agent_tool_traces
+                   WHERE created_at >= ?
+                   GROUP BY tool_name
+                   ORDER BY calls DESC
+                   LIMIT 20""",
+                (since_ts,),
+            ).fetchall()
+            turn_ids = [str(r["turn_id"]) for r in turn_rows]
+            traces_by_turn: dict[str, list[dict[str, Any]]] = {}
+            if turn_ids:
+                ph = ",".join("?" for _ in turn_ids)
+                tr_rows = conn.execute(
+                    f"SELECT * FROM agent_tool_traces WHERE turn_id IN ({ph}) ORDER BY created_at ASC",
+                    turn_ids,
+                ).fetchall()
+                for tr in tr_rows:
+                    d = dict(tr)
+                    traces_by_turn.setdefault(str(d.get("turn_id") or ""), []).append(d)
+
+        sum_in = int((agg_row["sum_in"] if agg_row else 0) or 0)
+        sum_cached = int((agg_row["sum_cached"] if agg_row else 0) or 0)
+        turns_out = []
+        for r in turn_rows:
+            d = dict(r)
+            try:
+                d["tool_names"] = json.loads(d.pop("tool_names_json", "[]") or "[]")
+            except Exception:
+                d["tool_names"] = []
+            d["tool_traces"] = traces_by_turn.get(str(d["turn_id"]), [])
+            turns_out.append(d)
+
+        return {
+            "days": days_n,
+            "summary": {
+                "total_turns": int((agg_row["total_turns"] if agg_row else 0) or 0),
+                "success_turns": int((agg_row["success_turns"] if agg_row else 0) or 0),
+                "error_turns": int((agg_row["error_turns"] if agg_row else 0) or 0),
+                "failover_turns": int((agg_row["failover_turns"] if agg_row else 0) or 0),
+                "avg_tools_per_turn": round(float((agg_row["avg_tools"] if agg_row else 0) or 0.0), 2),
+                "avg_latency_ms": int(round(float((agg_row["avg_latency_ms"] if agg_row else 0) or 0.0))),
+                "total_input_tokens": sum_in,
+                "total_output_tokens": int((agg_row["sum_out"] if agg_row else 0) or 0),
+                "total_cached_tokens": sum_cached,
+                "cache_hit_rate": round(sum_cached / sum_in, 4) if sum_in > 0 else 0.0,
+            },
+            "top_tools": [dict(r) for r in tool_rows],
+            "turns": turns_out,
+        }
 
     # ------------------------------------------------------------------
     # Reconcile Staging Jobs (Snapshot Handle + Natural Idempotency)

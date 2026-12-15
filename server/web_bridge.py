@@ -1569,6 +1569,44 @@ class LocalWebBridge:
                             self._send_json({'error': str(exc)}, status=400)
                         return
 
+                    if parsed.path == '/api/ops/agent-traces':
+                        sess_tr = self._resolve_session()
+                        if not sess_tr['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        if not sess_tr['is_admin']:
+                            self._send_json({'error': '仅管理员可导出 Agent 运行日志'}, status=403)
+                            return
+                        if bridge.chat_store is None or not hasattr(bridge.chat_store, 'get_agent_observability_report'):
+                            self._send_json({'error': '聊天日志存储未就绪'}, status=503)
+                            return
+                        qs_tr = parse_qs(parsed.query)
+                        try:
+                            days_tr = int((qs_tr.get('days') or ['7'])[0] or 7)
+                        except ValueError:
+                            days_tr = 7
+                        try:
+                            limit_tr = int((qs_tr.get('limit') or ['100'])[0] or 100)
+                        except ValueError:
+                            limit_tr = 100
+                        status_tr = str((qs_tr.get('status') or ['all'])[0] or 'all').strip()
+                        fmt_tr = str((qs_tr.get('format') or ['json'])[0] or 'json').strip().lower()
+                        report = bridge.chat_store.get_agent_observability_report(
+                            days=days_tr, status=status_tr, limit=limit_tr
+                        )
+                        if fmt_tr == 'jsonl':
+                            lines = [json.dumps(t, ensure_ascii=False) for t in (report.get('turns') or [])]
+                            body_bytes = ('\n'.join(lines) + ('\n' if lines else '')).encode('utf-8')
+                            self.send_response(200)
+                            self.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
+                            self.send_header('Content-Disposition', 'attachment; filename="agent_traces.jsonl"')
+                            self.send_header('Content-Length', str(len(body_bytes)))
+                            self.end_headers()
+                            self.wfile.write(body_bytes)
+                            return
+                        self._send_json({'ok': True, **report}, status=200)
+                        return
+
                     if parsed.path == '/api/business/capabilities':
                         sess_b = self._resolve_session()
                         if not sess_b['authenticated']:

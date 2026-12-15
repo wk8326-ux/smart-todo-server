@@ -837,7 +837,10 @@ def _submit_agent_plan(deps, pid, kind, data, notification_mode='notify'):
         'row_count': row_cnt,
         'summary': plan.get('review_reasons') or [],
     })
-    return {'plan':plan,'message':'已执行并同步' if plan['status']=='applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改'}
+    res_out = {'plan':plan,'message':'已执行并同步' if plan['status']=='applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改'}
+    if isinstance(plan.get('board_counts'), dict):
+        res_out['board_counts'] = plan['board_counts']
+    return res_out
 
 
 
@@ -1286,6 +1289,7 @@ def _apply_reconcile_job_impl(
     total_applied = 0
     total_skipped = 0
     needs_review_plans: list[dict[str, Any]] = []
+    last_board_counts: dict[str, Any] = {}
     chunk_size = 200
     for i in range(0, len(target_guests), chunk_size):
         chunk = target_guests[i : i + chunk_size]
@@ -1311,6 +1315,8 @@ def _apply_reconcile_job_impl(
             needs_review_plans.append({"plan_id": pid_out, "status": p_status or "pending", "count": len(chunk)})
         else:
             total_applied += int(res.get("updated_count") or len(chunk))
+            if isinstance(res.get("board_counts"), dict):
+                last_board_counts = res["board_counts"]
         total_skipped += int(res.get("skipped_count") or len(res.get("skipped") or []))
 
     if needs_review_plans:
@@ -1339,6 +1345,7 @@ def _apply_reconcile_job_impl(
         "skipped_invalid_count": total_skipped,
         "plan_ids": plan_ids,
         "sample_updated_names": [g.get("name", "") for g in target_guests[:8]],
+        "board_counts": last_board_counts,
     }
     deps.chat_store.mark_reconcile_job_applied(jid, result=final_result)
     return final_result
@@ -1349,21 +1356,193 @@ def _get_module_summary_impl(
     *,
     module: str,
     date: str = "",
+    category: str = "all",
+    include_details: bool = False,
+    limit: int = 15,
     project_id: str = "",
 ) -> dict[str, Any]:
-    """Compact, high-signal read-only summary for transfers or meals modules."""
+    """Unified, high-signal read-only summary across overview, trips, transfers, rooms, meals, and exceptions."""
     _ensure_active(deps)
     pid, err = _resolve_project_id(deps, project_id)
     if err:
         return {"error": err}
     mod = str(module or "").strip().lower()
-    if mod not in {"transfers", "meals"}:
-        return {"error": "module 仅支持 'transfers'（接送机）或 'meals'（餐食排桌）"}
+    valid_mods = {"overview", "trips", "transfers", "rooms", "meals", "exceptions"}
+    if mod not in valid_mods:
+        return {"error": f"module 仅支持 {', '.join(sorted(valid_mods))}"}
+
+    if mod == "overview":
+        if _perm_level(deps, "overview") == "none" and _perm_level(deps, "trips") == "none" and _perm_level(deps, "rooms") == "none":
+            return {"error": "权限不足：当前账号无权查看该项目总览"}
+        board = deps.storage.get_logistics_board(pid)
+        if not isinstance(board, dict):
+            return {"error": "未找到项目业务数据"}
+        filtered = _filter_board_for_deps(board, deps)
+        pending_cr = 0
+        if deps.chat_store is not None:
+            try:
+                pending_cr = len(deps.chat_store.list_change_requests(project_id=pid, status="pending", limit=200))
+            except Exception:
+                pending_cr = 0
+        dash = build_project_dashboard(filtered, project_id=pid, pending_collab_count=pending_cr)
+        task = _get_project_task(deps.storage, pid)
+        ref_tables = [
+            {"name": rt["name"], "usage": rt["usage"], "available": bool(rt.get("path"))}
+            for rt in _list_project_reference_tables(deps.storage, pid)
+        ] if not _allowed_hotel_set(deps) else []
+        return {
+            "module": "overview",
+            "project_id": pid,
+            "project_title": str((task or {}).get("title") or pid),
+            "kpi": dash.get("kpi") or {},
+            "hotels": (dash.get("hotels") or [])[:12],
+            "diet_summary": (dash.get("diet_summary") or [])[:12],
+            "reference_tables": ref_tables,
+            "hotel_scoped": bool(_allowed_hotel_set(deps)),
+        }
+
+    if mod == "rooms":
+        try:
+            require_business(deps.account, pid, "rooms.read", is_admin=deps.is_admin)
+        except (ValueError, PermissionError) as exc:
+            return {"error": str(exc)}
+        b = _filter_board_for_deps(deps.storage.get_logistics_board(pid) or {}, deps)
+        guests = b.get("guests") or []
+        rooms = b.get("rooms") or []
+        stays = b.get("room_stays") or []
+        if include_details:
+            windows, _ = deps.storage.logistics._compute_guest_trip_windows(guests, b.get("trips") or [], stays)
+            return {
+                "module": "rooms",
+                "hotels": b.get("hotels_config") or [],
+                "rooms": [
+                    {k: r.get(k) for k in ("room_id", "hotel_id", "hotel_name", "room_type", "room_type_id", "room_no", "capacity", "extra_cap", "locked")}
+                    for r in rooms
+                ],
+                "stays": [
+                    {k: s.get(k) for k in ("stay_id", "guest_id", "room_id", "check_in", "check_out", "status")}
+                    for s in stays
+                ],
+                "guests": [
+                    {k: g.get(k) for k in ("guest_id", "name", "dept", "gender", "is_staff", "attendance_status", "assigned_hotel_id")}
+                    for g in guests
+                ],
+                "windows": windows,
+                "closed_days": b.get("closed_days") or [],
+                "closed_days_by_hotel": b.get("closed_days_by_hotel") or {},
+                "count": len(guests),
+            }
+        assigned_gids = {str(s.get("guest_id") or "") for s in stays if str(s.get("status") or "") != "cancelled" and s.get("guest_id")}
+        by_hotel: dict[str, dict[str, Any]] = {}
+        for rm in rooms:
+            hname = str(rm.get("hotel_name") or rm.get("hotel_id") or "未命名酒店")
+            entry = by_hotel.setdefault(hname, {"hotel": hname, "rooms": 0, "capacity": 0, "occupied": 0})
+            entry["rooms"] += 1
+            entry["capacity"] += int(rm.get("capacity") or 0) + int(rm.get("extra_cap") or 0)
+            entry["occupied"] += len([sl for sl in (rm.get("slots") or []) if isinstance(sl, dict) and sl.get("guest_id")])
+        return {
+            "module": "rooms",
+            "total_guests": len(guests),
+            "assigned_guests": len(assigned_gids),
+            "unassigned_guests": max(0, len(guests) - len(assigned_gids)),
+            "hotels": list(by_hotel.values())[:20],
+            "closed_days": b.get("closed_days") or [],
+            "hint": "如需排房细节（完整房间列表、住宿段与行程窗），请传 include_details=True",
+        }
+
+    if mod == "exceptions":
+        board = deps.storage.get_logistics_board(pid)
+        if not isinstance(board, dict):
+            return {"error": "未找到项目业务数据"}
+        filtered = _filter_board_for_deps(board, deps)
+        cat = str(category or "all").strip().lower()
+        lim = max(1, min(int(limit or 15), 30))
+        res: dict[str, Any] = {"module": "exceptions", "project_id": pid}
+        if cat in {"all", "conflicts"}:
+            cfs = filtered.get("conflicts") or []
+            res["conflicts_total"] = len(cfs)
+            res["conflicts"] = [
+                {
+                    "type": c.get("type") or c.get("kind"),
+                    "severity": c.get("severity"),
+                    "guest": c.get("guest_name") or c.get("name"),
+                    "desc": c.get("desc") or c.get("message"),
+                }
+                for c in cfs[:lim]
+                if isinstance(c, dict)
+            ]
+        if cat in {"all", "field_reports"}:
+            reps = [r for r in (filtered.get("field_reports") or []) if isinstance(r, dict) and r.get("status") == "pending"]
+            res["field_reports_pending"] = len(reps)
+            res["field_reports"] = [
+                {
+                    "guest": r.get("guest_name"),
+                    "category": r.get("category"),
+                    "note": str(r.get("note") or "")[:160],
+                }
+                for r in reps[:lim]
+            ]
+        if cat in {"all", "pending_approvals"} and deps.chat_store is not None:
+            reqs = deps.chat_store.list_change_requests(project_id=pid, status="pending", limit=lim)
+            res["pending_approvals_total"] = len(reqs)
+            res["pending_approvals"] = [
+                {
+                    "req_id": r.get("req_id"),
+                    "target_entity": r.get("target_entity"),
+                    "summary": r.get("summary"),
+                    "impact_level": r.get("impact_level"),
+                    "affected_modules": r.get("affected_modules"),
+                }
+                for r in reqs
+            ]
+        return res
+
     if _perm_level(deps, mod) == "none" and _perm_level(deps, "overview") == "none":
         return {"error": f"权限不足：当前账号无权查看 {mod} 模块"}
 
     board = _filter_board_for_deps(deps.storage.get_logistics_board(pid) or {}, deps)
     date_f = str(date or "").strip()
+
+    if mod == "trips":
+        trips = board.get("trips") or []
+        guests = board.get("guests") or []
+        arr_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+        dep_buckets: dict[tuple[str, str], dict[str, Any]] = {}
+        has_arr: set[str] = set()
+        has_dep: set[str] = set()
+        for tr in trips:
+            if str(tr.get("status") or "active") == "cancelled":
+                continue
+            d_str = str(tr.get("trip_date") or "").strip()
+            if date_f and d_str != date_f:
+                continue
+            direction = str(tr.get("direction") or "arrival")
+            code = str(tr.get("transport_no") or "待定").strip()
+            gid = str(tr.get("guest_id") or "")
+            t_time = str(tr.get("trip_time") or tr.get("eta") or "").strip()
+            route = str(tr.get("route") or "").strip()
+            target = dep_buckets if direction == "departure" else arr_buckets
+            if gid:
+                (has_dep if direction == "departure" else has_arr).add(gid)
+            b = target.setdefault((d_str, code), {
+                "date": d_str,
+                "transport_no": code,
+                "time": t_time,
+                "route": route,
+                "guest_count": 0,
+            })
+            b["guest_count"] += 1
+        arr_sorted = sorted(arr_buckets.values(), key=lambda x: (-x["guest_count"], x["date"], x["transport_no"]))
+        dep_sorted = sorted(dep_buckets.values(), key=lambda x: (-x["guest_count"], x["date"], x["transport_no"]))
+        return {
+            "module": "trips",
+            "date_filter": date_f,
+            "total_guests": len(guests),
+            "arrival_ready": len(has_arr),
+            "departure_ready": len(has_dep),
+            "arrival_flights": arr_sorted[:40],
+            "departure_flights": dep_sorted[:40],
+        }
 
     if mod == "transfers":
         trips = board.get("trips") or []
@@ -1436,7 +1615,6 @@ def _get_module_summary_impl(
         "table_count": len(tables_out),
         "tables": tables_out[:80],
     }
-
 
 def _batch_upsert_master_guests_impl(
     deps: WorkdeskAgentDeps,
@@ -1585,6 +1763,7 @@ def _batch_upsert_master_guests_impl(
             "plan_id": plan.get("id", ""),
             "plan_status": plan.get("status", ""),
             "requires_review": bool(plan.get("requires_review")),
+            "board_counts": plan.get("board_counts") or {},
             "message": f"本批共处理 {len(valid_rows)} 人（跳过 {len(skipped)} 人）：{plan_res.get('message', '')}",
         }
     except (ValueError, PermissionError) as exc:
@@ -1597,24 +1776,6 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         instructions=_STATIC_SYSTEM_PROMPT,
         retries=1,
     )
-
-    @agent.tool
-    def get_accommodation_context(ctx: RunContext[WorkdeskAgentDeps], project_id: str = '') -> dict[str, Any]:
-        """获取完整授权住宿库存、有效住宿段、人员类型及住宿需求；禁止仅按当天空房推断全程可住。"""
-        d=ctx.deps
-        pid,err=_resolve_project_id(d,project_id)
-        if err: return {'error':err}
-        try:
-            require_business(d.account,pid,'rooms.read',is_admin=d.is_admin)
-            b=_filter_board_for_deps(d.storage.get_logistics_board(pid),d)
-            guests=b.get('guests') or []
-            windows,_=d.storage.logistics._compute_guest_trip_windows(guests,b.get('trips') or [],b.get('room_stays') or [])
-            return {'hotels':b.get('hotels_config') or [],'rooms':[{k:r.get(k) for k in ('room_id','hotel_id','hotel_name','room_type','room_type_id','room_no','capacity','extra_cap','locked')} for r in b.get('rooms') or []],
-                    'stays':[{k:s.get(k) for k in ('stay_id','guest_id','room_id','check_in','check_out','status')} for s in b.get('room_stays') or []],
-                    'guests':[{k:g.get(k) for k in ('guest_id','name','dept','gender','is_staff','attendance_status','assigned_hotel_id')} for g in guests],
-                    'windows':windows,'closed_days':b.get('closed_days') or [],'closed_days_by_hotel':b.get('closed_days_by_hotel') or {},'count':len(guests)}
-        except (ValueError,PermissionError) as exc:
-            return {'error':str(exc)}
 
     @agent.tool
     def prepare_business_plan(ctx: RunContext[WorkdeskAgentDeps], kind: str, data: dict[str, Any], project_id: str = '', notification_mode: str = 'notify') -> dict[str, Any]:
@@ -1647,51 +1808,21 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             return {'error':str(exc)}
 
     @agent.tool
-    def get_project_overview(ctx: RunContext[WorkdeskAgentDeps], project_id: str = "") -> dict[str, Any]:
-        """获取当前项目的确定性态势总览（总人数、航班就绪率、分房率、餐食、冲突与待审批数）。"""
-        deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
-        if err:
-            return {"error": err}
-        if _perm_level(deps, "overview") == "none" and _perm_level(deps, "trips") == "none" and _perm_level(deps, "rooms") == "none":
-            return {"error": "权限不足：当前账号无权查看该项目总览"}
-        board = deps.storage.get_logistics_board(pid)
-        if not isinstance(board, dict):
-            return {"error": "未找到项目业务数据"}
-        filtered = _filter_board_for_deps(board, deps)
-        pending_cr = 0
-        if deps.chat_store is not None:
-            try:
-                pending_cr = len(deps.chat_store.list_change_requests(project_id=pid, status="pending", limit=200))
-            except Exception:
-                pending_cr = 0
-        dash = build_project_dashboard(filtered, project_id=pid, pending_collab_count=pending_cr)
-        task = _get_project_task(deps.storage, pid)
-        ref_tables = [
-            {"name": rt["name"], "usage": rt["usage"], "available": bool(rt.get("path"))}
-            for rt in _list_project_reference_tables(deps.storage, pid)
-        ] if not _allowed_hotel_set(deps) else []
-        return {
-            "project_id": pid,
-            "project_title": str((task or {}).get("title") or pid),
-            "kpi": dash.get("kpi") or {},
-            "hotels": (dash.get("hotels") or [])[:12],
-            "diet_summary": (dash.get("diet_summary") or [])[:12],
-            "reference_tables": ref_tables,
-            "hotel_scoped": bool(_allowed_hotel_set(deps)),
-        }
-
-    @agent.tool
     def search_guests(
         ctx: RunContext[WorkdeskAgentDeps],
         query: str = "",
         filter_issue: str = "all",
         names: list[str] | None = None,
+        group_by: str = "",
+        response_format: str = "concise",
         offset: int = 0,
         limit: int = 30,
         project_id: str = "",
     ) -> dict[str, Any]:
-        """检索或列出汇总表人员名单（单次最多 200 人，支持 offset 翻页与 names 批量查，含 extra_fields 与航班/分房信息；已脱敏手机号与证件号）。filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。"""
+        """检索、统计或列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
+        - filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。
+        - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行，查大部队航班或部门分布首选）。
+        - response_format 可选: concise（默认紧凑摘要，省 Token）或 detailed（含完整行程对象与冲突标记）。"""
         deps = ctx.deps
         pid, err = _resolve_project_id(deps, project_id)
         if err:
@@ -1707,22 +1838,33 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         rooms = filtered.get("rooms") or []
         conflicts = filtered.get("conflicts") or []
 
+        total_active_guests = len(guests)
+        staff_count = sum(1 for g in guests if int(g.get("is_staff") or 0) == 1)
+        client_count = max(0, total_active_guests - staff_count)
+
         trip_by_gid: dict[str, list[dict[str, Any]]] = {}
         for tr in trips:
             gid = str(tr.get("guest_id") or "")
             if gid:
                 trip_by_gid.setdefault(gid, []).append(tr)
         room_by_gid: dict[str, str] = {}
+        hotel_by_gid: dict[str, str] = {}
         for rm in rooms:
-            label = f"{rm.get('hotel_name') or ''} {rm.get('room_no') or rm.get('room_type') or ''}".strip()
+            hname = str(rm.get("hotel_name") or "").strip()
+            label = f"{hname} {rm.get('room_no') or rm.get('room_type') or ''}".strip()
             for sl in rm.get("slots") or []:
                 if isinstance(sl, dict) and sl.get("guest_id"):
-                    room_by_gid[str(sl["guest_id"])] = label
+                    sl_gid = str(sl["guest_id"])
+                    room_by_gid[sl_gid] = label
+                    if hname:
+                        hotel_by_gid[sl_gid] = hname
         conflict_gids = {str(c.get("guest_id") or "") for c in conflicts if isinstance(c, dict) and c.get("guest_id")}
 
         q = str(query or "").strip().lower()
         name_set = {re.sub(r"\s+", "", str(n or "")).lower() for n in (names or []) if str(n or "").strip()}
         fi = str(filter_issue or "all").strip().lower()
+        gb = str(group_by or "").strip().lower()
+        rf = str(response_format or "concise").strip().lower()
         off = max(0, int(offset or 0))
         lim = max(1, min(int(limit or 30), 100))
         can_trips = _perm_level(deps, "trips") != "none" or _perm_level(deps, "overview") != "none"
@@ -1770,8 +1912,55 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                     continue
             matched_raw.append(g)
 
+        if gb:
+            allowed_gb = {"arr_flight", "dep_flight", "dept", "hotel", "is_staff", "attendance_status", "vip_level"}
+            if gb not in allowed_gb:
+                return {"error": f"不支持的 group_by 维度：{gb}；可选: {', '.join(sorted(allowed_gb))}"}
+            groups_map: dict[str, dict[str, Any]] = {}
+            for g in matched_raw:
+                gid = str(g.get("guest_id") or g.get("id") or "")
+                gname = str(g.get("name") or "")
+                key = "未填写"
+                if gb == "dept":
+                    key = str(g.get("dept") or "").strip() or "未填部门"
+                elif gb == "hotel":
+                    key = hotel_by_gid.get(gid) or str(g.get("assigned_hotel_id") or "").strip() or "待分房"
+                elif gb == "is_staff":
+                    key = "工作人员" if int(g.get("is_staff") or 0) == 1 else "客户/嘉宾"
+                elif gb == "attendance_status":
+                    key = str(g.get("attendance_status") or "confirmed").strip() or "confirmed"
+                elif gb == "vip_level":
+                    key = str(g.get("vip_level") or "").strip() or "普通"
+                elif gb in {"arr_flight", "dep_flight"}:
+                    want_dir = "departure" if gb == "dep_flight" else "arrival"
+                    t_match = next(
+                        (t for t in (trip_by_gid.get(gid) or []) if str(t.get("direction") or "arrival") == want_dir and str(t.get("status") or "active") != "cancelled"),
+                        None,
+                    )
+                    if t_match:
+                        d_s = str(t_match.get("trip_date") or "").strip()
+                        no_s = str(t_match.get("transport_no") or "").strip()
+                        tm_s = str(t_match.get("trip_time") or t_match.get("eta") or "").strip()
+                        key = " ".join(p for p in (no_s or "待定", d_s, tm_s) if p).strip()
+                    else:
+                        key = "未填行程"
+                bucket = groups_map.setdefault(key, {"key": key, "count": 0, "sample_names": []})
+                bucket["count"] += 1
+                if len(bucket["sample_names"]) < 5 and gname:
+                    bucket["sample_names"].append(gname)
+            groups_sorted = sorted(groups_map.values(), key=lambda x: (-x["count"], x["key"]))
+            return {
+                "group_by": gb,
+                "total_matched": len(matched_raw),
+                "total_active_guests": total_active_guests,
+                "staff_count": staff_count,
+                "client_count": client_count,
+                "group_count": len(groups_sorted),
+                "groups": groups_sorted[:50],
+            }
+
         sliced_raw = matched_raw[off : off + lim]
-        compact_mode = len(sliced_raw) > 30
+        compact_mode = (rf != "detailed") or (len(sliced_raw) > 30)
         out_guests: list[dict[str, Any]] = []
         for g in sliced_raw:
             gid = str(g.get("guest_id") or g.get("id") or "")
@@ -1792,10 +1981,11 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 item["attendance_status"] = str(g.get("attendance_status"))
             if extra:
                 item["extra_fields"] = extra
-            if snote:
+            if snote and (rf == "detailed" or len(sliced_raw) <= 10):
                 item["source_note"] = snote
-            if not compact_mode:
+            if phone_raw and (rf == "detailed" or len(sliced_raw) <= 30):
                 item["phone_masked"] = mask_phone(phone_raw)
+            if rf == "detailed":
                 item["has_conflict"] = gid in conflict_gids
                 if g.get("id_card"):
                     item["id_card_masked"] = mask_id_card(g.get("id_card"))
@@ -1819,10 +2009,14 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         has_more = (off + len(out_guests)) < len(matched_raw)
         return {
             "total_matched": len(matched_raw),
+            "total_active_guests": total_active_guests,
+            "staff_count": staff_count,
+            "client_count": client_count,
             "offset": off,
             "showing": len(out_guests),
             "has_more": has_more,
             "next_offset": (off + len(out_guests)) if has_more else None,
+            "response_format": "detailed" if rf == "detailed" else "concise",
             "compact": compact_mode,
             "guests": out_guests,
         }
@@ -1910,73 +2104,27 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         ctx: RunContext[WorkdeskAgentDeps],
         module: str,
         date: str = "",
+        category: str = "all",
+        include_details: bool = False,
+        limit: int = 15,
         project_id: str = "",
     ) -> dict[str, Any]:
-        """获取接送机（module='transfers'）或餐食排桌（module='meals'）的紧凑只读态势摘要，可按日期（YYYY-MM-DD）筛选。"""
+        """统一只读态势与模块摘要入口。module 可选:
+        - 'overview': 项目总览 KPI、酒店概况、饮食摘要与参考表清单
+        - 'trips': 往返航班批次与人数分布（按人数降序，查大部队航班首选）
+        - 'transfers': 接送机批次摘要（可按 date=YYYY-MM-DD 筛选）
+        - 'rooms': 住宿分房概况（排房前传 include_details=True 获取完整房源与行程窗）
+        - 'meals': 餐食排桌摘要（可按 date 筛选）
+        - 'exceptions': 冲突、现场上报与待审批（category 可选 all/conflicts/field_reports/pending_approvals）"""
         return _get_module_summary_impl(
             ctx.deps,
             module=module,
             date=date,
+            category=category,
+            include_details=include_details,
+            limit=limit,
             project_id=project_id,
         )
-
-    @agent.tool
-    def list_logistics_exceptions(
-        ctx: RunContext[WorkdeskAgentDeps],
-        category: str = "all",
-        project_id: str = "",
-        limit: int = 15,
-    ) -> dict[str, Any]:
-        """确定性列出项目异常项（冲突、现场异动上报、待审批协同提案）。category 可选: all, conflicts, field_reports, pending_approvals。"""
-        deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
-        if err:
-            return {"error": err}
-        board = deps.storage.get_logistics_board(pid)
-        if not isinstance(board, dict):
-            return {"error": "未找到项目业务数据"}
-        filtered = _filter_board_for_deps(board, deps)
-        cat = str(category or "all").strip().lower()
-        lim = max(1, min(int(limit or 15), 30))
-        res: dict[str, Any] = {"project_id": pid}
-        if cat in {"all", "conflicts"}:
-            cfs = filtered.get("conflicts") or []
-            res["conflicts_total"] = len(cfs)
-            res["conflicts"] = [
-                {
-                    "type": c.get("type") or c.get("kind"),
-                    "severity": c.get("severity"),
-                    "guest": c.get("guest_name") or c.get("name"),
-                    "desc": c.get("desc") or c.get("message"),
-                }
-                for c in cfs[:lim]
-                if isinstance(c, dict)
-            ]
-        if cat in {"all", "field_reports"}:
-            reps = [r for r in (filtered.get("field_reports") or []) if isinstance(r, dict) and r.get("status") == "pending"]
-            res["field_reports_pending"] = len(reps)
-            res["field_reports"] = [
-                {
-                    "guest": r.get("guest_name"),
-                    "category": r.get("category"),
-                    "note": str(r.get("note") or "")[:160],
-                }
-                for r in reps[:lim]
-            ]
-        if cat in {"all", "pending_approvals"} and deps.chat_store is not None:
-            reqs = deps.chat_store.list_change_requests(project_id=pid, status="pending", limit=lim)
-            res["pending_approvals_total"] = len(reqs)
-            res["pending_approvals"] = [
-                {
-                    "req_id": r.get("req_id"),
-                    "target_entity": r.get("target_entity"),
-                    "summary": r.get("summary"),
-                    "impact_level": r.get("impact_level"),
-                    "affected_modules": r.get("affected_modules"),
-                }
-                for r in reqs
-            ]
-        return res
 
     @agent.tool
     def search_project_rules(
@@ -2499,6 +2647,11 @@ def _build_runtime_instructions(
     )
     if deps.project_id:
         lines.append(f"当前绑定项目 ID：{deps.project_id}")
+    lines.append(
+        "【工具调用效率规范】1) 互不依赖的只读查询（如同时查总表、参考表、航班分布）应在同一轮并行发起，工具调用之间不输出过渡旁白；"
+        "2) 统计人数、航班批次或部门分布优先用 search_guests(group_by=...) 或 get_module_summary(module='trips')，禁止拉全表手数；"
+        "3) 写入工具（upsert_master_guest_tool / batch_upsert_master_guests_tool / apply_reconcile_job / remove_master_guest_tool）成功后已直接返回最新 board_counts，无需再调 search_guests 复核人数。"
+    )
     if project_context.strip():
         lines.append("【当前项目静态概览】\n" + project_context.strip())
     return "\n\n".join(lines)
@@ -2862,6 +3015,37 @@ def stream_workdesk_agent(
         tried_slots: set[str] = set()
         switched_from = ""
         idx = 0
+        turn_id = f"turn_{int(time.time())}_{secrets.token_hex(4)}"
+        called_tool_names: list[str] = []
+        last_model = str(candidates[0].get("model") or "") if candidates else ""
+        last_slot = str(candidates[0].get("slot") or "primary") if candidates else "primary"
+
+        def _log_turn(status: str, *, error_code: str = "", error_msg: str = "", usage: dict[str, Any] | None = None) -> None:
+            if deps.chat_store is None or not hasattr(deps.chat_store, "record_turn_log"):
+                return
+            u = usage or {}
+            try:
+                deps.chat_store.record_turn_log(
+                    turn_id=turn_id,
+                    thread_id=deps.thread_id,
+                    account_id=deps.account_id,
+                    project_id=deps.project_id,
+                    user_prompt_preview=user_prompt,
+                    model=last_model,
+                    slot=last_slot,
+                    failover_switched=bool(switched_from),
+                    effort=effort,
+                    tool_names=called_tool_names,
+                    input_tokens=int(u.get("input_tokens") or 0),
+                    output_tokens=int(u.get("output_tokens") or 0),
+                    cached_tokens=int(u.get("cached_tokens") or 0),
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    status=status,
+                    error_code=error_code,
+                    error_msg=error_msg,
+                )
+            except Exception:
+                pass
         try:
             while idx < len(candidates):
                 cand = candidates[idx]
@@ -2869,6 +3053,8 @@ def stream_workdesk_agent(
                 slot_name = str(cand.get("slot") or "primary")
                 tried_slots.add(slot_name)
                 chosen_model = cand["model"]
+                last_model = str(chosen_model or "")
+                last_slot = slot_name
                 effective_prompt = user_prompt
                 if switched_from and step_log:
                     progress_lines = "\n".join(f"- {s}" for s in step_log[-8:])
@@ -2907,7 +3093,6 @@ def stream_workdesk_agent(
 
                         had_text_before_tool = bool(chunks)
                         needs_sep_before_next_text = bool(chunks)
-                        turn_id = f"turn_{int(time.time())}_{secrets.token_hex(4)}"
                         inflight_tools: dict[str, tuple[float, str, str]] = {}
                         active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
                         run_instructions = instructions if deps.project_id else (
@@ -2995,6 +3180,7 @@ def stream_workdesk_agent(
                                                     except Exception:
                                                         pass
                                                 step_log.append(_summarize_tool_step(tname, res_content))
+                                                called_tool_names.append(tname)
                                                 deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
                                                 emit({"type": "tool_done", "tool": tname})
 
@@ -3005,6 +3191,7 @@ def stream_workdesk_agent(
                     if model_override is None:
                         LLM_CIRCUIT_BREAKER.record_success(slot_name)
                     latency_ms = int((time.monotonic() - t0) * 1000)
+                    _log_turn("done", usage=usage_dict)
                     emit({"type": "done", "text": final_text, "tool_calls": list(deps.tool_events),
                           "usage": {**usage_dict, "latency_ms": latency_ms, "model": chosen_model,
                                     "slot": slot_name, "failover_switched": bool(switched_from)}})
@@ -3046,6 +3233,7 @@ def stream_workdesk_agent(
                 step_log,
                 chunks,
             )
+            _log_turn("daily_budget", error_code="daily_budget", error_msg=msg)
             emit({"type": "error", "code": "daily_budget", "error": msg})
         except UsageLimitExceeded:
             msg = _format_interrupt_checkpoint(
@@ -3053,11 +3241,13 @@ def stream_workdesk_agent(
                 step_log,
                 chunks,
             )
+            _log_turn("usage_limit", error_code="usage_limit", error_msg=msg)
             emit({"type": "error", "code": "usage_limit", "error": msg})
         except Exception as exc:
             logger.exception("Agent upstream run failed account=%s thread=%s", deps.account_id, deps.thread_id)
             code, message = _public_agent_error(exc)
             msg = _format_interrupt_checkpoint(message, step_log, chunks)
+            _log_turn("error", error_code=str(code or "error"), error_msg=str(message or "")[:280])
             emit({"type": "error", "code": code, "error": msg})
 
     async def _supervise():

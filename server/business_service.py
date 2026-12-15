@@ -76,7 +76,7 @@ class BusinessService:
                 value = re.sub(r'(?<!\d)(\d{3})\d{11}(\d{3}[\dXx])(?!\d)', r'\1***********\2', value)
                 return re.sub(r'(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)', r'\1****\2', value)
             return value
-        pub = {k: v for k, v in plan.items() if k not in {'operations', 'revision', 'undo_snapshot'}}
+        pub = {k: v for k, v in plan.items() if k not in {'operations', 'revision', 'undo_snapshot', 'before_hashes'}}
         pub['can_rollback'] = bool(plan.get('undo_snapshot')) and plan.get('status') == 'applied'
         return redact(pub)
 
@@ -106,7 +106,7 @@ class BusinessService:
                 hotels = set(account['allowed_hotels'])
                 scoped_ids = {g['guest_id'] for g in guests.values() if g.get('assigned_hotel_id') in hotels}
                 scoped_ids.update(r['guest_id'] for r in conn.execute('SELECT s.guest_id,r.hotel_id FROM room_stays s JOIN rooms r ON r.room_id=s.room_id') if r['hotel_id'] in hotels)
-            operations, diffs, reasons, issues = [], [], [], []
+            operations, diffs, reasons, issues, before_hashes = [], [], [], [], {}
             if kind == 'master_upsert':
                 rows = data.get('rows') or [data.get('guest', data)]
                 if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
@@ -179,6 +179,8 @@ class BusinessService:
                             'has_overwrite': has_overwrite,
                             'changes': changes,
                         })
+                        if old and old.get('guest_id'):
+                            before_hashes[str(old['guest_id'])] = _guest_row_hash(dict(old))
                         operations.append({'kind': kind, 'data': row})
                 if len(rows) > 20:
                     reasons.append('大批量总表变更')
@@ -240,7 +242,7 @@ class BusinessService:
                     'owner':str(account.get('id') or 'local_admin'), 'proposer_name':str(account.get('display_name') or account.get('username') or '本机管理员'),
                     'kind':kind,'module':mod,'action':action,'status':'pending','requires_review':bool(reasons),
                     'review_reasons':reasons,'issues':issues,'diffs':diffs,'operations':operations,
-                    'revision':self._revision(conn),'notification_mode':notification_mode,'origin':origin,
+                    'revision':self._revision(conn),'before_hashes':before_hashes,'notification_mode':notification_mode,'origin':origin,
                     'overwrite_count': sum(1 for df in diffs if isinstance(df, dict) and df.get('has_overwrite')), 'expires_at': int(time.time()) + 1800, 'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
             self._save(conn, plan)
         return self._public(plan)
@@ -372,7 +374,20 @@ class BusinessService:
                 if plan.get('expires_at') and int(time.time()) > int(plan['expires_at']):
                     raise ValueError('该预览计划已超过 30 分钟有效期，请重新生成')
                 if self._revision(conn) != plan['revision']:
-                    raise ValueError('业务数据已变化，此计划已过期，请重新预检')
+                    if plan['kind'] == 'master_upsert':
+                        expected_hashes = plan.get('before_hashes') or {}
+                        if not expected_hashes and any(op['data'].get('guest_id') for op in plan['operations']):
+                            raise ValueError('业务数据已变化，此计划已过期，请重新预检')
+                        for op in plan['operations']:
+                            gid_chk = str(op['data'].get('guest_id') or '')
+                            if gid_chk:
+                                cur_row = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid_chk,)).fetchone()
+                                cur_hash = _guest_row_hash(dict(cur_row) if cur_row is not None else None)
+                                if expected_hashes.get(gid_chk) != cur_hash:
+                                    gname = str(op['data'].get('name') or (dict(cur_row).get('name') if cur_row else gid_chk))
+                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，为防脏写已拦截，请重新预览')
+                    else:
+                        raise ValueError('业务数据已变化，此计划已过期，请重新预检')
                 results=[]
                 undo_snapshot=[]
                 before_guard = self.store._room_guard_state(conn)
@@ -440,6 +455,16 @@ class BusinessService:
                 plan['results']=results
                 if undo_snapshot:
                     plan['undo_snapshot']=undo_snapshot
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS total_active, SUM(CASE WHEN is_staff=1 THEN 1 ELSE 0 END) AS staff_count FROM guests WHERE status='active'"
+                ).fetchone()
+                tot_act = int((cnt_row['total_active'] if cnt_row else 0) or 0)
+                stf_cnt = int((cnt_row['staff_count'] if cnt_row else 0) or 0)
+                plan['board_counts'] = {
+                    'total_active': tot_act,
+                    'staff_count': stf_cnt,
+                    'guest_count': max(0, tot_act - stf_cnt),
+                }
                 plan['status']='applied'
             plan['reviewed_by']=str(account.get('id') or 'local_admin') if human_review else ''
             plan['updated_at']=int(time.time())
