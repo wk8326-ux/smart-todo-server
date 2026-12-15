@@ -6318,7 +6318,7 @@ document.addEventListener('click', async (ev) => {
           api_key: sf.api_key.trim(),
           model: sf.model.trim() || 'gpt-4o-mini',
           fast_model: String(sf.fast_model || '').trim(),
-          max_tool_steps: Math.max(1, Math.min(20, Number(sf.max_tool_steps || 8) || 8)),
+          max_tool_steps: Math.max(1, Math.min(100, Number(sf.max_tool_steps || 8) || 8)),
           clear_api_key: Boolean(sf.clear_api_key),
           system_prompt: sysToSave,
         });
@@ -8392,6 +8392,7 @@ async function sendChatMessage() {
     prepare_business_plan: '预演业务方案',
     execute_business_plan: '执行业务方案',
     upsert_master_guest_tool: '汇总表权威写入',
+    batch_upsert_master_guests_tool: '批量更新汇总表',
     remove_master_guest_tool: '汇总表权威移出',
     list_logistics_exceptions: '异常与冲突排查',
     search_project_rules: '项目规则检索',

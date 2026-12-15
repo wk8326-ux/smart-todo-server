@@ -145,7 +145,7 @@ class PromptsMixin:
                 cfg = {}
             api_key = str(cfg.get("api_key") or "").strip()
             try:
-                max_steps = max(1, min(20, int(cfg.get("max_tool_steps") or 8)))
+                max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 8)))
             except (TypeError, ValueError):
                 max_steps = 8
             return {
@@ -194,7 +194,7 @@ class PromptsMixin:
             )
             raw_steps = old_cfg.get("max_tool_steps", 8) if max_tool_steps is None else max_tool_steps
             try:
-                final_steps = max(1, min(20, int(raw_steps or 8)))
+                final_steps = max(1, min(100, int(raw_steps or 8)))
             except (TypeError, ValueError):
                 final_steps = 8
             settings["prompt_optimizer"] = {

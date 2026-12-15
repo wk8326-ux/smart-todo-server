@@ -1796,8 +1796,8 @@ export function renderSettingsModal() {
           <div class="prop-row">
             <span class="prop-key">工具步数上限</span>
             <div class="prop-val" style="display:flex;align-items:center;gap:8px;">
-              <input type="number" min="1" max="20" class="prop-ghost-input mono" style="max-width:90px;" data-set-field="max_tool_steps" value="${Number(sf.max_tool_steps || 8)}" />
-              <span class="meta-caption">单轮防死循环护栏（默认 8 步，不限制正常对话）</span>
+              <input type="number" min="1" max="100" class="prop-ghost-input mono" style="max-width:90px;" data-set-field="max_tool_steps" value="${Number(sf.max_tool_steps || 8)}" />
+              <span class="meta-caption">单轮防死循环护栏（默认 8 步，最高 100 步）</span>
             </div>
           </div>
           <div class="prop-row">
