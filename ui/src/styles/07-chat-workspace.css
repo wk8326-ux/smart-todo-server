@@ -1498,3 +1498,218 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+
+/* Inline Business Plan Direct-Confirm Card */
+.chat-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  margin-top: 4px;
+}
+
+.chat-plan-card.is-pending {
+  border-color: rgba(245, 166, 35, 0.4);
+  background: rgba(245, 166, 35, 0.06);
+}
+
+.chat-plan-card.is-applied {
+  border-color: rgba(52, 211, 153, 0.32);
+  background: rgba(52, 211, 153, 0.05);
+}
+
+.chat-plan-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.chat-plan-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 166, 35, 0.16);
+  color: var(--accent);
+}
+
+.chat-plan-card.is-applied .chat-plan-badge {
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+}
+
+.chat-plan-card.is-rejected .chat-plan-badge {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+
+.chat-plan-title {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.chat-plan-id {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.chat-plan-reason {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.chat-plan-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.chat-plan-btn {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.chat-plan-btn.is-approve {
+  background: var(--accent);
+  color: #111317;
+}
+
+.chat-plan-btn.is-approve:hover {
+  filter: brightness(1.08);
+}
+
+.chat-plan-btn.is-reject {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}
+
+.chat-plan-btn.is-reject:hover {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+/* Master Table Collapsible Column Groups */
+.mv-group-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.mv-group-bar-lbl {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-right: 2px;
+}
+
+.mv-group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.mv-group-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+
+.mv-group-pill.is-folded {
+  border-color: rgba(245, 166, 35, 0.36);
+  background: rgba(245, 166, 35, 0.1);
+  color: var(--accent);
+}
+
+.mv-group-caret {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.mv-group-cnt {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.mv-folded-th {
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+}
+
+.mv-th-fold-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 166, 35, 0.34);
+  background: rgba(245, 166, 35, 0.1);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mv-th-fold-pill:hover {
+  background: rgba(245, 166, 35, 0.18);
+}
+
+.mv-folded-cell {
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+}
+
+.mv-folded-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mv-folded-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+
+.mv-folded-chip.is-warn {
+  color: var(--accent);
+  border-color: rgba(245, 166, 35, 0.32);
+}

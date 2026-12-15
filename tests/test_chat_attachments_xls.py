@@ -367,10 +367,88 @@ def test_phase1_staging_apply_idempotency_and_tool_traces():
         assert by_name2["于敬"]["extra_fields"]["出票状态"] == "已出票"
 
 
+def test_phase2_schema_mode_dedup_and_pending_review_propagation():
+    from store.chat_store import ChatStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = Path(tmp)
+        storage = WorkdeskStorage(data_dir=tmp_p)
+        chat_store = ChatStore(db_path=tmp_p / "chat_threads.db")
+        task = storage.create_task(title="Phase2测试")
+        pid = task["id"]
+
+        # Create 20 guests to trigger BusinessService batch review threshold (>15 or >=20)
+        rows_html = ["<table><tr><th>姓名</th><th>航段</th><th>票号</th></tr>"]
+        for i in range(1, 22):
+            nm = f"测试嘉宾{i:02d}"
+            storage.logistics.upsert_master_guest(pid, {"name": nm, "dept": "一部"})
+            # Add TWO flight legs per guest to verify deduplication!
+            rows_html.append(f"<tr><td>{nm}</td><td>北京-黑河</td><td>784-{i:04d}A</td></tr>")
+            rows_html.append(f"<tr><td>{nm}</td><td>黑河-北京</td><td>784-{i:04d}B</td></tr>")
+        rows_html.append("</table>")
+        raw = "".join(rows_html).encode("utf-8")
+
+        staged = storage._stage_raw_bytes(filename="往返机票42行.xls", raw_bytes=raw, task_id=pid)
+        att = {
+            "name": "往返机票42行.xls",
+            "stage_id": staged["stage_id"],
+            "path": staged["stage_path"],
+            "ext": staged["ext"],
+            "size": len(raw),
+        }
+        deps = WorkdeskAgentDeps(
+            storage=storage,
+            chat_store=chat_store,
+            account_id="__local_admin__",
+            username="管理员",
+            is_admin=True,
+            account={},
+            project_id=pid,
+            thread_id="thr_p2",
+            ai_access="propose",
+            thread_attachments=[att],
+        )
+
+        # 1. Schema-First mode returns distinct summary without dumping 42 rows
+        schema = _read_chat_attachment_tool_impl(deps, mode="schema")
+        assert schema["kind"] == "table_schema"
+        assert schema["total_rows"] == 42
+        assert schema["column_distinct_summary"]["航段"]["北京-黑河"] == 21
+        assert schema["column_distinct_summary"]["航段"]["黑河-北京"] == 21
+        assert len(schema["sample_rows"]) == 3
+
+        # 2. Column projection returns only requested columns
+        proj = _read_chat_attachment_tool_impl(deps, columns=["姓名", "航段"], limit=5)
+        assert proj["showing"] == 5
+        assert {"姓名", "航段"}.issubset(set(proj["rows"][0].keys())) and "票号" not in proj["rows"][0]
+
+        # 3. Reconcile deduplicates 42 flight rows into 21 unique guests
+        rec = _reconcile_table_with_master_impl(deps, source="attachment", project_id=pid)
+        assert rec["summary"]["matched_rows_count"] == 42
+        assert rec["summary"]["matched_unique_guests"] == 21
+        assert rec["matched_sample"][0]["row_count"] == 2
+
+        # 4. Apply 21 guests triggers BusinessService review -> MUST report pending_review (NOT applied!)
+        res = _apply_reconcile_job_impl(
+            deps,
+            reconcile_job_id=rec["reconcile_job_id"],
+            set_extra_fields={"出票状态": "已出票"},
+            notification_mode="silent",
+            project_id=pid,
+        )
+        assert res["status"] == "pending_review", f"Expected pending_review, got {res}"
+        assert res["requires_review"] is True
+        assert len(res["plan_ids"]) == 1
+        # Reconcile job must remain 'staged' until approved/applied
+        job = chat_store.get_reconcile_job(rec["reconcile_job_id"])
+        assert job["status"] == "staged"
+
+
 if __name__ == "__main__":
     test_tabular_reader_supports_xls_html_and_xml()
     test_chat_attachment_readable_for_collaborator_and_path_safe()
     test_max_tool_steps_up_to_100_and_batch_upsert_tool()
     test_reconcile_table_with_master_and_module_summary_and_actionable_errors()
     test_phase1_staging_apply_idempotency_and_tool_traces()
+    test_phase2_schema_mode_dedup_and_pending_review_propagation()
     print("AGENT_NATIVE_ALL_TESTS_OK")

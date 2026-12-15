@@ -204,9 +204,20 @@ export function renderChatView() {
                         <div class="chat-bubble-body">
                           ${isUser ? `<div class="chat-user-text">${esc(m.content || '').replace(/\n/g, '<br>')}</div>` : renderMarkdownLite(m.content || '')}
                         </div>
-                        ${tcs.length > 0 ? `
+                        ${tcs.length > 0 ? (() => {
+                          const collapsedTcs = [];
+                          for (const tc of tcs) {
+                            const prev = collapsedTcs[collapsedTcs.length - 1];
+                            if (tc && tc.kind === 'tool_call' && prev && prev.kind === 'tool_call' && prev.tool === tc.tool) {
+                              prev._count = (prev._count || 1) + 1;
+                            } else {
+                              collapsedTcs.push({ ...tc, _count: 1 });
+                            }
+                          }
+                          const liveFeed = project ? (state.collab?.requestsByProject?.[project.id] || []) : [];
+                          return `
                           <div class="chat-tool-cards">
-                            ${tcs.map((tc) => {
+                            ${collapsedTcs.map((tc) => {
                               if (tc.kind === 'master_upsert') {
                                 const autoHint = Array.isArray(tc.autofilled_fields) && tc.autofilled_fields.length > 0
                                   ? ` · 已自动补齐：${tc.autofilled_fields.join('、')}`
@@ -238,21 +249,73 @@ export function renderChatView() {
                                   </div>
                                 `;
                               }
+                              if (tc.kind === 'business_plan') {
+                                const planId = tc.plan_id || '';
+                                const planPid = tc.project_id || project?.id || '';
+                                const liveItem = liveFeed.find((r) => r && (r.id === planId || r.plan_id === planId));
+                                const localDec = state.chat?.planDecisions?.[planId] || '';
+                                const st = localDec || liveItem?.status || tc.status || 'pending';
+                                const isPending = st === 'pending' || st === 'needs_review';
+                                const isApplied = st === 'applied' || st === 'executed' || st === 'approved';
+                                const isRejected = st === 'rejected';
+                                const reasons = Array.isArray(tc.summary) ? tc.summary.filter(Boolean).join('；') : String(tc.summary || '');
+                                const cntText = tc.row_count ? `（涉及 ${tc.row_count} 人）` : '';
+                                const stLabel = isApplied ? '已执行落库' : (isRejected ? '已驳回' : '待人工确认');
+                                return `
+                                  <div class="chat-plan-card ${isPending ? 'is-pending' : (isApplied ? 'is-applied' : 'is-rejected')}">
+                                    <div class="chat-plan-card-head">
+                                      <span class="chat-plan-badge">${esc(stLabel)}</span>
+                                      <strong class="chat-plan-title">批量变更计划${esc(cntText)}</strong>
+                                      ${planId ? `<code class="chat-plan-id">${esc(planId)}</code>` : ''}
+                                    </div>
+                                    ${reasons ? `<div class="chat-plan-reason">${esc(reasons)}</div>` : ''}
+                                    ${isPending && planId && planPid ? `
+                                      <div class="chat-plan-actions">
+                                        <button
+                                          type="button"
+                                          class="chat-plan-btn is-approve"
+                                          data-action="chat-review-plan"
+                                          data-plan-id="${esc(planId)}"
+                                          data-id="${esc(planPid)}"
+                                          data-decision="approve"
+                                        >确认执行</button>
+                                        <button
+                                          type="button"
+                                          class="chat-plan-btn is-reject"
+                                          data-action="chat-review-plan"
+                                          data-plan-id="${esc(planId)}"
+                                          data-id="${esc(planPid)}"
+                                          data-decision="reject"
+                                        >驳回</button>
+                                      </div>
+                                    ` : ''}
+                                  </div>
+                                `;
+                              }
                               if (tc.kind === 'tool_call') {
                                 const toolNames = {
                                   get_project_overview: '项目态势总览',
                                   search_guests: '汇总表名单检索',
                                   search_reference_tables: '项目参考表检索',
+                                  read_chat_attachment: '读取对话附件',
+                                  reconcile_table_with_master: '外部表对账快照',
+                                  apply_reconcile_job: '快照批量落库',
+                                  batch_upsert_master_guests_tool: '批量写入总表',
                                   upsert_master_guest_tool: '汇总表权威写入',
                                   remove_master_guest_tool: '汇总表权威移出',
+                                  get_module_summary: '模块态势摘要',
+                                  get_accommodation_context: '住宿库存核查',
+                                  prepare_business_plan: '预演业务方案',
+                                  execute_business_plan: '执行业务方案',
                                   list_logistics_exceptions: '异常与冲突排查',
                                   search_project_rules: '项目规则检索',
                                   propose_change_request: '发布变更协同',
                                 };
+                                const cntBadge = tc._count > 1 ? ` <span class="chat-tool-cnt">×${tc._count}</span>` : '';
                                 return `
                                   <div class="chat-tool-pill">
                                     <span class="chat-tool-dot"></span>
-                                    <span>已调用：${esc(toolNames[tc.tool] || tc.tool || '业务工具')}</span>
+                                    <span>已调用：${esc(toolNames[tc.tool] || tc.tool || '业务工具')}${cntBadge}</span>
                                   </div>
                                 `;
                               }
@@ -271,7 +334,8 @@ export function renderChatView() {
                               `;
                             }).join('')}
                           </div>
-                        ` : ''}
+                        `;
+                        })() : ''}
                       </div>
                       <div class="chat-msg-meta">
                         ${!isUser && m.model ? `<span>${esc(m.model)}</span>` : ''}
@@ -420,25 +484,31 @@ export function renderChatView() {
   `;
 }
 
+export const MASTER_COL_GROUPS = [
+  { id: 'basic', label: '基础信息', short: '基础', keys: ['dept', 'gender', 'mobile', 'id_card', 'is_staff', 'vip_level', 'inviter'] },
+  { id: 'trips', label: '行程信息', short: '行程', keys: ['arr_date', 'arr_flight', 'arr_time', 'dep_date', 'dep_flight', 'dep_time'] },
+  { id: 'logistics', label: '住餐状态', short: '住餐', keys: ['hotel', 'diet', 'attendance', 'score', 'note'] },
+];
+
 export const MASTER_COLUMNS = [
-  { key: 'dept', label: '部门' },
-  { key: 'gender', label: '性别' },
-  { key: 'mobile', label: '手机号' },
-  { key: 'id_card', label: '身份证号' },
-  { key: 'is_staff', label: '人员类型' },
-  { key: 'vip_level', label: '身份/VIP' },
-  { key: 'inviter', label: '邀请人' },
-  { key: 'arr_date', label: '去程日期' },
-  { key: 'arr_flight', label: '去程航班' },
-  { key: 'arr_time', label: '去程时刻' },
-  { key: 'dep_date', label: '返程日期' },
-  { key: 'dep_flight', label: '返程航班' },
-  { key: 'dep_time', label: '返程时刻' },
-  { key: 'hotel', label: '酒店/房号' },
-  { key: 'diet', label: '忌口' },
-  { key: 'attendance', label: '出席状态' },
-  { key: 'score', label: '完整度' },
-  { key: 'note', label: '备注' },
+  { key: 'dept', label: '部门', group: 'basic' },
+  { key: 'gender', label: '性别', group: 'basic' },
+  { key: 'mobile', label: '手机号', group: 'basic' },
+  { key: 'id_card', label: '身份证号', group: 'basic' },
+  { key: 'is_staff', label: '人员类型', group: 'basic' },
+  { key: 'vip_level', label: '身份/VIP', group: 'basic' },
+  { key: 'inviter', label: '邀请人', group: 'basic' },
+  { key: 'arr_date', label: '去程日期', group: 'trips' },
+  { key: 'arr_flight', label: '去程航班', group: 'trips' },
+  { key: 'arr_time', label: '去程时刻', group: 'trips' },
+  { key: 'dep_date', label: '返程日期', group: 'trips' },
+  { key: 'dep_flight', label: '返程航班', group: 'trips' },
+  { key: 'dep_time', label: '返程时刻', group: 'trips' },
+  { key: 'hotel', label: '酒店/房号', group: 'logistics' },
+  { key: 'diet', label: '忌口', group: 'logistics' },
+  { key: 'attendance', label: '出席状态', group: 'logistics' },
+  { key: 'score', label: '完整度', group: 'logistics' },
+  { key: 'note', label: '备注', group: 'logistics' },
 ];
 
 export function renderMasterSubView(project) {
@@ -568,8 +638,25 @@ export function renderMasterSubView(project) {
   const allMasterCols = [...MASTER_COLUMNS, ...dynamicExtraCols];
 
   const hiddenSet = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
+  const foldedGroups = new Set(Array.isArray(state.masterFoldedGroups) ? state.masterFoldedGroups : []);
   const visibleCols = allMasterCols.filter((c) => !hiddenSet.has(c.key));
   const colMenuOpen = Boolean(state.masterColMenuOpen);
+
+  // Build renderColumns: replace folded column groups with a single compact inline tag column
+  const renderCols = [];
+  const emittedFolded = new Set();
+  for (const col of visibleCols) {
+    if (col.group && foldedGroups.has(col.group)) {
+      if (!emittedFolded.has(col.group)) {
+        emittedFolded.add(col.group);
+        const grp = MASTER_COL_GROUPS.find((g) => g.id === col.group);
+        const cnt = visibleCols.filter((vc) => vc.group === col.group).length;
+        renderCols.push({ isFoldedGroup: true, groupId: col.group, label: grp?.short || col.group, fullLabel: grp?.label || col.group, count: cnt });
+      }
+    } else {
+      renderCols.push(col);
+    }
+  }
 
   const triageBtn = (key, label, cnt, warn = false) => `
     <button type="button" class="tag-tab ${filterKey === key ? 'is-active' : ''} ${warn && cnt > 0 ? 'is-warn' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
@@ -579,6 +666,31 @@ export function renderMasterSubView(project) {
   const masterQ = String(state.masterSearch?.[pid] || '');
 
   const renderCell = (col, x) => {
+    if (col.isFoldedGroup) {
+      let summary = '—';
+      let isWarn = false;
+      if (col.groupId === 'trips') {
+        const parts = [x.arrF, x.depF].filter(Boolean);
+        summary = parts.length > 0 ? parts.join(' / ') : (x.g.self_travel ? '自行' : '待补');
+        isWarn = !x.hasTrip && !x.isCancelled;
+      } else if (col.groupId === 'basic') {
+        summary = String(x.g.dept || x.g.department || (x.phone ? x.phone.slice(-4) : '') || '—');
+      } else if (col.groupId === 'logistics') {
+        summary = x.hasRoom ? x.hotelLbl : (x.isCancelled ? '已退出' : '待分房');
+        isWarn = !x.hasRoom && !x.isCancelled;
+      }
+      return `
+        <td class="mv-folded-cell lg-nowrap">
+          <button
+            type="button"
+            class="mv-folded-chip ${isWarn ? 'is-warn' : ''}"
+            data-action="master-toggle-col-group"
+            data-group="${esc(col.groupId)}"
+            title="点击展开「${esc(col.fullLabel)}」（${col.count} 列）"
+          >${esc(summary)}</button>
+        </td>
+      `;
+    }
     if (col.extraName) {
       const val = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields[col.extraName] || '') : '';
       return `<td class="master-note-cell" title="${esc(val)}">${val ? esc(val) : '<span class="meta-caption">—</span>'}</td>`;
@@ -693,6 +805,30 @@ export function renderMasterSubView(project) {
       </section>
 
       <div class="ws-content">
+      <div class="mv-group-bar" aria-label="列组折叠切换">
+        <span class="mv-group-bar-lbl">列组折叠</span>
+        ${MASTER_COL_GROUPS.map((grp) => {
+          const isFolded = foldedGroups.has(grp.id);
+          const visCnt = visibleCols.filter((c) => c.group === grp.id).length;
+          if (visCnt === 0) return '';
+          return `
+            <button
+              type="button"
+              class="mv-group-pill ${isFolded ? 'is-folded' : ''}"
+              data-action="master-toggle-col-group"
+              data-group="${esc(grp.id)}"
+              title="${isFolded ? `展开${grp.label}（${visCnt} 列）` : `将${grp.label}（${visCnt} 列）折叠为小标签`}"
+            >
+              <span class="mv-group-caret">${isFolded ? '▸' : '▾'}</span>
+              <span>${esc(grp.label)}</span>
+              <span class="mv-group-cnt tabular">${isFolded ? '已折叠' : visCnt}</span>
+            </button>
+          `;
+        }).join('')}
+        ${foldedGroups.size > 0 ? `
+          <button type="button" class="btn-ghost-xs" data-action="master-unfold-all-groups">全部展开</button>
+        ` : ''}
+      </div>
       <div class="master-table-wrap">
         ${filtered.length === 0 ? `
           <div class="collab-empty">
@@ -704,7 +840,10 @@ export function renderMasterSubView(project) {
             <thead>
               <tr>
                 <th class="master-sticky-name">姓名</th>
-                ${visibleCols.map((c) => `<th class="lg-nowrap">${esc(c.label)}</th>`).join('')}
+                ${renderCols.map((c) => c.isFoldedGroup
+                  ? `<th class="lg-nowrap mv-folded-th"><button type="button" class="mv-th-fold-pill" data-action="master-toggle-col-group" data-group="${esc(c.groupId)}" title="点击展开${esc(c.fullLabel)}（${c.count} 列）">▸ ${esc(c.label)} (${c.count})</button></th>`
+                  : `<th class="lg-nowrap">${esc(c.label)}</th>`
+                ).join('')}
                 <th class="master-sticky-ops" style="text-align:right;">操作</th>
               </tr>
             </thead>
@@ -718,7 +857,7 @@ export function renderMasterSubView(project) {
                       ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
                     </div>
                   </td>
-                  ${visibleCols.map((c) => renderCell(c, x)).join('')}
+                  ${renderCols.map((c) => renderCell(c, x)).join('')}
                   <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
                     ${canEditMaster && x.isCancelled ? `
                       <button

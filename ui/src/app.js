@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -831,6 +831,52 @@ document.addEventListener('click', async (ev) => {
     case 'master-reset-cols': {
       saveMasterHiddenCols([]);
       render();
+      break;
+    }
+
+    case 'master-toggle-col-group': {
+      const grp = target.getAttribute('data-group');
+      if (!grp) break;
+      const cur = new Set(Array.isArray(state.masterFoldedGroups) ? state.masterFoldedGroups : []);
+      if (cur.has(grp)) cur.delete(grp);
+      else cur.add(grp);
+      saveMasterFoldedGroups(Array.from(cur));
+      render();
+      break;
+    }
+
+    case 'master-unfold-all-groups': {
+      saveMasterFoldedGroups([]);
+      render();
+      break;
+    }
+
+    case 'chat-review-plan': {
+      const planId = target.getAttribute('data-plan-id') || '';
+      const pid = target.getAttribute('data-id') || state.chat?.activeProjectId || state.activeProjectId || '';
+      const decision = target.getAttribute('data-decision') || 'approve';
+      if (!planId || !pid) break;
+      try {
+        const resp = await fetch('/api/business/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ project_id: pid, plan_id: planId, decision }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          showToast(data.error || '提交审核失败', 'alert');
+          break;
+        }
+        if (!state.chat.planDecisions) state.chat.planDecisions = {};
+        state.chat.planDecisions[planId] = decision === 'approve' ? 'applied' : 'rejected';
+        showToast(decision === 'approve' ? '已确认执行并落库' : '已驳回该变更计划', 'ok');
+        loadLogisticsBoard(pid, true);
+        loadCollabRequests(pid);
+        render();
+      } catch (err) {
+        showToast(err?.message || '审核请求失败', 'alert');
+      }
       break;
     }
 

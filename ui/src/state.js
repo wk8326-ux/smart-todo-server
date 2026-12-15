@@ -144,6 +144,14 @@ export const state = {
     } catch {}
     return [];
   })(),
+  masterFoldedGroups: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('zywoo_master_folded_groups_v1') || '[]');
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  })(),
   masterColMenuOpen: false,
   masterEditModal: null,
   sheetImportModal: null,
@@ -1027,6 +1035,13 @@ export function saveMasterHiddenCols(cols) {
   state.masterHiddenCols = Array.isArray(cols) ? cols : [];
   try {
     localStorage.setItem('zywoo_master_hidden_cols_v1', JSON.stringify(state.masterHiddenCols));
+  } catch {}
+}
+
+export function saveMasterFoldedGroups(groups) {
+  state.masterFoldedGroups = Array.isArray(groups) ? groups : [];
+  try {
+    localStorage.setItem('zywoo_master_folded_groups_v1', JSON.stringify(state.masterFoldedGroups));
   } catch {}
 }
 
