@@ -56,7 +56,8 @@ class BudgetedModel(WrapperModel):
         payload = json.dumps([messages, parameters], default=_json_default, ensure_ascii=False)
         input_estimate = (len(payload.encode('utf-8')) // 2) + 1024
         settings = dict(settings or {})
-        output_cap = max(1, min(4096, int(settings.get('max_tokens') or 4096)))
+        default_out = 16384 if self.effort == 'deep' else 8192
+        output_cap = max(1, min(32768, int(settings.get('max_tokens') or default_out)))
         lid, output_cap = self.deps.chat_store.reserve_token_budget(
             account_id=self.deps.account_id, limit=limit, input_estimate=input_estimate,
             output_limit=output_cap, username=self.deps.username, project_id=self.deps.project_id,
