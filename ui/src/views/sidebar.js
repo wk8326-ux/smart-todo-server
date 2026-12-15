@@ -220,6 +220,15 @@ export function renderSidebar() {
         >
           ${collapsed ? icon('panelLeftOpen') : icon('panelLeftClose')}
         </button>
+        <button
+          type="button"
+          class="icon-btn sb-mobile-close-btn"
+          data-action="close-mobile-nav"
+          aria-label="关闭导航"
+          title="关闭导航"
+        >
+          ${icon('close')}
+        </button>
       </div>
 
       <div class="sb-primary-actions">

@@ -5550,6 +5550,15 @@ ${t.links.map(i=>`- ${i}`).join(`
         >
           ${r?w("panelLeftOpen"):w("panelLeftClose")}
         </button>
+        <button
+          type="button"
+          class="icon-btn sb-mobile-close-btn"
+          data-action="close-mobile-nav"
+          aria-label="\u5173\u95ED\u5BFC\u822A"
+          title="\u5173\u95ED\u5BFC\u822A"
+        >
+          ${w("close")}
+        </button>
       </div>
 
       <div class="sb-primary-actions">
