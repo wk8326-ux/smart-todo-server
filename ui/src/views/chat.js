@@ -246,26 +246,42 @@ export function renderChatView() {
                   </article>
                 `;
               }).join('')}
-              ${c.sending ? `
+              ${c.sending ? (() => {
+                const sTools = Array.isArray(c.streamTools) ? c.streamTools : [];
+                const activeTool = [...sTools].reverse().find((st) => !st.done);
+                const stageText = c.streamText
+                  ? '正在生成回复…'
+                  : (activeTool
+                    ? `正在${activeTool.label || activeTool.tool}…`
+                    : (sTools.length > 0 ? '正在整理工具结果…' : '正在思考分析…'));
+                const elapsedSec = `${Math.max(0, (Date.now() - (c.sendingStartedAt || Date.now())) / 1000).toFixed(1)}s`;
+                return `
                 <article class="chat-msg is-assistant is-pending">
                   <div class="chat-avatar is-ai">${icon('nodeLogo')}</div>
                   <div class="chat-bubble-wrap">
-                    <div class="chat-bubble ${c.streamText ? '' : 'chat-thinking'}">
-                      ${Array.isArray(c.streamTools) && c.streamTools.length > 0 ? `
-                        <div class="chat-tool-cards" style="margin-bottom:${c.streamText ? '8px' : '0'};">
-                          ${c.streamTools.map((st) => `
-                            <div class="chat-tool-pill">
-                              <span class="chat-tool-dot"></span>
+                    <div class="chat-bubble ${c.streamText ? 'is-streaming-bubble' : 'chat-thinking'}">
+                      <div class="chat-live-status">
+                        <span class="chat-live-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+                        <span class="chat-live-label">${esc(stageText)}</span>
+                        <span id="chatLiveElapsed" class="chat-live-timer tabular">${elapsedSec}</span>
+                      </div>
+                      ${!c.streamText ? '<div class="chat-live-shimmer" aria-hidden="true"></div>' : ''}
+                      ${sTools.length > 0 ? `
+                        <div class="chat-tool-cards" style="margin-top:8px;margin-bottom:${c.streamText ? '10px' : '0'};">
+                          ${sTools.map((st) => `
+                            <div class="chat-tool-pill ${st.done ? 'is-done' : 'is-running'}">
+                              ${st.done ? '<span class="chat-tool-dot is-done"></span>' : '<span class="chat-tool-spinner" aria-hidden="true"></span>'}
                               <span>${st.done ? '已完成' : '正在调用'}：${esc(st.label || st.tool)}</span>
                             </div>
                           `).join('')}
                         </div>
                       ` : ''}
-                      ${c.streamText ? `<div class="chat-bubble-body">${renderMarkdownLite(c.streamText)}</div>` : (c.streamTools?.length ? '' : '正在思考中…')}
+                      ${c.streamText ? `<div class="chat-bubble-body is-streaming">${renderMarkdownLite(c.streamText)}</div>` : ''}
                     </div>
                   </div>
                 </article>
-              ` : ''}
+                `;
+              })() : ''}
             </div>
           `}
         </div>
@@ -346,7 +362,7 @@ export function renderChatView() {
                 aria-label="发送消息"
                 title="发送 (Enter)"
               >
-                ${c.sending ? '…' : icon('send')}
+                ${c.sending ? '<span class="chat-send-spinner" aria-hidden="true"></span>' : icon('send')}
               </button>
             </div>
           </div>

@@ -8386,6 +8386,11 @@ async function sendChatMessage() {
     get_project_overview: '项目态势总览',
     search_guests: '汇总表名单检索',
     search_reference_tables: '项目参考表检索',
+    read_chat_attachment: '读取对话附件',
+    get_business_capabilities: '核对操作权限',
+    get_accommodation_context: '核对住宿与房态',
+    prepare_business_plan: '预演业务方案',
+    execute_business_plan: '执行业务方案',
     upsert_master_guest_tool: '汇总表权威写入',
     remove_master_guest_tool: '汇总表权威移出',
     list_logistics_exceptions: '异常与冲突排查',
@@ -8393,12 +8398,21 @@ async function sendChatMessage() {
     propose_change_request: '发布变更协同',
   };
 
+  const startedAt = Date.now();
   state.chat.sending = true;
+  state.chat.sendingStartedAt = startedAt;
   state.chat.error = '';
   state.chat.streamText = '';
   state.chat.streamTools = [];
   state.chat.plusMenuOpen = false;
   render();
+
+  const elapsedTimer = setInterval(() => {
+    const el = document.getElementById('chatLiveElapsed');
+    if (el) {
+      el.textContent = `${Math.max(0, (Date.now() - startedAt) / 1000).toFixed(1)}s`;
+    }
+  }, 200);
 
   const scrollBottom = () => {
     const box = document.getElementById('chatStream');
@@ -8538,7 +8552,9 @@ async function sendChatMessage() {
   } catch (err) {
     state.chat.error = err?.message || '网络异常，请稍后重试';
   } finally {
+    clearInterval(elapsedTimer);
     state.chat.sending = false;
+    state.chat.sendingStartedAt = 0;
     state.chat.streamText = '';
     state.chat.streamTools = [];
     render();
@@ -8670,7 +8686,14 @@ document.addEventListener('change', async (ev) => {
       try {
         showToast('正在上传附件「' + file.name + '」…', 'paperclip');
         const res = await uploadBrowserFile(file, 'stage', { task_id: tid });
-        state.chat.attachments.push({ name: file.name, path: res.path || file.name, size: file.size || 0 });
+        const staged = res.staged_file || {};
+        state.chat.attachments.push({
+          name: file.name,
+          stage_id: staged.stage_id || res.stage_id || '',
+          path: staged.stage_path || res.path || '',
+          ext: staged.ext || '',
+          size: file.size || 0,
+        });
       } catch (err) {
         showToast(err?.message || '附件上传失败', 'alert');
       }

@@ -101,6 +101,7 @@ export const state = {
     sending: false,
     streamText: '',
     streamTools: [],
+    sendingStartedAt: 0,
     plusMenuOpen: false,
     error: '',
   },

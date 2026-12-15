@@ -46,7 +46,7 @@ from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_u
 from domains.dashboard_stats import build_project_dashboard
 from domains.module_specs import MODULE_SPECS, PEER_MODULES, build_module_sheet_rows, get_module_spec
 from store.session_store import SessionRevocationStore
-from agent_runtime import WorkdeskAgentDeps, run_workdesk_agent_sync, stream_workdesk_agent, resolve_agent_llm_config
+from agent_runtime import WorkdeskAgentDeps, build_chat_attachment_prompt_context, run_workdesk_agent_sync, stream_workdesk_agent, resolve_agent_llm_config
 from business_service import BusinessService
 from business_policy import capabilities, require as require_business, room_action_permission
 from business_policy import dashboard_modules, dashboard_layout
@@ -798,7 +798,13 @@ class LocalWebBridge:
         val = str(acc.get("ai_access") or "read").strip().lower()
         return val if val in {"none", "read", "propose"} else "read"
 
-    def _build_agent_deps(self, sess: dict[str, Any], thr: dict[str, Any]) -> WorkdeskAgentDeps:
+    def _build_agent_deps(
+        self,
+        sess: dict[str, Any],
+        thr: dict[str, Any],
+        *,
+        current_attachments: list[dict[str, Any]] | None = None,
+    ) -> WorkdeskAgentDeps:
         owner_id, owner_name = self._session_owner(sess)
         return WorkdeskAgentDeps(
             storage=self.storage,
@@ -810,6 +816,7 @@ class LocalWebBridge:
             project_id=str(thr.get("project_id") or "") if thr.get("scope") == "project" else "",
             thread_id=str(thr.get("thread_id") or ""),
             ai_access=self._session_ai_access(sess),
+            thread_attachments=list(current_attachments or []),
         )
 
     @staticmethod
@@ -2195,13 +2202,17 @@ class LocalWebBridge:
                         )
                         prompt_with_att = content_txt
                         if attachments:
-                            anames = [str(a.get("name") or "") for a in attachments if isinstance(a, dict) and a.get("name")]
-                            if anames:
-                                prompt_with_att = f"{content_txt}\n[附件: {', '.join(anames)}]".strip()
+                            att_ctx = build_chat_attachment_prompt_context(bridge.storage, attachments)
+                            if att_ctx:
+                                prompt_with_att = f"{content_txt}\n\n{att_ctx}".strip()
+                            else:
+                                anames = [str(a.get("name") or "") for a in attachments if isinstance(a, dict) and a.get("name")]
+                                if anames:
+                                    prompt_with_att = f"{content_txt}\n[附件: {', '.join(anames)}]".strip()
                         proj_ctx = ""
                         if thr.get("scope") == "project" and thr.get("project_id"):
                             proj_ctx = bridge._build_project_context(thr["project_id"], sess_cs)
-                        deps = bridge._build_agent_deps(sess_cs, thr)
+                        deps = bridge._build_agent_deps(sess_cs, thr, current_attachments=attachments)
                         req_model = str(thr.get("model") or model_v or "").strip()
 
                         def _enqueue_fallback(mode_status: str, err_detail: str = "") -> dict[str, Any]:
@@ -2707,13 +2718,23 @@ class LocalWebBridge:
                         tid = str((qs.get("task_id") or [""])[0]).strip()
                         name_up = clean_name(str((qs.get("filename") or ["file.bin"])[0]))
                         if not _business_admin_session(sess_up):
-                            # Replacing the master reveals all rows, so hotel/partial accounts cannot upload it.
                             acc = sess_up["account"] or {}
-                            allowed_actions = capabilities(acc,is_admin=sess_up['is_admin'])['actions']
-                            if (parsed.path not in {"/api/upload/master", "/api/upload/table"} or _check_project_access(acc, tid)
-                                    or acc.get("allowed_hotels") or 'master.update' not in allowed_actions):
-                                self._send_json({"error": "权限不足，当前账号不可上传此文件"}, status=403)
-                                return
+                            if parsed.path == "/api/upload/stage":
+                                # Chat / staging attachments: allow any authenticated collaborator with AI access
+                                # (still bounded by 15MB MAX_FILE_BYTES, server quota, and project scope if tid given).
+                                if bridge._session_ai_access(sess_up) == "none":
+                                    self._send_json({"error": "当前账号未开通 AI 助手权限，无法上传对话附件"}, status=403)
+                                    return
+                                if tid and _check_project_access(acc, tid):
+                                    self._send_json({"error": "权限不足，无法向该项目上传附件"}, status=403)
+                                    return
+                            else:
+                                # Replacing the master reveals all rows, so hotel/partial accounts cannot upload it.
+                                allowed_actions = capabilities(acc,is_admin=sess_up['is_admin'])['actions']
+                                if (parsed.path not in {"/api/upload/master", "/api/upload/table"} or _check_project_access(acc, tid)
+                                        or acc.get("allowed_hotels") or 'master.update' not in allowed_actions):
+                                    self._send_json({"error": "权限不足，当前账号不可上传此文件"}, status=403)
+                                    return
                         if not bridge._upload_slots.acquire(blocking=False):
                             self._send_json({"error": "正在处理其他上传，请稍后重试"}, status=429)
                             return
@@ -2747,7 +2768,7 @@ class LocalWebBridge:
                             elif parsed.path.endswith("/stage"):
                                 staged = bridge.storage._stage_raw_bytes(filename=name_up, raw_bytes=raw, task_id=tid)
                                 bridge._record_audit(action="upload.stage", status="ok", actor_name=str((sess_up.get("account") or {}).get("username") or "admin"), role="admin" if sess_up["is_admin"] else "collaborator", ip=self._client_ip(), task_id=tid, detail={"filename": name_up, "size": length})
-                                self._send_json({"ok": True, "staged_file": staged})
+                                self._send_json({"ok": True, "path": staged["stage_path"], "stage_id": staged["stage_id"], "staged_file": staged})
                             else:
                                 directory = (bridge.storage.data_dir / "templates").resolve()
                                 directory.mkdir(parents=True, exist_ok=True)
