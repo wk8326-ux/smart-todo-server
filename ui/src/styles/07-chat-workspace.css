@@ -312,6 +312,108 @@
   overflow: hidden;
 }
 
+/* New Chat Mode Switcher (Gemini-style segmented pill) */
+.chat-mode-switch-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 26px;
+}
+
+.chat-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+}
+
+.chat-mode-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.chat-mode-seg-btn:hover:not(:disabled):not(.is-active) {
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.chat-mode-seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.chat-mode-seg-btn.is-active {
+  background: var(--bg-card-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-1);
+  font-weight: 600;
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+}
+
+.chat-mode-seg-btn.is-project-opt.is-active {
+  background: rgba(245, 166, 35, 0.14);
+  color: var(--accent);
+  border-color: rgba(245, 166, 35, 0.32);
+}
+
+.chat-mode-seg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: background 140ms ease;
+}
+
+.chat-mode-seg-btn.is-project-opt.is-active .chat-mode-seg-dot {
+  background: var(--accent);
+}
+
+.chat-mode-proj-select {
+  height: 40px;
+  max-width: 260px;
+  padding: 0 30px 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 166, 35, 0.32);
+  background-color: var(--bg-card);
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  text-overflow: ellipsis;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.chat-mode-proj-select:hover,
+.chat-mode-proj-select:focus {
+  border-color: var(--accent);
+  background-color: var(--bg-card-hover);
+}
+
+.chat-mode-proj-select option {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+}
+
 /* Message Stream */
 .chat-msg-list {
   display: flex;

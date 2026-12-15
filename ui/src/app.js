@@ -1142,6 +1142,33 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'chat-set-new-scope': {
+      const nextScope = target.getAttribute('data-scope') === 'project' ? 'project' : 'ephemeral';
+      state.activeView = 'chat';
+      state.chat.activeThreadId = '';
+      state.chat.plusMenuOpen = false;
+      state.chat.error = '';
+      if (nextScope === 'project') {
+        const projs = getProjects();
+        const curPid = state.chat.activeProjectId || state.activeProjectId || '';
+        const pid = (curPid && projs.some((p) => p.id === curPid)) ? curPid : (projs[0]?.id || '');
+        if (!pid) {
+          showToast('当前暂无可绑定的项目', 'info');
+          break;
+        }
+        state.chat.activeScope = 'project';
+        state.chat.activeProjectId = pid;
+        state.sidebarProjectExpanded[pid] = true;
+        loadCollabRequests(pid);
+      } else {
+        state.chat.activeScope = 'ephemeral';
+        state.chat.activeProjectId = '';
+      }
+      render();
+      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      break;
+    }
+
     case 'chat-select-thread': {
       const thid = target.getAttribute('data-thread-id') || '';
       if (!thid) break;
@@ -8707,6 +8734,20 @@ document.addEventListener('change', async (ev) => {
   }
   const field = el?.getAttribute?.('data-field');
   if (!field) return;
+  if (field === 'chat-new-project') {
+    const pid = el.value || '';
+    if (pid) {
+      state.chat.activeThreadId = '';
+      state.chat.activeScope = 'project';
+      state.chat.activeProjectId = pid;
+      state.sidebarProjectExpanded[pid] = true;
+      state.chat.error = '';
+      loadCollabRequests(pid);
+      render();
+      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+    }
+    return;
+  }
   if (field === 'chat-model') {
     state.chat.selectedModel = el.value;
     if (state.chat.activeThreadId) {

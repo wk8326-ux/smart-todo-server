@@ -1,5 +1,5 @@
 import { icon } from '../icons.js';
-import { esc, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
+import { esc, getProjects, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
 
 export const MODULE_LABELS = {
   dashboard: '项目态势',
@@ -32,6 +32,7 @@ export function renderChatView() {
   const activeThread = (c.threads || []).find((t) => t.thread_id === c.activeThreadId) || null;
   const scope = activeThread ? activeThread.scope : (c.activeScope || 'ephemeral');
   const projectId = activeThread ? (activeThread.project_id || '') : (c.activeProjectId || '');
+  const availableProjects = getProjects();
   const project = projectId ? getTask(projectId) : null;
   const messages = activeThread ? (c.messagesByThread?.[activeThread.thread_id] || []) : [];
   const lanGuest = isLanGuest();
@@ -148,6 +149,41 @@ export function renderChatView() {
                   </button>
                 `).join('')}
               </div>
+              ${!activeThread ? `
+                <div class="chat-mode-switch-wrap">
+                  <div class="chat-mode-seg" role="tablist" aria-label="会话模式切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected="${scope !== 'project' ? 'true' : 'false'}"
+                      class="chat-mode-seg-btn ${scope !== 'project' ? 'is-active' : ''}"
+                      data-action="chat-set-new-scope"
+                      data-scope="ephemeral"
+                    >临时会话</button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected="${scope === 'project' ? 'true' : 'false'}"
+                      class="chat-mode-seg-btn is-project-opt ${scope === 'project' ? 'is-active' : ''}"
+                      data-action="chat-set-new-scope"
+                      data-scope="project"
+                      ${availableProjects.length === 0 ? 'disabled title="当前暂无可访问的项目"' : ''}
+                    ><span class="chat-mode-seg-dot"></span>项目会话</button>
+                  </div>
+                  ${scope === 'project' && availableProjects.length > 0 ? `
+                    <select
+                      class="chat-mode-proj-select"
+                      data-field="chat-new-project"
+                      aria-label="选择绑定项目"
+                      title="选择要挂载上下文的项目"
+                    >
+                      ${availableProjects.map((p) => `
+                        <option value="${esc(p.id)}" ${p.id === projectId ? 'selected' : ''}>${esc(p.title)}</option>
+                      `).join('')}
+                    </select>
+                  ` : ''}
+                </div>
+              ` : ''}
             </div>
           ` : `
             <div class="chat-msg-list">
