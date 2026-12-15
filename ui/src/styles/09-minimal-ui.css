@@ -1198,6 +1198,27 @@
   flex-direction: column;
   gap: 6px;
 }
+.rm2-pool-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rm2-pool-search-row .rm2-pool-search-box {
+  flex: 1;
+  min-width: 0;
+}
+.rm2-pool-search-row .rm2-pool-collapse-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-2);
+}
+.rm2-pool-search-row .rm2-pool-collapse-btn:hover {
+  background: var(--bg-btn-hover, var(--bg-elevated));
+  color: var(--text-1);
+}
 .rm2-pool-search-inp {
   color: var(--text-1);
   height: 30px;

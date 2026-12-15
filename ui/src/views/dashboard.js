@@ -15,6 +15,31 @@ const btn = (label,action,extra={}, cls='') => `<button type="button" class="db-
 const progress = (value,color='var(--accent)') => `<span class="db-track"><span style="width:${Math.min(100,n(value))}%;background:${color}"></span></span>`;
 const jump = (label,key,cls='') => btn(esc(label),'dash-drill',{key},cls);
 
+const KPI_MODE_META = {
+  cards: { label: '进度条', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 8h16"/><path d="M4 16h11"/></svg>' },
+  ring: { label: '环形进度', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity="0.35"/><path d="M12 3a9 9 0 1 1-6.36 2.64"/></svg>' },
+  gauge: { label: '半圆仪表盘', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 17a8 8 0 0 1 16 0"/><path d="m12 17 3.5-5.5"/></svg>' },
+};
+
+function renderKpiCard(label, value, sub, pct, key, unit, mode) {
+  const val = n(value);
+  const ratio = Math.min(100, n(pct));
+  if (mode === 'ring') {
+    const r = 25;
+    const c = 2 * Math.PI * r;
+    const offset = c * (1 - ratio / 100);
+    const centerText = unit === '%' ? `${val}%` : `${val}`;
+    return `<button type="button" class="db-kpi is-ring" ${attrs('dash-drill',{key})}><div class="db-kpi-ring-info"><span class="db-kpi-lbl">${label}</span><strong>${val}<small>${unit}</small></strong><span class="db-kpi-sub" title="${esc(sub)}">${esc(sub)}</span></div><div class="db-ring-box" aria-hidden="true"><svg class="db-ring-svg" viewBox="0 0 64 64"><circle class="db-ring-bg" cx="32" cy="32" r="${r}"/><circle class="db-ring-fg" cx="32" cy="32" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/></svg><span class="db-ring-center">${esc(centerText)}</span></div></button>`;
+  }
+  if (mode === 'gauge') {
+    const r = 38;
+    const halfC = Math.PI * r;
+    const offset = halfC * (1 - ratio / 100);
+    return `<button type="button" class="db-kpi is-gauge" ${attrs('dash-drill',{key})}><span class="db-kpi-lbl">${label}</span><div class="db-gauge-box"><svg class="db-gauge-svg" viewBox="0 0 104 54" aria-hidden="true"><path class="db-gauge-bg" d="M 14 48 A 38 38 0 0 1 90 48"/><path class="db-gauge-fg" d="M 14 48 A 38 38 0 0 1 90 48" stroke-dasharray="${halfC.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/></svg><div class="db-gauge-center">${val}<small>${unit}</small></div></div><span class="db-kpi-sub" title="${esc(sub)}">${esc(sub)}</span></button>`;
+  }
+  return `<button type="button" class="db-kpi" ${attrs('dash-drill',{key})}><span class="db-kpi-lbl">${label}</span><strong>${val}<small>${unit}</small></strong>${progress(ratio)}<span class="db-kpi-sub" title="${esc(sub)}">${esc(sub)}</span></button>`;
+}
+
 function kpis(d) {
   const k=d.kpi, mods=d.modules || [];
   const cards = [
@@ -23,7 +48,9 @@ function kpis(d) {
     ['rooms','住宿分房率',k.room_assigned_pct,`${n(k.room_assigned_count)}/${n(k.needs_room_count)} 人 · ${(d.hotels||[]).length} 酒店/${(d.hotels||[]).reduce((s,h)=>s+n(h.inventory_rooms),0)} 房`,k.room_assigned_pct,'rooms:pending','%'],
     ['transfers','接送机覆盖率',k.transfer_coverage_pct,`${n(k.transfer_assigned_batch_count)}/${n(k.transfer_batch_count)} 批 · 待并 ${n(k.scatter_people_count)} 人`,k.transfer_coverage_pct,'transfers:pending','%'],
   ].filter(([m])=>mods.includes(m));
-  return `<div class="db-section-top"><h2>全局就绪总览</h2>${btn(icon('grid')+'<span>切换布局</span>','dash-kpi-style',{},'db-style-toggle')}</div><div class="db-kpis ${state.dashboard.kpiStyle==='segment'?'is-segment':''}">${cards.map(([,label,value,sub,pct,key,unit])=>`<button type="button" class="db-kpi" ${attrs('dash-drill',{key})}><span>${label}</span><strong>${n(value)}<small>${unit}</small></strong>${progress(pct)}<span class="db-kpi-sub" title="${esc(sub)}">${esc(sub)}</span></button>`).join('')}</div>`;
+  const mode = KPI_MODE_META[state.dashboard.kpiStyle] ? state.dashboard.kpiStyle : 'cards';
+  const meta = KPI_MODE_META[mode];
+  return `<div class="db-section-top"><h2>全局就绪总览</h2>${btn(meta.svg+`<span>切换样式：${meta.label}</span>`,'dash-kpi-style',{},'db-style-toggle')}</div><div class="db-kpis is-mode-${mode}">${cards.map(([,label,value,sub,pct,key,unit])=>renderKpiCard(label,value,sub,pct,key,unit,mode)).join('')}</div>`;
 }
 function risks(d) {
   const k=d.kpi,mods=d.modules||[];

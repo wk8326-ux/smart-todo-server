@@ -147,6 +147,7 @@ export const state = {
   masterEditModal: null,
   sheetImportModal: null,
   tripsViewMode: {},
+  tripsClusterDrawer: null,
   mealsSlotFilter: {},
   mealsSearch: {},
   transferSearch: {},

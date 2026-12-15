@@ -1377,8 +1377,24 @@ document.addEventListener('click', async (ev) => {
       state.dashboard.selection = null;
       render();
       break;
-    case 'dash-kpi-style':
-      state.dashboard.kpiStyle = state.dashboard.kpiStyle === 'segment' ? 'cards' : 'segment';
+    case 'dash-kpi-style': {
+      const order = ['cards', 'ring', 'gauge'];
+      const cur = order.includes(state.dashboard.kpiStyle) ? state.dashboard.kpiStyle : 'cards';
+      state.dashboard.kpiStyle = order[(order.indexOf(cur) + 1) % order.length];
+      render();
+      break;
+    }
+    case 'open-trip-cluster-drawer':
+      state.tripsClusterDrawer = {
+        projectId: target.dataset.id || state.activeProjectId,
+        dir: target.dataset.dir || 'arrival',
+        key: target.dataset.key || '',
+      };
+      render();
+      break;
+    case 'close-trip-cluster-drawer':
+      if (target.classList.contains('trp-drawer-backdrop') && ev.target !== target) break;
+      state.tripsClusterDrawer = null;
       render();
       break;
     case 'dash-select':

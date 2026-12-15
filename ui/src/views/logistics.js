@@ -20,7 +20,7 @@ const ICON_BED_PLUS = `<svg width="13" height="13" viewBox="0 0 24 24" fill="non
 const ICON_BED_MINUS = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 17v-5a2 2 0 0 1 2-2h11a3 3 0 0 1 3 3v4"/><path d="M2 14h16"/><path d="M2 17v2M18 17v2"/><path d="M16 7h6"/></svg>`;
 const ICON_CLOSE_SM = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`;
 const ICON_CLEAR = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>`;
-const ICON_POOL_COLLAPSE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`;
+const ICON_POOL_COLLAPSE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>`;
 const ICON_POOL_EXPAND = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
 const ICON_REPACK = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>`;
 const ICON_EXPAND_FS = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
@@ -1853,30 +1853,29 @@ function renderRoomsV2(project, board, guestMap) {
         </button>
       ` : `
         <aside class="rm2-pool ${filterCount > 0 ? 'is-filtered' : ''}" style="width:${state.roomPoolWidth || 226}px">
-          <div class="rm2-pool-head">
-            <span class="meta-note tabular">${effectivePoolScope === 'unassigned' ? `未分店 (${unassignedFiltered.length}/${unassignedHotelPool.length})` : effectivePoolScope === 'other' ? `他店 (${unassignedFiltered.length}/${otherHotelPool.length})` : `本店待分 (${unassignedFiltered.length}/${currentHotelPool.length})`}</span>
-            <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="向左收起待分房列表">${ICON_POOL_COLLAPSE}</button>
-          </div>
           <div class="rm2-pool-filter-wrap">
-            <div class="rm2-pool-search-box">
-              <input
-                type="text"
-                class="rm2-input rm2-pool-search-inp"
-                data-rm2-search-id="${esc(project.id)}"
-                value="${esc(rmSearchVal)}"
-                placeholder="搜姓名 / 尾号…"
-                title="支持搜姓名、部门或身份证尾号（已入房自动定位）"
-              />
-              ${rmSearchVal ? `<button type="button" class="rm2-pool-search-clear" data-action="clear-sub-search" data-target="rooms" data-id="${esc(project.id)}" aria-label="清空搜索">${icon('close')}</button>` : ''}
-              <button
-                type="button"
-                class="rm2-pool-funnel-btn ${filterCount > 0 ? 'has-filter' : ''} ${filterPopOpen ? 'is-open' : ''}"
-                data-action="rm2-toggle-pool-filter"
-                data-tip="${filterCount > 0 ? `当前已启用 ${filterCount} 项筛选（部门/性别/身份），点击调整或重置` : '按部门（多选）/ 性别 / 身份筛选待分人员'}"
-              >
-                ${ICON_FILTER}
-                ${filterCount > 0 ? `<span class="rm2-funnel-cnt tabular">${filterCount}</span>` : ''}
-              </button>
+            <div class="rm2-pool-search-row">
+              <div class="rm2-pool-search-box">
+                <input
+                  type="text"
+                  class="rm2-input rm2-pool-search-inp"
+                  data-rm2-search-id="${esc(project.id)}"
+                  value="${esc(rmSearchVal)}"
+                  placeholder="搜姓名 / 尾号…"
+                  title="支持搜姓名、部门或身份证尾号（已入房自动定位）"
+                />
+                ${rmSearchVal ? `<button type="button" class="rm2-pool-search-clear" data-action="clear-sub-search" data-target="rooms" data-id="${esc(project.id)}" aria-label="清空搜索">${icon('close')}</button>` : ''}
+                <button
+                  type="button"
+                  class="rm2-pool-funnel-btn ${filterCount > 0 ? 'has-filter' : ''} ${filterPopOpen ? 'is-open' : ''}"
+                  data-action="rm2-toggle-pool-filter"
+                  data-tip="${filterCount > 0 ? `当前已启用 ${filterCount} 项筛选（部门/性别/身份），点击调整或重置` : '按部门（多选）/ 性别 / 身份筛选待分人员'}"
+                >
+                  ${ICON_FILTER}
+                  ${filterCount > 0 ? `<span class="rm2-funnel-cnt tabular">${filterCount}</span>` : ''}
+                </button>
+              </div>
+              <button type="button" class="rm2-pool-collapse-btn" data-action="rm2-toggle-pool" data-id="${esc(project.id)}" data-tip="收起待分房列表" aria-label="收起待分房列表">${ICON_POOL_COLLAPSE}</button>
             </div>
             ${filterCount > 0 ? `
               <div class="rm2-pool-chips">
@@ -2387,8 +2386,24 @@ export function renderLogisticsSubView(project, activeTab) {
             ` : `
               <div class="trp-cluster-grid">
                 ${clusters.map((cl) => {
+                  const MAX_INLINE_CHIPS = 6;
                   const tfAssigned = cl.items.filter((r) => Boolean(r.tf || assignedTfSet.has(r.g.guest_id))).length;
                   const hasCf = cl.items.some((r) => r.hasConflict);
+                  const visibleItems = cl.items.slice(0, MAX_INLINE_CHIPS);
+                  const hiddenCount = cl.items.length - visibleItems.length;
+                  let deptSummary = '';
+                  if (hiddenCount > 0) {
+                    const dc = new Map();
+                    for (const r of cl.items) {
+                      const dp = String(r.g.dept || '未分部门').trim() || '未分部门';
+                      dc.set(dp, (dc.get(dp) || 0) + 1);
+                    }
+                    deptSummary = Array.from(dc.entries())
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 3)
+                      .map(([dp, cnt]) => `${dp} ${cnt}`)
+                      .join(' · ');
+                  }
                   return `
                     <article class="trp-cluster-card ${hasCf ? 'is-conflict' : ''}">
                       <div class="trp-cluster-head">
@@ -2404,7 +2419,7 @@ export function renderLogisticsSubView(project, activeTab) {
                       </div>
                       ${cl.route ? `<div class="trp-route">${esc(cl.route)}</div>` : ''}
                       <div class="trp-chip-list">
-                        ${cl.items.map((r) => `
+                        ${visibleItems.map((r) => `
                           <button
                             type="button"
                             class="trp-guest-chip ${r.hasConflict ? 'is-err' : r.att === 'delayed' ? 'is-dirty' : ''}"
@@ -2416,10 +2431,72 @@ export function renderLogisticsSubView(project, activeTab) {
                           </button>
                         `).join('')}
                       </div>
+                      ${hiddenCount > 0 ? `
+                        <button
+                          type="button"
+                          class="trp-cluster-more"
+                          data-action="open-trip-cluster-drawer"
+                          data-id="${esc(project.id)}"
+                          data-dir="${esc(dir)}"
+                          data-key="${esc(cl.key)}"
+                        >
+                          <span class="trp-cluster-more-txt">+${hiddenCount} 人${deptSummary ? ` · ${esc(deptSummary)}` : ''}</span>
+                          <span class="trp-cluster-more-cta">展开本班 ›</span>
+                        </button>
+                      ` : ''}
                     </article>
                   `;
                 }).join('')}
               </div>
+              ${(() => {
+                const dr = state.tripsClusterDrawer;
+                if (!dr || dr.projectId !== project.id || dr.dir !== dir) return '';
+                const activeCl = clusters.find((cl) => cl.key === dr.key);
+                if (!activeCl) return '';
+                const activeTf = activeCl.items.filter((r) => Boolean(r.tf || assignedTfSet.has(r.g.guest_id))).length;
+                const byDept = new Map();
+                for (const r of activeCl.items) {
+                  const dp = String(r.g.dept || '未分部门').trim() || '未分部门';
+                  if (!byDept.has(dp)) byDept.set(dp, []);
+                  byDept.get(dp).push(r);
+                }
+                const deptGroups = Array.from(byDept.entries()).sort((a, b) => b[1].length - a[1].length);
+                return `
+                  <div class="trp-drawer-backdrop" data-action="close-trip-cluster-drawer">
+                    <aside class="trp-drawer" role="dialog" aria-label="${esc(activeCl.code)} 班次名单">
+                      <div class="trp-drawer-head">
+                        <div class="trp-drawer-title-wrap">
+                          <strong class="tabular">${esc(activeCl.code)} · 本班次乘客（${activeCl.items.length} 人）</strong>
+                          <div class="trp-drawer-sub tabular">${esc(activeCl.date)}${activeCl.time ? ` ${esc(activeCl.time)}` : ''}${activeCl.route ? ` · ${esc(activeCl.route)}` : ''} · ${tfLabel} ${activeTf}/${activeCl.items.length}</div>
+                        </div>
+                        <button type="button" class="trp-drawer-close" data-action="close-trip-cluster-drawer" aria-label="关闭">${icon('close')}</button>
+                      </div>
+                      <div class="trp-drawer-list">
+                        ${deptGroups.map(([deptName, rows]) => `
+                          <div class="trp-drawer-group">
+                            <div class="trp-drawer-group-head">
+                              <strong>${esc(deptName)}</strong>
+                              <span class="trp-cnt-pill tabular">${rows.length} 人</span>
+                            </div>
+                            <div class="trp-chip-list">
+                              ${rows.map((r) => `
+                                <button
+                                  type="button"
+                                  class="trp-guest-chip ${r.hasConflict ? 'is-err' : r.att === 'delayed' ? 'is-dirty' : ''}"
+                                  ${canEditTrips ? `data-action="open-trip-edit-modal" data-id="${esc(project.id)}" data-gid="${esc(r.g.guest_id)}" data-dir="${esc(dir)}"` : 'disabled'}
+                                  title="${esc(`${r.g.name}${r.g.dept ? ' · ' + r.g.dept : ''}${r.cfTip ? ' · 异常：' + r.cfTip : ''}`)}"
+                                >
+                                  <span>${esc(r.g.name)}</span>
+                                </button>
+                              `).join('')}
+                            </div>
+                          </div>
+                        `).join('')}
+                      </div>
+                    </aside>
+                  </div>
+                `;
+              })()}
             `}
           </div>
         `;

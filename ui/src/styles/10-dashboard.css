@@ -25,16 +25,30 @@ body { font-variant-numeric: tabular-nums; }
 .db-widget.span-12 { grid-column: span 12; }
 .db-widget.span-6 { grid-column: span 6; }
 .db-section-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; min-width: 0; flex-wrap: wrap; }
-.db-dashboard .db-kpis { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 12px; }
-.db-kpi { background: var(--bg-surface); border-radius: 8px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-.db-kpi > span:first-child { color: var(--text-2); font-size: 12px; }
-.db-kpi strong { font-size: 32px; font-weight: 600; letter-spacing: -.035em; line-height: 1.15; }
-.db-kpi small { font-size: 14px; color: var(--text-3); margin-left: 5px; font-weight: 400; }
-.db-kpi-sub { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-3); }
+.db-style-toggle { width: 146px; justify-content: center; flex-shrink: 0; white-space: nowrap; }
+.db-dashboard .db-kpis { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 12px; }
+.db-kpi { background: var(--bg-surface); border-radius: 8px; min-width: 0; height: 114px; padding: 14px 16px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+.db-kpi:hover { background: var(--bg-elevated); }
+.db-kpi-lbl, .db-kpi > span:first-child { color: var(--text-2); font-size: 12px; line-height: 1.2; }
+.db-kpi strong { font-size: 28px; font-weight: 600; letter-spacing: -.03em; line-height: 1.1; }
+.db-kpi small { font-size: 13px; color: var(--text-3); margin-left: 4px; font-weight: 400; }
+.db-kpi-sub { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-3); line-height: 1.2; }
 .db-track { display: block; height: 4px; background: var(--bg-elevated); border-radius: 4px; width: 100%; overflow: hidden; }
 .db-track > span { display: block; height: 100%; border-radius: inherit; }
-.db-kpis.is-segment { gap: 3px; background: var(--bg-surface); border-radius: 8px; }
-.db-kpis.is-segment .db-kpi { border-radius: 0; background: transparent; }
+.db-kpi.is-ring { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; }
+.db-kpi-ring-info { display: flex; flex-direction: column; justify-content: space-between; height: 100%; min-width: 0; flex: 1; }
+.db-ring-box { position: relative; width: 64px; height: 64px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+.db-ring-svg { width: 64px; height: 64px; transform: rotate(-90deg); }
+.db-ring-bg { fill: none; stroke: var(--bg-elevated); stroke-width: 5.5; }
+.db-ring-fg { fill: none; stroke: var(--accent); stroke-width: 5.5; stroke-linecap: round; transition: stroke-dashoffset 260ms ease; }
+.db-ring-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--text-1); }
+.db-kpi.is-gauge { align-items: center; text-align: center; justify-content: space-between; padding: 10px 14px 11px; }
+.db-gauge-box { position: relative; width: 104px; height: 54px; display: flex; align-items: flex-end; justify-content: center; flex-shrink: 0; }
+.db-gauge-svg { width: 104px; height: 54px; overflow: visible; }
+.db-gauge-bg { fill: none; stroke: var(--bg-elevated); stroke-width: 6.5; stroke-linecap: round; }
+.db-gauge-fg { fill: none; stroke: var(--accent); stroke-width: 6.5; stroke-linecap: round; transition: stroke-dashoffset 260ms ease; }
+.db-gauge-center { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 18px; font-weight: 600; line-height: 1; color: var(--text-1); }
+.db-gauge-center small { font-size: 11px; color: var(--text-3); margin-left: 2px; font-weight: 400; }
 .db-risks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-top: 20px; }
 .db-risk { display: flex; justify-content: space-between; min-width: 0; min-height: 60px; padding: 12px; background: var(--bg-surface); }
 .db-risk span { color: var(--text-2); font-size: 12px; }

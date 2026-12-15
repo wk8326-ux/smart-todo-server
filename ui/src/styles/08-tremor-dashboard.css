@@ -126,6 +126,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
   gap: 12px;
+  align-items: start;
 }
 .trp-cluster-card {
   border: 1px solid var(--border);
@@ -413,4 +414,117 @@
   align-items: center;
   gap: 10px;
   font-size: 13px;
+}
+
+/* Flight Cluster Overflow Bar & Per-Flight Roster Drawer */
+.trp-cluster-more {
+  margin-top: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-surface, var(--bg-elevated));
+  color: var(--text-2);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.trp-cluster-more:hover {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+}
+.trp-cluster-more-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trp-cluster-more-cta {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+.trp-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.48);
+  z-index: 1200;
+  display: flex;
+  justify-content: flex-end;
+}
+.trp-drawer {
+  width: min(440px, 92vw);
+  height: 100%;
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px;
+  gap: 12px;
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.35);
+}
+.trp-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.trp-drawer-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.trp-drawer-title-wrap strong {
+  font-size: 14px;
+  color: var(--text-1);
+}
+.trp-drawer-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.trp-drawer-close {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg-surface, var(--bg-elevated));
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.trp-drawer-close:hover {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+}
+.trp-drawer-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+.trp-drawer-group {
+  background: var(--bg-surface, var(--bg-elevated));
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trp-drawer-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-1);
 }
