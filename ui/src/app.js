@@ -6,6 +6,7 @@ import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
 import { renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
 import { getEffectiveHotels } from './views/logistics.js';
+import { getMealUI, getActiveSeatingConfig, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
 import { renderSidebar } from './views/sidebar.js';
 import { renderTodoListHtml, renderTodoView } from './views/todo.js';
