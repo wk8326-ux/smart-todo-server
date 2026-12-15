@@ -73,6 +73,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
     "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；住宿/接送机/餐食写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程航班规范】中转/联程行程必须在 arr_flight / dep_flight 中按顺序写全所有航段并用 ' / ' 分隔（仅填纯航班或车次号，严禁混入日期时刻），arr_time / arr_route（及 dep_*）同步用 ' / ' 对应各段、跨天标 (+1)，arr_date / dep_date 填抵达/离开活动地的核心日期。后端与接送机/住宿模块原生解析 '/' 多段并自动锁定「去程末段、返程首段」作接送锚点，严禁为防错乱而截断为单段或改塞 extra_fields。正例：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00'；反例：arr_flight='CN7139 / EU2795 2026-12-24' 或只填 'EU2795'。\n"
+    "【输出结构化规范（强制）】严禁输出大段无分层纯文本！回复必须结构清晰、易扫读：(1) 首句先给核心结论或执行结果；(2) 超过 2 个要点或步骤时，使用 Markdown 小标题（###）与短项目符号（-）分段，每段不超过 2–3 句；(3) 涉及多人/多航班/对照数据时优先用紧凑 Markdown 表格呈现；(4) 关键数字、人名、航班号、状态结论用 **加粗** 突出；(5) 若需用户确认或下一步行动，末尾单独一行给明确指引。\n"
     "【典型范例】\n"
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
     "2. 分析附件结构：read_chat_attachment(mode='schema') -> 从 column_distinct_summary 直接读出航段/部门分布 -> 仅对异常行用 columns=[...] 抽查。\n"

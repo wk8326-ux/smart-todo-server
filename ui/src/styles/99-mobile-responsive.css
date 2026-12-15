@@ -1421,4 +1421,359 @@
     height: 30px;
     min-height: 30px;
   }
+
+  /* 11.7 Full-Width Settings Tabs (All 5 Tabs Visible) & Single-Row Dashboard Widget Head */
+  .modal-card > .modal-head {
+    position: relative;
+    padding: 10px 14px 8px;
+  }
+
+  .modal-card > .modal-head > .icon-btn-sm {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+  }
+
+  .lan-settings-head h3 {
+    padding-right: 38px;
+  }
+
+  .lan-settings-tabs {
+    gap: 12px;
+  }
+
+  .db-widget-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .db-widget-head h3 {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .db-widget-head .db-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  /* ============================================================================
+   * 12. Edge-to-Edge Mobile Width, Icon-Collapsed Toolbars, Gemini-Style Chat,
+   *     2-Col Meal Calendar, Full-Width Flights & Skill Gate Zero-Defect Fixes
+   * ============================================================================ */
+
+  /* 12.1 Eliminate Wasted Side Black Margins (Edge-to-Edge 6px Gutters) */
+  .l1-header {
+    padding: 6px 8px;
+    gap: 6px 8px;
+    flex-wrap: nowrap;
+  }
+
+  .l2-toolbar {
+    padding: 6px 8px;
+  }
+
+  .l2-toolbar:not(:has(.search-box)) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .l2-toolbar:not(:has(.search-box)) .l2-left {
+    width: auto;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .l2-toolbar:not(:has(.search-box)) .l2-right {
+    width: auto;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .db-dashboard,
+  .master-view,
+  .tf-view,
+  .chat-stream,
+  .rm2-split,
+  .ml-split {
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+  }
+
+  .chat-composer-dock {
+    padding: 6px 6px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .trp-cluster-grid,
+  .ml2-table-grid,
+  .ml2-cal-grid {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  /* 12.2 Collapse Verbose Header & Dashboard Buttons into Compact Symbols (Icons) */
+  .l1-right .ui-btn:has(svg) > span:not(.collab-badge):not(.badge):not(.count) {
+    display: none;
+  }
+
+  .l1-right .ui-btn:has(svg) {
+    min-width: 34px;
+    padding: 0 8px;
+    justify-content: center;
+  }
+
+  /* Dashboard Single-Row Toolbar: [筹备汇报 | 现场调度] left + [⚙][🖥] icon buttons right */
+  .db-toolbar {
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    margin-bottom: 8px;
+  }
+
+  .db-toolbar > .db-inline:first-child {
+    display: flex !important;
+    flex: 1 1 auto;
+    width: auto !important;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .db-toolbar > .db-inline:first-child .db-btn {
+    flex: 1 1 0;
+    width: auto !important;
+    min-height: 34px;
+    padding: 0 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .db-toolbar > .db-inline:last-child {
+    display: flex !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .db-toolbar > .db-inline:last-child .db-updated,
+  .db-toolbar > .db-inline:last-child .db-caption {
+    display: none;
+  }
+
+  .db-toolbar > .db-inline:last-child .db-btn > span {
+    display: none;
+  }
+
+  .db-toolbar > .db-inline:last-child .db-btn {
+    width: 34px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  /* 12.3 Trips P0 Right-Edge Clipping Fix */
+  .trp-cluster-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px;
+  }
+
+  .trp-cluster-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 11px 12px;
+    overflow: hidden;
+  }
+
+  .trp-cluster-head {
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .trp-cluster-id {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  /* 12.4 Master Cards: Single-Column Trips Row (Zero '...' Truncation on Multi-Leg Flights) */
+  .mv-mc-grid {
+    grid-template-columns: 1fr !important;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .mv-mc-v {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    word-break: break-word;
+  }
+
+  /* 12.5 Meals Calendar: 2-Column Day Cards & Single-Row Header */
+  .ml2-cal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .ml2-cal-head-l {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ml2-cal-head-l::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ml2-cal-head-r {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .ml2-btn-sm {
+    padding: 0 8px;
+    min-height: 30px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .ml2-cal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6px;
+  }
+
+  /* 12.6 Gemini-Style Mobile Chat (Full-Width Structured Replies + Single-Line Tool Pill) */
+  .chat-msg-assistant .chat-avatar,
+  .chat-msg.is-assistant .chat-avatar,
+  .chat-msg.role-assistant .chat-avatar {
+    display: none;
+  }
+
+  .chat-msg-assistant,
+  .chat-msg.is-assistant,
+  .chat-msg.role-assistant {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .chat-md {
+    font-size: 14.5px;
+    line-height: 1.68;
+    letter-spacing: 0.01em;
+  }
+
+  .chat-md h3,
+  .chat-md h4 {
+    margin: 12px 0 6px;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+
+  .chat-md p {
+    margin: 0 0 8px;
+  }
+
+  .chat-md ul,
+  .chat-md ol {
+    margin: 4px 0 10px;
+    padding-left: 18px;
+  }
+
+  .chat-md li {
+    margin-bottom: 4px;
+  }
+
+  .chat-tools-fold-sum {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .chat-tools-fold-sum > span:nth-child(2) {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chat-tools-fold-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  /* 12.7 Rooms Calendar Rail Trailing Padding */
+  .rm2-cal-days {
+    padding-right: 24px;
+  }
+
+  /* 12.8 Skill Gate Zero-Defect Fixes (Overlap, Touch Targets, iOS Font, Popover Width) */
+  .lan-settings-head h3 {
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding-right: 38px;
+  }
+
+  .chat-plan-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .chat-plan-actions .chat-plan-btn {
+    min-height: 38px;
+    padding: 0 12px;
+    font-size: 13px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .modal-card .btn-primary.btn-xs {
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+
+  .db-customizer .icon-btn-sm {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .rm2-modal-sm,
+  .lg-worker-popover {
+    max-width: calc(100vw - 16px) !important;
+  }
+
+  .prop-ghost-input,
+  .prop-ghost-select {
+    font-size: 16px;
+  }
 }
