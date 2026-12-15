@@ -12,6 +12,7 @@ from agent_runtime import (  # noqa: E402
     WorkdeskAgentDeps,
     _batch_upsert_master_guests_impl,
     _get_module_summary_impl,
+    _apply_reconcile_job_impl,
     _reconcile_table_with_master_impl,
     _read_chat_attachment_tool_impl,
     build_chat_attachment_prompt_context,
@@ -243,9 +244,133 @@ def test_reconcile_table_with_master_and_module_summary_and_actionable_errors():
             assert "extra_fields" in str(exc)
 
 
+def test_phase1_staging_apply_idempotency_and_tool_traces():
+    from store.chat_store import ChatStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_p = Path(tmp)
+        storage = WorkdeskStorage(data_dir=tmp_p)
+        chat_store = ChatStore(db_path=tmp_p / "chat_threads.db")
+
+        # 1. Verify agent_tool_traces recording & filtering
+        t1 = chat_store.record_tool_trace(
+            thread_id="thr_trace",
+            turn_id="turn_1",
+            account_id="__local_admin__",
+            project_id="p1",
+            tool_name="reconcile_table_with_master",
+            args_preview='{"source":"attachment"}',
+            result_bytes=2048,
+            latency_ms=42,
+            is_error=False,
+        )
+        t2 = chat_store.record_tool_trace(
+            thread_id="thr_trace",
+            turn_id="turn_1",
+            account_id="__local_admin__",
+            project_id="p1",
+            tool_name="apply_reconcile_job",
+            args_preview='{"reconcile_job_id":"bad"}',
+            result_bytes=120,
+            latency_ms=5,
+            is_error=True,
+            error_msg="未找到对账快照",
+        )
+        assert t1.startswith("trc_") and t2.startswith("trc_")
+        all_tr = chat_store.list_tool_traces(thread_id="thr_trace")
+        assert len(all_tr) == 2
+        err_tr = chat_store.list_tool_traces(thread_id="thr_trace", only_errors=True)
+        assert len(err_tr) == 1 and err_tr[0]["tool_name"] == "apply_reconcile_job"
+
+        # 2. Staging reconcile -> ambiguity block -> disambiguated apply -> idempotent replay
+        task = storage.create_task(title="Staging测试项目")
+        pid = task["id"]
+        storage.logistics.upsert_master_guest(pid, {"name": "于敬", "dept": "公益二部一局"})
+        storage.logistics.upsert_master_guest(pid, {"name": "张涛静", "dept": "公益二部一局"})
+        g_ll1 = storage.logistics.upsert_master_guest(pid, {"name": "李雷", "dept": "一部", "mobile": "13500001111"})
+        storage.logistics.upsert_master_guest(pid, {"name": "李雷", "dept": "二部", "mobile": "13500002222"})
+        gid_ll1 = g_ll1["guest_id"]
+
+        raw = _make_html_xls_bytes()
+        staged = storage._stage_raw_bytes(filename="黑河名单.xls", raw_bytes=raw, task_id=pid)
+        att = {
+            "name": "黑河名单.xls",
+            "stage_id": staged["stage_id"],
+            "path": staged["stage_path"],
+            "ext": staged["ext"],
+            "size": len(raw),
+        }
+        deps = WorkdeskAgentDeps(
+            storage=storage,
+            chat_store=chat_store,
+            account_id="__local_admin__",
+            username="管理员",
+            is_admin=True,
+            account={},
+            project_id=pid,
+            thread_id="thr_stage",
+            ai_access="propose",
+            thread_attachments=[att],
+        )
+
+        rec = _reconcile_table_with_master_impl(deps, source="attachment", project_id=pid)
+        jid = rec["reconcile_job_id"]
+        assert jid.startswith("rec_")
+        assert rec["status"] == "staged"
+        assert rec["summary"]["matched_count"] == 2
+        assert rec["summary"]["ambiguous_count"] == 1
+        assert len(rec["matched_sample"]) == 2
+
+        # 2a. Must block automatically when unresolved ambiguous exists
+        blocked = _apply_reconcile_job_impl(
+            deps,
+            reconcile_job_id=jid,
+            set_extra_fields={"出票状态": "已出票"},
+            notification_mode="silent",
+            project_id=pid,
+        )
+        assert "error" in blocked and "同名冲突" in blocked["error"]
+        assert len(blocked["unresolved_ambiguous"]) == 1
+
+        # 2b. Apply cleanly once disambiguated, excluding 张涛静
+        applied = _apply_reconcile_job_impl(
+            deps,
+            reconcile_job_id=jid,
+            set_extra_fields={"出票状态": "已出票"},
+            disambiguation_map={"李雷": gid_ll1},
+            exclude_names=["张涛静"],
+            notification_mode="silent",
+            project_id=pid,
+        )
+        assert applied["status"] == "applied"
+        assert applied["applied_count"] == 2  # 于敬 + disambiguated 李雷(一部)
+        assert applied["excluded_count"] == 1
+
+        board = storage.get_logistics_board(pid)
+        by_id = {g["guest_id"]: g for g in board["guests"]}
+        by_name_unique = {g["name"]: g for g in board["guests"] if g["name"] != "李雷"}
+        assert by_name_unique["于敬"]["extra_fields"]["出票状态"] == "已出票"
+        assert "出票状态" not in (by_name_unique["张涛静"].get("extra_fields") or {})
+        assert by_id[gid_ll1]["extra_fields"]["出票状态"] == "已出票"
+
+        # 2c. Natural idempotency: re-applying the same reconcile_job_id returns already_applied
+        replay = _apply_reconcile_job_impl(
+            deps,
+            reconcile_job_id=jid,
+            set_extra_fields={"出票状态": "重复写入"},
+            notification_mode="silent",
+            project_id=pid,
+        )
+        assert replay["status"] == "already_applied"
+        board2 = storage.get_logistics_board(pid)
+        by_name2 = {g["name"]: g for g in board2["guests"] if g["name"] != "李雷"}
+        assert by_name2["于敬"]["extra_fields"]["出票状态"] == "已出票"
+
+
 if __name__ == "__main__":
     test_tabular_reader_supports_xls_html_and_xml()
     test_chat_attachment_readable_for_collaborator_and_path_safe()
     test_max_tool_steps_up_to_100_and_batch_upsert_tool()
     test_reconcile_table_with_master_and_module_summary_and_actionable_errors()
+    test_phase1_staging_apply_idempotency_and_tool_traces()
     print("AGENT_NATIVE_ALL_TESTS_OK")

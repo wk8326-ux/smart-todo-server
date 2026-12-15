@@ -141,6 +141,50 @@ class ChatStore:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_token_usage_account ON token_usage_logs(account_id, created_at DESC)"
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS agent_tool_traces (
+                        trace_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL DEFAULT '',
+                        turn_id TEXT NOT NULL DEFAULT '',
+                        account_id TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        tool_name TEXT NOT NULL,
+                        args_preview TEXT NOT NULL DEFAULT '',
+                        result_bytes INTEGER NOT NULL DEFAULT 0,
+                        latency_ms INTEGER NOT NULL DEFAULT 0,
+                        is_error INTEGER NOT NULL DEFAULT 0,
+                        error_msg TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_tool_traces_created ON agent_tool_traces(created_at DESC)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_tool_traces_thread ON agent_tool_traces(thread_id, created_at DESC)"
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS reconcile_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL DEFAULT '',
+                        account_id TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'attachment',
+                        filename TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'staged',
+                        payload_json TEXT NOT NULL,
+                        applied_result_json TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        applied_at INTEGER NOT NULL DEFAULT 0
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_reconcile_jobs_acct ON reconcile_jobs(account_id, project_id, created_at DESC)"
+                )
         try:
             os.chmod(self.db_path, 0o600)
         except OSError:
@@ -829,3 +873,136 @@ class ChatStore:
             "recent": [dict(r) for r in recent_rows],
             "day_start": day_start,
         }
+
+    # ------------------------------------------------------------------
+    # Agent Tool Traces (Observability)
+    # ------------------------------------------------------------------
+    def record_tool_trace(
+        self,
+        *,
+        thread_id: str = "",
+        turn_id: str = "",
+        account_id: str = "",
+        project_id: str = "",
+        tool_name: str,
+        args_preview: str = "",
+        result_bytes: int = 0,
+        latency_ms: int = 0,
+        is_error: bool = False,
+        error_msg: str = "",
+    ) -> str:
+        now = int(time.time())
+        tid = f"trc_{now}_{secrets.token_hex(6)}"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO agent_tool_traces
+                   (trace_id, thread_id, turn_id, account_id, project_id, tool_name,
+                    args_preview, result_bytes, latency_ms, is_error, error_msg, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    tid,
+                    str(thread_id or "")[:80],
+                    str(turn_id or "")[:80],
+                    str(account_id or "")[:80],
+                    str(project_id or "")[:80],
+                    str(tool_name or "")[:80],
+                    str(args_preview or "")[:400],
+                    max(0, int(result_bytes or 0)),
+                    max(0, int(latency_ms or 0)),
+                    1 if is_error else 0,
+                    str(error_msg or "")[:300],
+                    now,
+                ),
+            )
+        return tid
+
+    def list_tool_traces(
+        self,
+        *,
+        limit: int = 50,
+        thread_id: str = "",
+        only_errors: bool = False,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit or 50), 200))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if thread_id:
+            clauses.append("thread_id = ?")
+            params.append(str(thread_id))
+        if only_errors:
+            clauses.append("is_error = 1")
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = f"SELECT * FROM agent_tool_traces {where} ORDER BY created_at DESC LIMIT ?"
+        params.append(lim)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Reconcile Staging Jobs (Snapshot Handle + Natural Idempotency)
+    # ------------------------------------------------------------------
+    def create_reconcile_job(
+        self,
+        *,
+        thread_id: str = "",
+        account_id: str = "",
+        project_id: str = "",
+        source: str = "attachment",
+        filename: str = "",
+        payload: dict[str, Any],
+    ) -> str:
+        now = int(time.time())
+        jid = f"rec_{now}_{secrets.token_hex(6)}"
+        pjson = json.dumps(payload, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """INSERT INTO reconcile_jobs
+                   (job_id, thread_id, account_id, project_id, source, filename,
+                    status, payload_json, applied_result_json, created_at, applied_at)
+                   VALUES (?,?,?,?,?,?,'staged',?,'',?,0)""",
+                (
+                    jid,
+                    str(thread_id or "")[:80],
+                    str(account_id or "")[:80],
+                    str(project_id or "")[:80],
+                    str(source or "attachment")[:32],
+                    str(filename or "")[:200],
+                    pjson,
+                    now,
+                ),
+            )
+        return jid
+
+    def get_reconcile_job(self, job_id: str, *, account_id: str = "") -> dict[str, Any] | None:
+        jid = str(job_id or "").strip()
+        if not jid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM reconcile_jobs WHERE job_id = ?", (jid,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        if account_id and d.get("account_id") and d["account_id"] != account_id:
+            return None
+        try:
+            d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+        except Exception:
+            d["payload"] = {}
+        try:
+            ar = d.pop("applied_result_json", "") or ""
+            d["applied_result"] = json.loads(ar) if ar else None
+        except Exception:
+            d["applied_result"] = None
+        return d
+
+    def mark_reconcile_job_applied(self, job_id: str, *, result: dict[str, Any]) -> bool:
+        now = int(time.time())
+        rjson = json.dumps(result, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """UPDATE reconcile_jobs
+                   SET status = 'applied', applied_result_json = ?, applied_at = ?
+                   WHERE job_id = ? AND status = 'staged'""",
+                (rjson, now, str(job_id)),
+            )
+            return cur.rowcount > 0
