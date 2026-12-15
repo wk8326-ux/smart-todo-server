@@ -33,6 +33,8 @@ case "$MODE" in
   frontend)
     cd "$APP"
     git fetch origin main
+    git reset --hard HEAD
+    git clean -fd dist/
     git checkout -B main origin/main
     chown -R root:caddy "$APP/dist" 2>/dev/null || chown -R root:workdesk "$APP/dist"
     find "$APP/dist" -type d -exec chmod 755 {} +

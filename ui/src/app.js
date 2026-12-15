@@ -886,6 +886,22 @@ document.addEventListener('click', async (ev) => {
     }
 
     case 'master-close-group-config': {
+      const pid = state.masterGroupConfigOpen?.pid || '';
+      if (pid) {
+        const cfg = cloneMasterGroupConfig(pid);
+        let changed = false;
+        document.querySelectorAll('input[data-action-change="master-rename-group"]').forEach((inp) => {
+          const gid = inp.getAttribute('data-group') || '';
+          const lbl = String(inp.value || '').trim();
+          const tg = cfg.groups.find((g) => g.id === gid);
+          if (tg && lbl && tg.label !== lbl) {
+            tg.label = lbl;
+            tg.short = lbl.slice(0, 4);
+            changed = true;
+          }
+        });
+        if (changed) saveMasterColGroupConfig(pid, cfg);
+      }
       state.masterGroupConfigOpen = null;
       render();
       break;
@@ -9259,6 +9275,12 @@ document.addEventListener('change', async (ev) => {
       const cfg = cloneMasterGroupConfig(pid);
       cfg.colMap[colKey] = String(el.value || '');
       saveMasterColGroupConfig(pid, cfg);
+      // If user explicitly assigns a hidden column to a group, ensure it is visible so the group count & table align immediately
+      const hidden = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
+      if (hidden.has(colKey)) {
+        hidden.delete(colKey);
+        saveMasterHiddenCols(Array.from(hidden));
+      }
       render();
     }
     return;

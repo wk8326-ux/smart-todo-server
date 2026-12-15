@@ -1033,7 +1033,9 @@ export function renderMasterSubView(project) {
             <div class="mv-grp-sec-title">折叠标签（点击可重命名，删除后该组字段转为常驻列）</div>
             <div class="mv-grp-tags-list">
               ${activeGroups.map((g) => {
-                const cnt = allMasterCols.filter((c) => c.group === g.id).length;
+                const totalCnt = allMasterCols.filter((c) => c.group === g.id).length;
+                const visCnt = visibleCols.filter((c) => c.group === g.id).length;
+                const hidCnt = totalCnt - visCnt;
                 return `
                   <div class="mv-grp-tag-row">
                     <input
@@ -1045,7 +1047,7 @@ export function renderMasterSubView(project) {
                       value="${esc(g.label)}"
                       maxlength="16"
                     />
-                    <span class="meta-caption tabular">${cnt} 列</span>
+                    <span class="meta-caption tabular">${visCnt} 列${hidCnt > 0 ? `（另 ${hidCnt} 隐藏）` : ''}</span>
                     <button type="button" class="btn-ghost-danger btn-xs" data-action="master-delete-group" data-id="${esc(pid)}" data-group="${esc(g.id)}">删除</button>
                   </div>
                 `;
@@ -1067,18 +1069,28 @@ export function renderMasterSubView(project) {
           <div class="mv-grp-section">
             <div class="mv-grp-sec-title">字段归属（共 ${allMasterCols.length} 列，含全部自定义列）</div>
             <div class="mv-grp-col-grid">
-              ${allMasterCols.map((c) => `
-                <div class="mv-grp-col-item">
+              ${allMasterCols.map((c) => {
+                const isHidden = hiddenSet.has(c.key);
+                return `
+                <div class="mv-grp-col-item ${isHidden ? 'is-col-hidden' : ''}">
                   <div class="mv-grp-col-name" title="${esc(c.label)}">
                     <span>${esc(c.label)}</span>
                     ${c.extraName ? '<span class="mv-tag">自定义</span>' : ''}
+                    <button
+                      type="button"
+                      class="mv-grp-vis-btn ${isHidden ? 'is-hidden' : ''}"
+                      data-action="master-toggle-col"
+                      data-col="${esc(c.key)}"
+                      title="${isHidden ? '当前在「列显示」中被隐藏，点击恢复显示' : '点击隐藏此列'}"
+                    >${isHidden ? '已隐藏' : '显示'}</button>
                   </div>
                   <select class="mv-grp-select" data-action-change="master-assign-col-group" data-id="${esc(pid)}" data-col="${esc(c.key)}">
                     <option value="" ${!c.group ? 'selected' : ''}>常驻（不折叠）</option>
                     ${activeGroups.map((g) => `<option value="${esc(g.id)}" ${c.group === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
                   </select>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           </div>
         </div>
