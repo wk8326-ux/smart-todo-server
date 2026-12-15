@@ -6,7 +6,7 @@ import time
 
 from pydantic_ai.models.wrapper import WrapperModel
 
-DEFAULT_DAILY_TOKEN_LIMIT = 200_000
+DEFAULT_DAILY_TOKEN_LIMIT = 2_000_000
 
 
 class DailyBudgetExceeded(Exception):
@@ -56,17 +56,22 @@ class BudgetedModel(WrapperModel):
         payload = json.dumps([messages, parameters], default=_json_default, ensure_ascii=False)
         input_estimate = (len(payload.encode('utf-8')) // 2) + 1024
         settings = dict(settings or {})
-        default_out = 16384 if self.effort == 'deep' else 8192
-        output_cap = max(1, min(32768, int(settings.get('max_tokens') or default_out)))
-        lid, output_cap = self.deps.chat_store.reserve_token_budget(
+        # Only enforce an explicit max_tokens ceiling when a daily quota is tight.
+        # Otherwise omit max_tokens so each upstream model uses its full native output window
+        # without triggering provider-specific max_tokens HTTP 400 errors or artificial 4K cutoffs.
+        reserve_out = int(settings.get('max_tokens') or 16384)
+        lid, allowed_out = self.deps.chat_store.reserve_token_budget(
             account_id=self.deps.account_id, limit=limit, input_estimate=input_estimate,
-            output_limit=output_cap, username=self.deps.username, project_id=self.deps.project_id,
+            output_limit=reserve_out, username=self.deps.username, project_id=self.deps.project_id,
             thread_id=self.deps.thread_id, model=self.model_name_for_log,
             effort=self.effort, call_kind=self.call_kind,
         )
         if not lid:
             raise DailyBudgetExceeded('insufficient_budget')
-        settings['max_tokens'] = output_cap
+        if limit > 0 and allowed_out < reserve_out:
+            settings['max_tokens'] = max(1, allowed_out)
+        elif 'max_tokens' in settings and limit == 0:
+            settings.pop('max_tokens', None)
         return lid, settings
 
     def _settle(self, lid, response, *, complete, status, started):

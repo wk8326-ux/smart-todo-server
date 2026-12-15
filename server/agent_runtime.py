@@ -60,9 +60,9 @@ from domains.dashboard_stats import build_project_dashboard
 from store.chat_store import VALID_MODULES as CHAT_VALID_MODULES
 from store.net_guard import validate_outbound_url
 
-COMPACT_TRIGGER_MSGS = 10
-COMPACT_KEEP_RECENT = 6
-COMPACT_TRIGGER_CHARS = 6000
+COMPACT_TRIGGER_MSGS = 40
+COMPACT_KEEP_RECENT = 14
+COMPACT_TRIGGER_CHARS = 80000
 
 _STATIC_SYSTEM_PROMPT = (
     "你是活动履约业务 Agent，负责理解需求、高效查询数据、规划预检并执行业务操作。\n"
@@ -364,7 +364,7 @@ def _read_chat_attachment_content(
         return {"name": display_name, "error": "附件为空或超过 15MB 限制"}
     ext = (Path(display_name).suffix or file_path.suffix).lower()
     off = max(0, int(offset or 0))
-    lim = max(1, min(int(limit or 50), 150))
+    lim = max(1, min(int(limit or 100), 500))
 
     if ext in _CHAT_TABLE_EXTS:
         from tabular_reader import read_tables
@@ -449,7 +449,7 @@ def _read_chat_attachment_content(
             "has_more": (off + len(sliced_lines)) < len(lines),
             "content": "\n".join(sliced_lines)[:6000],
         }
-    char_limit = min(max(lim * 200, 1500), 6000)
+    char_limit = min(max(lim * 300, 4000), 32000)
     chunk = masked_txt[off : off + char_limit]
     return {
         "name": display_name,
@@ -699,7 +699,7 @@ def _search_reference_table_rows(
     q = str(query or "").strip().lower()
     name_set = {str(n or "").strip().lower() for n in (names or []) if str(n or "").strip()}
     off = max(0, int(offset or 0))
-    lim = max(1, min(int(limit or 50), 200))
+    lim = max(1, min(int(limit or 100), 500))
 
     table_summaries: list[dict[str, Any]] = []
     matches: list[dict[str, Any]] = []
@@ -981,10 +981,10 @@ def _reconcile_table_with_master_impl(
     ]
 
     off = max(0, int(offset or 0))
-    lim = max(1, min(int(limit or 80), 150))
+    lim = max(1, min(int(limit or 200), 500))
     matched_slice = matched[off : off + lim]
     # Hard payload budget guard (~18KB) to avoid blowing upstream model context window
-    budget_chars = 18000
+    budget_chars = 60000
     used_chars = 0
     capped_matched: list[dict[str, Any]] = []
     for item in matched_slice:
@@ -1013,8 +1013,8 @@ def _reconcile_table_with_master_impl(
         "next_offset": (off + len(capped_matched)) if has_more else None,
         "matched": capped_matched,
         "ambiguous": ambiguous[:30],
-        "only_in_table": only_in_table[:60],
-        "only_in_master": only_in_master[:60],
+        "only_in_table": only_in_table[:200],
+        "only_in_master": only_in_master[:200],
     }
 
 
@@ -1405,7 +1405,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         name_set = {re.sub(r"\s+", "", str(n or "")).lower() for n in (names or []) if str(n or "").strip()}
         fi = str(filter_issue or "all").strip().lower()
         off = max(0, int(offset or 0))
-        lim = max(1, min(int(limit or 50), 200))
+        lim = max(1, min(int(limit or 100), 500))
         can_trips = _perm_level(deps, "trips") != "none" or _perm_level(deps, "overview") != "none"
         can_rooms = _perm_level(deps, "rooms") != "none" or _perm_level(deps, "overview") != "none"
         can_meals = _perm_level(deps, "meals") != "none" or _perm_level(deps, "overview") != "none"
@@ -2252,7 +2252,7 @@ def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort:
     fast_model = str(cfg.get("fast_model") or os.environ.get('OPENAI_FAST_MODEL') or "").strip() or main_model
     chosen_model = fast_model if effort == "fast" else main_model
     try:
-        max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 8)))
+        max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 30)))
     except (TypeError, ValueError):
         max_steps = 8
     return {
@@ -2357,7 +2357,8 @@ def _public_agent_error(exc: Exception) -> tuple[str, str]:
     hint = _extract_safe_upstream_hint(exc)
     hint_l = hint.lower()
     if status == 413 or any(k in hint_l for k in ("context_length", "maximum context", "context window", "too many tokens", "token limit", "payload too large")):
-        return "context_too_long", f"本轮上下文超出模型长度上限（HTTP {status or 400}），已保留进度；请回复「继续」或分批处理。"
+        suffix = f"：{hint}" if hint else ""
+        return "context_too_long", f"本轮上下文或参数超出模型限制（HTTP {status or 400}{suffix}），已保留进度；请回复「继续」或分批处理。"
     if status == 429:
         return "upstream_rate_limit", "模型服务请求过于频繁（HTTP 429），请稍后重试。"
     if status in (401, 403):
@@ -2455,7 +2456,6 @@ def stream_workdesk_agent(
                     instructions=run_instructions,
                     message_history=msg_history,
                     usage_limits=limits,
-                    model_settings={"max_tokens": 16384 if effort == "deep" else 8192},
                 ) as agent_run:
                     async for node in agent_run:
                         _ensure_active(deps)
