@@ -33,7 +33,7 @@ os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 import httpx
 try:
-    from pydantic_ai import Agent, RunContext
+    from pydantic_ai import Agent, ModelRetry, RunContext
     from pydantic_ai.exceptions import UsageLimitExceeded
     from pydantic_ai.messages import (
         FunctionToolCallEvent,
@@ -92,6 +92,127 @@ class WorkdeskAgentDeps:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     thread_attachments: list[dict[str, Any]] = field(default_factory=list)
+
+
+_TOOL_CLEAR_KEEP_RECENT = 2
+_TOOL_CLEAR_THRESHOLD_CHARS = 600
+_TOOL_PAYLOAD_CAP_CHARS = 24_000
+_PRESERVE_SUMMARY_KEYS = (
+    "status", "module", "group_by", "reconcile_job_id", "plan_id", "plan_status",
+    "requires_review", "total_matched", "total_active_guests", "staff_count",
+    "client_count", "applied_count", "updated_count", "skipped_count",
+    "board_counts", "error", "message", "filename", "total_rows",
+)
+
+
+def _summarize_tool_return_content(content: Any) -> Any:
+    """Compress bulky historical ToolReturnPart payloads while preserving critical handles & counts."""
+    try:
+        raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    except Exception:
+        raw = str(content)
+    if len(raw) <= _TOOL_CLEAR_THRESHOLD_CHARS:
+        return content
+
+    parsed = content
+    if isinstance(content, str):
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            parsed = None
+
+    if isinstance(parsed, dict):
+        compact: dict[str, Any] = {}
+        for k in _PRESERVE_SUMMARY_KEYS:
+            if k in parsed and parsed[k] not in (None, "", [], {}):
+                compact[k] = parsed[k]
+        plan_obj = parsed.get("plan")
+        if isinstance(plan_obj, dict):
+            if plan_obj.get("id") and "plan_id" not in compact:
+                compact["plan_id"] = plan_obj.get("id")
+            if plan_obj.get("status") and "plan_status" not in compact:
+                compact["plan_status"] = plan_obj.get("status")
+            if isinstance(plan_obj.get("board_counts"), dict) and "board_counts" not in compact:
+                compact["board_counts"] = plan_obj["board_counts"]
+        compact["_pruned"] = True
+        compact["_note"] = f"历史工具返回已自动压缩（原长 {len(raw)} 字符）；如需完整明细请按条件重新查询。"
+        return compact if not isinstance(content, str) else json.dumps(compact, ensure_ascii=False)
+
+    return f"{raw[:240]}... [历史工具返回已自动压缩，原长 {len(raw)} 字符]"
+
+
+def _prune_stale_tool_returns(messages: list[Any]) -> list[Any]:
+    """PydanticAI history_processor: Tool Result Clearing for older tool returns in long turns."""
+    from dataclasses import is_dataclass, replace as dc_replace
+
+    tool_msg_indices: list[int] = []
+    for idx, msg in enumerate(messages):
+        parts = getattr(msg, "parts", None) or []
+        if any(getattr(p, "part_kind", "") == "tool-return" for p in parts):
+            tool_msg_indices.append(idx)
+
+    if len(tool_msg_indices) <= _TOOL_CLEAR_KEEP_RECENT:
+        return messages
+
+    prune_set = set(tool_msg_indices[:-_TOOL_CLEAR_KEEP_RECENT])
+    out: list[Any] = []
+    for idx, msg in enumerate(messages):
+        if idx not in prune_set:
+            out.append(msg)
+            continue
+        parts = list(getattr(msg, "parts", None) or [])
+        new_parts = []
+        changed = False
+        for p in parts:
+            if getattr(p, "part_kind", "") == "tool-return":
+                orig_content = getattr(p, "content", None)
+                new_content = _summarize_tool_return_content(orig_content)
+                if new_content is not orig_content:
+                    changed = True
+                    if is_dataclass(p):
+                        p = dc_replace(p, content=new_content)
+                    else:
+                        p = dict(p, content=new_content) if isinstance(p, dict) else p
+            new_parts.append(p)
+        if changed and is_dataclass(msg):
+            out.append(dc_replace(msg, parts=new_parts))
+        else:
+            out.append(msg)
+    return out
+
+
+def _cap_tool_payload(res: dict[str, Any], *, max_chars: int = _TOOL_PAYLOAD_CAP_CHARS, hint: str = "请缩小筛选条件或分页查询") -> dict[str, Any]:
+    """Hard byte/char ceiling for read-only tool payloads to protect context window."""
+    if not isinstance(res, dict):
+        return res
+    try:
+        raw = json.dumps(res, ensure_ascii=False)
+    except Exception:
+        return res
+    if len(raw) <= max_chars:
+        return res
+
+    capped = dict(res)
+    for list_key in ("rows", "matches", "guests", "batches", "tables", "rooms", "stays", "arrival_flights", "departure_flights"):
+        val = capped.get(list_key)
+        if isinstance(val, list) and len(val) > 10:
+            while len(val) > 5:
+                val = val[: max(5, len(val) // 2)]
+                capped[list_key] = val
+                capped["truncated"] = True
+                capped["truncation_hint"] = f"返回体超出 {max_chars} 字符上限已自动截断，{hint}"
+                if len(json.dumps(capped, ensure_ascii=False)) <= max_chars:
+                    return capped
+    capped["truncated"] = True
+    capped["truncation_hint"] = f"返回体超出 {max_chars} 字符上限，{hint}"
+    return capped
+
+
+def _raise_recoverable_retry(message: str) -> dict[str, Any]:
+    """Raise ModelRetry for self-healing parameter corrections when running under PydanticAI."""
+    if AI_RUNTIME_AVAILABLE:
+        raise ModelRetry(message)
+    return {"error": message}
 
 
 def mask_phone(raw: Any) -> str:
@@ -1369,7 +1490,7 @@ def _get_module_summary_impl(
     mod = str(module or "").strip().lower()
     valid_mods = {"overview", "trips", "transfers", "rooms", "meals", "exceptions"}
     if mod not in valid_mods:
-        return {"error": f"module 仅支持 {', '.join(sorted(valid_mods))}"}
+        return _raise_recoverable_retry(f"参数 module='{mod}' 无效；合法值仅为: {', '.join(sorted(valid_mods))}。请修正 module 参数后重试。")
 
     if mod == "overview":
         if _perm_level(deps, "overview") == "none" and _perm_level(deps, "trips") == "none" and _perm_level(deps, "rooms") == "none":
@@ -1774,7 +1895,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
         instructions=_STATIC_SYSTEM_PROMPT,
-        retries=1,
+        retries=2,
     )
 
     @agent.tool
@@ -1789,8 +1910,13 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             p=BusinessService(d.storage).prepare(pid,kind,data,account=d.account,is_admin=d.is_admin,notification_mode=notification_mode,origin='agent')
             d.tool_events.append({'kind':'business_plan','plan_id':p['id'],'status':p['status']})
             return p
-        except (ValueError,PermissionError,TypeError) as exc:
-            return {'error':str(exc)}
+        except PermissionError as exc:
+            return {'error': str(exc)}
+        except (ValueError, TypeError) as exc:
+            msg = str(exc)
+            if any(k in msg for k in ('不支持的业务操作', '不支持的总表字段', '必填', '仅支持')):
+                return _raise_recoverable_retry(f"参数校验未通过：{msg}。请按合法字段修正后重试。")
+            return {'error': msg}
 
     @agent.tool
     def execute_business_plan(ctx: RunContext[WorkdeskAgentDeps], plan_id: str, project_id: str = '') -> dict[str, Any]:
@@ -1915,7 +2041,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if gb:
             allowed_gb = {"arr_flight", "dep_flight", "dept", "hotel", "is_staff", "attendance_status", "vip_level"}
             if gb not in allowed_gb:
-                return {"error": f"不支持的 group_by 维度：{gb}；可选: {', '.join(sorted(allowed_gb))}"}
+                return _raise_recoverable_retry(f"参数 group_by='{gb}' 无效；合法维度仅为: {', '.join(sorted(allowed_gb))}。请更换合法维度重试。")
             groups_map: dict[str, dict[str, Any]] = {}
             for g in matched_raw:
                 gid = str(g.get("guest_id") or g.get("id") or "")
@@ -2041,16 +2167,19 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 _perm_level(deps, "master") == "none" and _perm_level(deps, "overview") == "none"
             ):
                 return {"error": "权限不足：仅管理员或具备汇总表/总览权限的成员可检索项目参考表"}
-        return _search_reference_table_rows(
-            deps.storage,
-            pid,
-            query=query,
-            table_name=table_name,
-            names=names,
-            offset=offset,
-            limit=limit,
-            mask_pii=True,
-            exact_name=False,
+        return _cap_tool_payload(
+            _search_reference_table_rows(
+                deps.storage,
+                pid,
+                query=query,
+                table_name=table_name,
+                names=names,
+                offset=offset,
+                limit=limit,
+                mask_pii=True,
+                exact_name=False,
+            ),
+            hint="请传 names 精准查或缩小 limit/query",
         )
 
     @agent.tool
@@ -2116,14 +2245,17 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         - 'rooms': 住宿分房概况（排房前传 include_details=True 获取完整房源与行程窗）
         - 'meals': 餐食排桌摘要（可按 date 筛选）
         - 'exceptions': 冲突、现场上报与待审批（category 可选 all/conflicts/field_reports/pending_approvals）"""
-        return _get_module_summary_impl(
-            ctx.deps,
-            module=module,
-            date=date,
-            category=category,
-            include_details=include_details,
-            limit=limit,
-            project_id=project_id,
+        return _cap_tool_payload(
+            _get_module_summary_impl(
+                ctx.deps,
+                module=module,
+                date=date,
+                category=category,
+                include_details=include_details,
+                limit=limit,
+                project_id=project_id,
+            ),
+            hint="请传 date 筛选或保持 include_details=False",
         )
 
     @agent.tool
@@ -2545,7 +2677,7 @@ def _build_ephemeral_agent() -> Agent[WorkdeskAgentDeps, str]:
     eph: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
         instructions="你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。如用户上传了附件，可调用 read_chat_attachment 读取与检索。",
-        retries=1,
+        retries=2,
     )
 
     @eph.tool
@@ -3084,7 +3216,7 @@ def stream_workdesk_agent(
                             chosen_model,
                             http_client=http_client,
                         )
-                        model = BudgetedModel(model, deps=deps, model_name=chosen_model, effort=effort, call_kind="chat")
+                        model = BudgetedModel(model, deps=deps, model_name=chosen_model, effort=effort, call_kind="chat", history_processor=_prune_stale_tool_returns)
                         max_steps = cand["max_tool_steps"]
                         limits = UsageLimits(
                             request_limit=max_steps + 2,

@@ -1569,6 +1569,39 @@ class LocalWebBridge:
                             self._send_json({'error': str(exc)}, status=400)
                         return
 
+                    if parsed.path == '/api/ops/agent-eval':
+                        sess_ev = self._resolve_session()
+                        if not sess_ev['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        if not sess_ev['is_admin']:
+                            self._send_json({'error': '仅管理员可查看 Agent 体检评分卡'}, status=403)
+                            return
+                        if bridge.chat_store is None or not hasattr(bridge.chat_store, 'get_agent_observability_report'):
+                            self._send_json({'error': '聊天日志存储未就绪'}, status=503)
+                            return
+                        qs_ev = parse_qs(parsed.query)
+                        try:
+                            days_ev = int((qs_ev.get('days') or ['7'])[0] or 7)
+                        except ValueError:
+                            days_ev = 7
+                        try:
+                            limit_ev = int((qs_ev.get('limit') or ['200'])[0] or 200)
+                        except ValueError:
+                            limit_ev = 200
+                        from agent_eval import evaluate_agent_traces
+                        rep_ev = bridge.chat_store.get_agent_observability_report(
+                            days=days_ev, status='all', limit=limit_ev
+                        )
+                        scorecard = evaluate_agent_traces(rep_ev.get('turns') or [])
+                        self._send_json({
+                            'ok': True,
+                            'days': days_ev,
+                            'scorecard': scorecard,
+                            'top_tools': rep_ev.get('top_tools') or [],
+                        }, status=200)
+                        return
+
                     if parsed.path == '/api/ops/agent-traces':
                         sess_tr = self._resolve_session()
                         if not sess_tr['authenticated']:

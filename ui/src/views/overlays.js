@@ -1873,6 +1873,46 @@ export function renderSettingsModal() {
           </div>
         </details>
 
+        <details class="cfg-details" ${sf.agentEvalOpen ? 'open' : ''}>
+          <summary>
+            <span>Agent 运行体检与日志导出（近 7 天）</span>
+            <span class="meta-caption">${sf.agentEval ? `通过率 ${Math.round((sf.agentEval.pass_rate || 0) * 100)}% · ${sf.agentEval.total_turns || 0} 轮` : '按需加载'}</span>
+          </summary>
+          <div class="drw-sec" style="gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn-secondary btn-xs" data-action="refresh-agent-eval" ${sf.agentEvalLoading ? 'disabled' : ''}>${sf.agentEvalLoading ? icon('loader') : icon('rotateCcw')} <span>刷新近 7 天体检</span></button>
+              <button type="button" class="btn-secondary btn-xs" data-action="export-agent-traces">${icon('download')} <span>导出 JSONL 诊断日志</span></button>
+            </div>
+            ${sf.agentEvalError ? `<div class="meta-caption" style="color:var(--err, #f87171);">${esc(sf.agentEvalError)}</div>` : ''}
+            ${sf.agentEval ? `
+              <div class="prop-list" style="margin-top:4px;">
+                <div class="prop-row">
+                  <span class="prop-key">运行概览</span>
+                  <div class="prop-val">
+                    <span class="meta-caption" style="color:var(--text-1);">共 ${Number(sf.agentEval.total_turns || 0)} 轮 · 通过 ${Number(sf.agentEval.passed_turns || 0)} 轮 (${Math.round((sf.agentEval.pass_rate || 0) * 100)}%) · 均步 ${Number(sf.agentEval.avg_tools || 0)} · 均耗 ${Number(sf.agentEval.avg_latency_ms || 0)}ms · 缓存命中 ${Math.round((sf.agentEval.cache_hit_rate || 0) * 100)}%</span>
+                  </div>
+                </div>
+                ${(sf.agentEval.failure_buckets || []).length ? `
+                  <div class="prop-row">
+                    <span class="prop-key">异常分布</span>
+                    <div class="prop-val">
+                      <span class="meta-caption" style="color:var(--warn, #fbbf24);">${sf.agentEval.failure_buckets.slice(0, 5).map(b => `${esc(b.issue)}(${Number(b.count || 0)})`).join(' · ')}</span>
+                    </div>
+                  </div>
+                ` : ''}
+                ${(sf.agentEval.suggestions || []).length ? `
+                  <div class="prop-row">
+                    <span class="prop-key">优化建议</span>
+                    <div class="prop-val">
+                      <span class="meta-caption" style="color:var(--text-2);">${esc(sf.agentEval.suggestions[0])}</span>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            ` : '<div class="meta-caption" style="color:var(--text-3);">点击「刷新近 7 天体检」查看工具步数、缓存命中率与潜在异常；可随时导出已脱敏 JSONL 日志做离线评估。</div>'}
+          </div>
+        </details>
+
         <div class="prop-list">
           <div class="prop-row">
             <span class="prop-key">路径策略</span>

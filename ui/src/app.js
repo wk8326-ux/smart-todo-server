@@ -6679,6 +6679,40 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'refresh-agent-eval': {
+      const sf = state.settingsForm;
+      sf.agentEvalOpen = true;
+      sf.agentEvalLoading = true;
+      sf.agentEvalError = '';
+      render();
+      try {
+        const resp = await fetch('/api/ops/agent-eval?days=7&limit=200', { credentials: 'same-origin' });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          sf.agentEvalError = data.error || '加载体检数据失败';
+        } else {
+          sf.agentEval = data.scorecard || null;
+        }
+      } catch (err) {
+        sf.agentEvalError = err?.message || '网络请求失败';
+      } finally {
+        sf.agentEvalLoading = false;
+        render();
+      }
+      break;
+    }
+
+    case 'export-agent-traces': {
+      const a = document.createElement('a');
+      a.href = '/api/ops/agent-traces?days=7&limit=500&format=jsonl';
+      a.download = 'agent_traces.jsonl';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('正在下载近 7 天 Agent 诊断日志（已脱敏）', 'check');
+      break;
+    }
+
     case 'probe-llm-failover': {
       const sf = state.settingsForm;
       const slot = target.getAttribute('data-slot') === 'fallback' ? 'fallback' : 'primary';

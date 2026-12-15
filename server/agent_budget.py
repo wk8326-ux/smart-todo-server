@@ -33,12 +33,13 @@ class BudgetedModel(WrapperModel):
     hidden reasoning, or billing. Unknown usage stays charged conservatively.
     """
 
-    def __init__(self, wrapped, *, deps, model_name, effort, call_kind):
+    def __init__(self, wrapped, *, deps, model_name, effort, call_kind, history_processor=None):
         super().__init__(wrapped)
         self.deps = deps
         self.model_name_for_log = model_name
         self.effort = effort
         self.call_kind = call_kind
+        self.history_processor = history_processor
 
     def _reserve(self, messages, settings, parameters):
         if self.deps.cancel_event.is_set():
@@ -89,6 +90,8 @@ class BudgetedModel(WrapperModel):
         )
 
     async def request(self, messages, model_settings, model_request_parameters):
+        if self.history_processor is not None:
+            messages = self.history_processor(messages)
         lid, settings = self._reserve(messages, model_settings, model_request_parameters)
         started, response, complete = time.monotonic(), None, False
         try:
@@ -100,6 +103,8 @@ class BudgetedModel(WrapperModel):
 
     @asynccontextmanager
     async def request_stream(self, messages, model_settings, model_request_parameters, run_context=None):
+        if self.history_processor is not None:
+            messages = self.history_processor(messages)
         lid, settings = self._reserve(messages, model_settings, model_request_parameters)
         started, stream, complete = time.monotonic(), None, False
         try:
