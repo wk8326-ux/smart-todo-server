@@ -54,7 +54,7 @@ class BudgetedModel(WrapperModel):
         # Includes messages, tool schemas and runtime instructions; serialized bytes
         # deliberately overestimate normal text tokens. Do not log this payload.
         payload = json.dumps([messages, parameters], default=_json_default, ensure_ascii=False)
-        input_estimate = len(payload.encode('utf-8')) + 2048
+        input_estimate = (len(payload.encode('utf-8')) // 2) + 1024
         settings = dict(settings or {})
         output_cap = max(1, min(4096, int(settings.get('max_tokens') or 4096)))
         lid, output_cap = self.deps.chat_store.reserve_token_budget(

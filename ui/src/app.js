@@ -8387,6 +8387,8 @@ async function sendChatMessage() {
     search_guests: '汇总表名单检索',
     search_reference_tables: '项目参考表检索',
     read_chat_attachment: '读取对话附件',
+    reconcile_table_with_master: '外部表与总表比对',
+    get_module_summary: '查询模块态势',
     get_business_capabilities: '核对操作权限',
     get_accommodation_context: '核对住宿与房态',
     prepare_business_plan: '预演业务方案',

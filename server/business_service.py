@@ -111,7 +111,8 @@ class BusinessService:
                     if not gid:
                         matches = [g for g in guests.values() if g['name'] == row['name'] and (not row.get('dept') or g['dept'] == row['dept'])]
                         if len(matches) > 1:
-                            raise ValueError('存在同名人员，请指定人员 ID')
+                            cands = '；'.join(f"{m['name']}({m.get('dept') or '未填部门'}, guest_id={m['guest_id']})" for m in matches[:6])
+                            raise ValueError(f'存在同名人员「{row["name"]}」，请指定 guest_id：{cands}')
                         if matches:
                             old = matches[0]
                             row = {**row, 'guest_id': old['guest_id']}
@@ -122,8 +123,9 @@ class BusinessService:
                     if not old:
                         require(account, project_id, 'changes.propose' if proposal else 'master.create', is_admin=is_admin)
                     allowed = {'guest_id', 'name', 'dept', 'gender', 'mobile', 'id_card', 'is_staff', 'vip_level', 'diet_note', 'inviter', 'inviter_phone', 'attendance_status', 'source_note', 'extra_fields'} | {f'{p}_{s}' for p in ('arr','dep') for s in ('date','flight','time','route','remark')}
-                    if set(row) - allowed:
-                        raise ValueError('含有不支持的总表字段')
+                    bad_keys = sorted(set(row) - allowed)
+                    if bad_keys:
+                        raise ValueError(f"含有不支持的总表字段：{', '.join(bad_keys)}；自定义列请放进 extra_fields 字典，标准字段支持：{', '.join(sorted(allowed))}")
                     changes = []
                     for key, val in row.items():
                         if key == 'guest_id':

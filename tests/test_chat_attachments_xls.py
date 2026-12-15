@@ -11,10 +11,13 @@ from tabular_reader import read_tables  # noqa: E402
 from agent_runtime import (  # noqa: E402
     WorkdeskAgentDeps,
     _batch_upsert_master_guests_impl,
-    build_chat_attachment_prompt_context,
+    _get_module_summary_impl,
+    _reconcile_table_with_master_impl,
     _read_chat_attachment_tool_impl,
+    build_chat_attachment_prompt_context,
     resolve_agent_llm_config,
 )
+from business_service import BusinessService  # noqa: E402
 from storage import WorkdeskStorage  # noqa: E402
 
 
@@ -26,6 +29,7 @@ def _make_html_xls_bytes() -> bytes:
       <tr><td>于敬</td><td>公益二部一局</td><td>V5165</td><td>784-1234567890</td><td>13811050599</td><td>已出票</td></tr>
       <tr><td>张涛静</td><td>公益二部一局</td><td>V5165</td><td>784-9876543210</td><td>13900112233</td><td>已出票</td></tr>
       <tr><td>王五</td><td>公益一部</td><td>EU2795</td><td>784-5555666677</td><td>13712345678</td><td>待出票</td></tr>
+      <tr><td>李雷</td><td></td><td>EU2795</td><td>784-0000111122</td><td></td><td>已出票</td></tr>
     </table>
     </body></html>
     """
@@ -49,7 +53,7 @@ def _make_xml_xls_bytes() -> bytes:
 def test_tabular_reader_supports_xls_html_and_xml():
     headers, records = read_tables(_make_html_xls_bytes(), filename="2026第四届黑河冰雪康养活动(1).xls")
     assert "姓名" in headers and "航班号" in headers and "票号" in headers
-    assert len(records) == 3
+    assert len(records) == 4
     assert records[0]["姓名"] == "于敬"
     assert records[0]["航班号"] == "V5165"
     assert records[1]["姓名"] == "张涛静"
@@ -96,7 +100,7 @@ def test_chat_attachment_readable_for_collaborator_and_path_safe():
         )
         res = _read_chat_attachment_tool_impl(collab_deps, query="张涛静")
         assert res["kind"] == "table"
-        assert res["total_rows"] == 3
+        assert res["total_rows"] == 4
         assert res["matched_rows"] == 1
         assert res["rows"][0]["姓名"] == "张涛静"
         assert res["rows"][0]["票号"] == "784-9876543210"
@@ -138,7 +142,6 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
         )
         assert cfg_over["max_tool_steps"] == 100
 
-        # Verify _batch_upsert_master_guests_impl executes atomic batch update
         task = storage.create_task(title="黑河康养测试项目")
         pid = task["id"]
         storage.logistics.upsert_master_guest(pid, {"name": "于敬", "dept": "公益二部一局", "extra_fields": {"原有列": "保留"}})
@@ -181,8 +184,68 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
         assert g_map["张涛静"]["extra_fields"]["出票状态"] == "已出票"
 
 
+def test_reconcile_table_with_master_and_module_summary_and_actionable_errors():
+    with tempfile.TemporaryDirectory() as tmp:
+        storage = WorkdeskStorage(data_dir=Path(tmp))
+        task = storage.create_task(title="黑河对账测试")
+        pid = task["id"]
+        storage.logistics.upsert_master_guest(pid, {"name": "于敬", "dept": "公益二部一局", "arr_date": "2026-12-24", "arr_flight": "V5165"})
+        storage.logistics.upsert_master_guest(pid, {"name": "张涛静", "dept": "公益二部一局", "arr_date": "2026-12-24", "arr_flight": "V5165"})
+        storage.logistics.upsert_master_guest(pid, {"name": "李雷", "dept": "一部", "mobile": "13500001111"})
+        storage.logistics.upsert_master_guest(pid, {"name": "李雷", "dept": "二部", "mobile": "13500002222"})
+        storage.logistics.upsert_master_guest(pid, {"name": "赵六", "dept": "三部"})
+
+        raw = _make_html_xls_bytes()
+        staged = storage._stage_raw_bytes(filename="2026第四届黑河冰雪康养活动(1).xls", raw_bytes=raw, task_id=pid)
+        att = {
+            "name": "2026第四届黑河冰雪康养活动(1).xls",
+            "stage_id": staged["stage_id"],
+            "path": staged["stage_path"],
+            "ext": staged["ext"],
+            "size": len(raw),
+        }
+        deps = WorkdeskAgentDeps(
+            storage=storage,
+            chat_store=None,
+            account_id="__local_admin__",
+            username="管理员",
+            is_admin=True,
+            account={},
+            project_id=pid,
+            thread_id="thr_rec",
+            ai_access="propose",
+            thread_attachments=[att],
+        )
+
+        rec = _reconcile_table_with_master_impl(deps, source="attachment", project_id=pid)
+        s = rec["summary"]
+        assert s["matched_count"] == 2  # 于敬 + 张涛静
+        assert s["ambiguous_count"] == 1  # 李雷 (2 candidates)
+        assert s["only_in_table_count"] == 1  # 王五
+        assert s["only_in_master_count"] == 3  # 2x 李雷 + 赵六
+        assert len(rec["ambiguous"][0]["candidates"]) == 2
+        assert rec["ambiguous"][0]["candidates"][0]["guest_id"]
+
+        # Transfers & meals summary
+        tsum = _get_module_summary_impl(deps, module="transfers", project_id=pid)
+        assert tsum["module"] == "transfers"
+        assert tsum["total_batches"] >= 1
+        msum = _get_module_summary_impl(deps, module="meals", project_id=pid)
+        assert msum["module"] == "meals"
+
+        # Actionable unsupported-field error in BusinessService
+        svc = BusinessService(storage)
+        try:
+            svc.prepare(pid, "master_upsert", {"guest": {"name": "于敬", "ticket_status": "已出票"}}, account={}, is_admin=True)
+            assert False, "Expected ValueError"
+        except ValueError as exc:
+            assert "ticket_status" in str(exc)
+            assert "extra_fields" in str(exc)
+
+
 if __name__ == "__main__":
     test_tabular_reader_supports_xls_html_and_xml()
     test_chat_attachment_readable_for_collaborator_and_path_safe()
     test_max_tool_steps_up_to_100_and_batch_upsert_tool()
-    print("CHAT_ATTACH_BATCH_TEST_OK")
+    test_reconcile_table_with_master_and_module_summary_and_actionable_errors()
+    print("AGENT_NATIVE_ALL_TESTS_OK")

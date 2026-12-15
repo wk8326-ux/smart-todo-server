@@ -266,16 +266,28 @@ export function renderChatView() {
                         <span id="chatLiveElapsed" class="chat-live-timer tabular">${elapsedSec}</span>
                       </div>
                       ${!c.streamText ? '<div class="chat-live-shimmer" aria-hidden="true"></div>' : ''}
-                      ${sTools.length > 0 ? `
+                      ${sTools.length > 0 ? (() => {
+                        const grouped = [];
+                        for (const st of sTools) {
+                          const prev = grouped[grouped.length - 1];
+                          if (prev && prev.tool === st.tool) {
+                            prev.count += 1;
+                            prev.done = prev.done && st.done;
+                          } else {
+                            grouped.push({ ...st, count: 1 });
+                          }
+                        }
+                        return `
                         <div class="chat-tool-cards" style="margin-top:8px;margin-bottom:${c.streamText ? '10px' : '0'};">
-                          ${sTools.map((st) => `
+                          ${grouped.map((st) => `
                             <div class="chat-tool-pill ${st.done ? 'is-done' : 'is-running'}">
                               ${st.done ? '<span class="chat-tool-dot is-done"></span>' : '<span class="chat-tool-spinner" aria-hidden="true"></span>'}
-                              <span>${st.done ? '已完成' : '正在调用'}：${esc(st.label || st.tool)}</span>
+                              <span>${st.done ? '已完成' : '正在调用'}：${esc(st.label || st.tool)}${st.count > 1 ? ` ×${st.count}` : ''}</span>
                             </div>
                           `).join('')}
                         </div>
-                      ` : ''}
+                        `;
+                      })() : ''}
                       ${c.streamText ? `<div class="chat-bubble-body is-streaming">${renderMarkdownLite(c.streamText)}</div>` : ''}
                     </div>
                   </div>
