@@ -11,6 +11,7 @@ Design constraints:
 from __future__ import annotations
 from business_policy import capabilities, require as require_business
 from business_service import BusinessService
+from llm_failover import DEFAULT_COOLDOWN_MINUTES, LLM_CIRCUIT_BREAKER, is_channel_failure
 
 import asyncio
 import csv
@@ -2580,7 +2581,7 @@ async def _compact_if_needed(
     return existing_summary, recent_slice
 
 
-def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort: str = "balanced") -> dict[str, Any]:
+def _build_slot_llm_configs(storage: Any, *, requested_model: str = "", effort: str = "balanced") -> dict[str, Any]:
     cfg = {}
     if storage is not None:
         try:
@@ -2589,25 +2590,90 @@ def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort:
             cfg = {}
     if not isinstance(cfg, dict):
         cfg = {}
-    base_url = str(cfg.get("base_url") or os.environ.get('OPENAI_BASE_URL') or "").strip()
-    api_key = str(cfg.get("api_key") or os.environ.get('OPENAI_API_KEY') or "").strip()
-    if api_key and not base_url:
-        base_url = 'https://api.openai.com/v1'
-    main_model = str(requested_model or cfg.get("model") or os.environ.get('OPENAI_MODEL') or "gpt-4o-mini").strip()
-    fast_model = str(cfg.get("fast_model") or os.environ.get('OPENAI_FAST_MODEL') or "").strip() or main_model
-    chosen_model = fast_model if effort == "fast" else main_model
     try:
         max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 30)))
     except (TypeError, ValueError):
-        max_steps = 8
-    return {
-        "configured": bool(base_url and api_key),
-        "base_url": base_url,
-        "api_key": api_key,
-        "model": chosen_model,
-        "main_model": main_model,
-        "fast_model": fast_model,
+        max_steps = 30
+    try:
+        cooldown_min = max(1, min(1440, int(cfg.get("failover_cooldown_minutes") or DEFAULT_COOLDOWN_MINUTES)))
+    except (TypeError, ValueError):
+        cooldown_min = DEFAULT_COOLDOWN_MINUTES
+
+    p_url = str(cfg.get("base_url") or os.environ.get("OPENAI_BASE_URL") or "").strip()
+    p_key = str(cfg.get("api_key") or os.environ.get("OPENAI_API_KEY") or "").strip()
+    if p_key and not p_url:
+        p_url = "https://api.openai.com/v1"
+    p_main = str(requested_model or cfg.get("model") or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
+    p_fast = str(cfg.get("fast_model") or os.environ.get("OPENAI_FAST_MODEL") or "").strip() or p_main
+    primary = {
+        "slot": "primary",
+        "configured": bool(p_url and p_key),
+        "base_url": p_url,
+        "api_key": p_key,
+        "model": p_fast if effort == "fast" else p_main,
+        "main_model": p_main,
+        "fast_model": p_fast,
         "max_tool_steps": max_steps,
+    }
+
+    fb_enabled = bool(cfg.get("fallback_enabled", False))
+    fb_url = str(cfg.get("fallback_base_url") or os.environ.get("OPENAI_FALLBACK_BASE_URL") or "").strip()
+    fb_key = str(cfg.get("fallback_api_key") or os.environ.get("OPENAI_FALLBACK_API_KEY") or "").strip()
+    if fb_key and not fb_url:
+        fb_url = "https://api.openai.com/v1"
+    fb_main = str(cfg.get("fallback_model") or os.environ.get("OPENAI_FALLBACK_MODEL") or p_main or "gpt-4o-mini").strip()
+    fb_fast = str(cfg.get("fallback_fast_model") or os.environ.get("OPENAI_FALLBACK_FAST_MODEL") or "").strip() or fb_main
+    fallback = {
+        "slot": "fallback",
+        "configured": bool(fb_url and fb_key),
+        "base_url": fb_url,
+        "api_key": fb_key,
+        "model": fb_fast if effort == "fast" else fb_main,
+        "main_model": fb_main,
+        "fast_model": fb_fast,
+        "max_tool_steps": max_steps,
+    }
+    return {
+        "primary": primary,
+        "fallback": fallback,
+        "fallback_enabled": fb_enabled,
+        "failover_cooldown_minutes": cooldown_min,
+    }
+
+
+def resolve_agent_llm_candidates(storage: Any, *, requested_model: str = "", effort: str = "balanced") -> dict[str, Any]:
+    if storage is not None:
+        LLM_CIRCUIT_BREAKER.attach_config_provider(lambda: _build_slot_llm_configs(storage))
+    bundle = _build_slot_llm_configs(storage, requested_model=requested_model, effort=effort)
+    candidates = LLM_CIRCUIT_BREAKER.select_candidates(
+        primary=bundle["primary"],
+        fallback=bundle["fallback"],
+        failover_enabled=bundle["fallback_enabled"],
+        cooldown_minutes=bundle["failover_cooldown_minutes"],
+    )
+    active = candidates[0] if candidates else bundle["primary"]
+    return {
+        **active,
+        "configured": any(c.get("configured") for c in candidates),
+        "candidates": candidates,
+        "primary": bundle["primary"],
+        "fallback": bundle["fallback"],
+        "fallback_enabled": bundle["fallback_enabled"],
+        "failover_cooldown_minutes": bundle["failover_cooldown_minutes"],
+    }
+
+
+def resolve_agent_llm_config(storage: Any, *, requested_model: str = "", effort: str = "balanced") -> dict[str, Any]:
+    res = resolve_agent_llm_candidates(storage, requested_model=requested_model, effort=effort)
+    return {
+        "slot": res.get("slot", "primary"),
+        "configured": bool(res.get("configured")),
+        "base_url": res.get("base_url", ""),
+        "api_key": res.get("api_key", ""),
+        "model": res.get("model", "gpt-4o-mini"),
+        "main_model": res.get("main_model", "gpt-4o-mini"),
+        "fast_model": res.get("fast_model", "gpt-4o-mini"),
+        "max_tool_steps": res.get("max_tool_steps", 30),
     }
 
 
@@ -2738,7 +2804,7 @@ def stream_workdesk_agent(
     if not AI_RUNTIME_AVAILABLE:
         yield {"type": "error", "code": "runtime_unavailable", "error": "AI 运行组件未安装，请联系管理员；其他业务功能可正常使用。"}
         return
-    llm_cfg = resolve_agent_llm_config(deps.storage, requested_model=requested_model, effort=effort)
+    llm_cfg = resolve_agent_llm_candidates(deps.storage, requested_model=requested_model, effort=effort)
     if model_override is None and not llm_cfg["configured"]:
         yield {"type": "not_configured", "model": llm_cfg["model"]}
         return
@@ -2758,138 +2824,191 @@ def stream_workdesk_agent(
 
     async def _runner() -> None:
         t0 = time.monotonic()
-        chosen_model = llm_cfg["model"]
         chunks: list[str] = []
         step_log: list[str] = []
+        cooldown_min = int(llm_cfg.get("failover_cooldown_minutes") or DEFAULT_COOLDOWN_MINUTES)
+        failover_enabled = bool(llm_cfg.get("fallback_enabled", False))
+        candidates = list(llm_cfg.get("candidates") or [llm_cfg])
+        if model_override is not None:
+            candidates = [candidates[0]]
+        tried_slots: set[str] = set()
+        switched_from = ""
+        idx = 0
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(150.0 if effort == "deep" else 90.0, connect=15.0),
-            ) as http_client:
-                summary_txt, trimmed_history = await _compact_if_needed(
-                    deps=deps,
-                    thread=thread,
-                    prior_history=prior_history,
-                    base_url=llm_cfg["base_url"],
-                    api_key=llm_cfg["api_key"],
-                    fast_model_name=llm_cfg["fast_model"],
-                    model_override=model_override,
-                    http_client=http_client,
-                )
-                msg_history = _history_to_model_messages(trimmed_history, summary_text=summary_txt)
-                instructions = _build_runtime_instructions(deps, effort=effort, project_context=project_context)
-                model = model_override or _create_openai_model(
-                    llm_cfg["base_url"],
-                    llm_cfg["api_key"],
-                    chosen_model,
-                    http_client=http_client,
-                )
-                model = BudgetedModel(model, deps=deps, model_name=chosen_model, effort=effort, call_kind="chat")
-                max_steps = llm_cfg["max_tool_steps"]
-                limits = UsageLimits(
-                    request_limit=max_steps + 2,
-                    tool_calls_limit=max_steps,
-                )
+            while idx < len(candidates):
+                cand = candidates[idx]
+                idx += 1
+                slot_name = str(cand.get("slot") or "primary")
+                tried_slots.add(slot_name)
+                chosen_model = cand["model"]
+                effective_prompt = user_prompt
+                if switched_from and step_log:
+                    progress_lines = "\n".join(f"- {s}" for s in step_log[-8:])
+                    effective_prompt = (
+                        f"{user_prompt}\n\n"
+                        f"[系统提示：原线路异常已切换至备用线路继续执行。本轮已完成以下步骤，请勿重复执行已完成写操作，直接承接后续步骤：\n{progress_lines}]"
+                    )
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(150.0 if effort == "deep" else 90.0, connect=15.0),
+                    ) as http_client:
+                        summary_txt, trimmed_history = await _compact_if_needed(
+                            deps=deps,
+                            thread=thread,
+                            prior_history=prior_history,
+                            base_url=cand["base_url"],
+                            api_key=cand["api_key"],
+                            fast_model_name=cand["fast_model"],
+                            model_override=model_override,
+                            http_client=http_client,
+                        )
+                        msg_history = _history_to_model_messages(trimmed_history, summary_text=summary_txt)
+                        instructions = _build_runtime_instructions(deps, effort=effort, project_context=project_context)
+                        model = model_override or _create_openai_model(
+                            cand["base_url"],
+                            cand["api_key"],
+                            chosen_model,
+                            http_client=http_client,
+                        )
+                        model = BudgetedModel(model, deps=deps, model_name=chosen_model, effort=effort, call_kind="chat")
+                        max_steps = cand["max_tool_steps"]
+                        limits = UsageLimits(
+                            request_limit=max_steps + 2,
+                            tool_calls_limit=max_steps,
+                        )
 
-                had_text_before_tool = False
-                needs_sep_before_next_text = False
-                turn_id = f"turn_{int(time.time())}_{secrets.token_hex(4)}"
-                inflight_tools: dict[str, tuple[float, str, str]] = {}
-                active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
-                run_instructions = instructions if deps.project_id else (
-                    "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
-                    + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
-                )
-                async with active_agent.iter(
-                    user_prompt,
-                    deps=deps,
-                    model=model,
-                    instructions=run_instructions,
-                    message_history=msg_history,
-                    usage_limits=limits,
-                ) as agent_run:
-                    async for node in agent_run:
-                        _ensure_active(deps)
-                        if Agent.is_model_request_node(node):
-                            async with node.stream(agent_run.ctx) as req_stream:
-                                async for ev in req_stream:
-                                    delta_txt = ""
-                                    if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
-                                        delta_txt = str(ev.part.content or "")
-                                    elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
-                                        delta_txt = str(ev.delta.content_delta or "")
-                                    if delta_txt:
-                                        if needs_sep_before_next_text:
-                                            chunks.append("\n\n")
-                                            emit({"type": "delta", "text": "\n\n"})
-                                            needs_sep_before_next_text = False
-                                        chunks.append(delta_txt)
-                                        had_text_before_tool = True
-                                        emit({"type": "delta", "text": delta_txt})
-                        elif Agent.is_call_tools_node(node):
-                            if had_text_before_tool:
-                                needs_sep_before_next_text = True
-                            async with node.stream(agent_run.ctx) as tool_stream:
-                                async for ev in tool_stream:
-                                    if isinstance(ev, FunctionToolCallEvent):
-                                        tname = str(getattr(ev.part, "tool_name", "") or "tool")
-                                        tcid = str(getattr(ev.part, "tool_call_id", "") or tname)
-                                        raw_args = getattr(ev.part, "args", "")
-                                        try:
-                                            aprev = json.dumps(raw_args, ensure_ascii=False) if not isinstance(raw_args, str) else raw_args
-                                        except Exception:
-                                            aprev = str(raw_args)
-                                        aprev = re.sub(r"\b1[3-9]\d{9}\b", "1**********", aprev)[:320]
-                                        inflight_tools[tcid] = (time.monotonic(), tname, aprev)
-                                        emit({"type": "tool_start", "tool": tname})
-                                    elif isinstance(ev, FunctionToolResultEvent):
-                                        part = getattr(ev, "part", None) or getattr(ev, "result", None)
-                                        tname = str(getattr(part, "tool_name", "") or "tool")
-                                        tcid = str(getattr(part, "tool_call_id", "") or tname)
-                                        res_content = getattr(part, "content", None)
-                                        started_at, _, aprev = inflight_tools.pop(tcid, (time.monotonic(), tname, ""))
-                                        tool_ms = int((time.monotonic() - started_at) * 1000)
-                                        try:
-                                            raw_res = json.dumps(res_content, ensure_ascii=False) if not isinstance(res_content, str) else res_content
-                                        except Exception:
-                                            raw_res = str(res_content)
-                                        res_bytes = len(raw_res.encode("utf-8", errors="ignore"))
-                                        err_txt = ""
-                                        if isinstance(res_content, dict) and res_content.get("error"):
-                                            err_txt = str(res_content.get("error"))[:280]
-                                        elif isinstance(res_content, str) and '"error"' in res_content[:120]:
-                                            try:
-                                                parsed_r = json.loads(res_content)
-                                                if isinstance(parsed_r, dict) and parsed_r.get("error"):
-                                                    err_txt = str(parsed_r.get("error"))[:280]
-                                            except Exception:
-                                                pass
-                                        if deps.chat_store is not None and hasattr(deps.chat_store, "record_tool_trace"):
-                                            try:
-                                                deps.chat_store.record_tool_trace(
-                                                    thread_id=deps.thread_id,
-                                                    turn_id=turn_id,
-                                                    account_id=deps.account_id,
-                                                    project_id=deps.project_id,
-                                                    tool_name=tname,
-                                                    args_preview=aprev,
-                                                    result_bytes=res_bytes,
-                                                    latency_ms=tool_ms,
-                                                    is_error=bool(err_txt),
-                                                    error_msg=err_txt,
-                                                )
-                                            except Exception:
-                                                pass
-                                        step_log.append(_summarize_tool_step(tname, res_content))
-                                        deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
-                                        emit({"type": "tool_done", "tool": tname})
+                        had_text_before_tool = bool(chunks)
+                        needs_sep_before_next_text = bool(chunks)
+                        turn_id = f"turn_{int(time.time())}_{secrets.token_hex(4)}"
+                        inflight_tools: dict[str, tuple[float, str, str]] = {}
+                        active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
+                        run_instructions = instructions if deps.project_id else (
+                            "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
+                            + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
+                        )
+                        async with active_agent.iter(
+                            effective_prompt,
+                            deps=deps,
+                            model=model,
+                            instructions=run_instructions,
+                            message_history=msg_history,
+                            usage_limits=limits,
+                        ) as agent_run:
+                            async for node in agent_run:
+                                _ensure_active(deps)
+                                if Agent.is_model_request_node(node):
+                                    async with node.stream(agent_run.ctx) as req_stream:
+                                        async for ev in req_stream:
+                                            delta_txt = ""
+                                            if isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                                                delta_txt = str(ev.part.content or "")
+                                            elif isinstance(ev, PartDeltaEvent) and isinstance(ev.delta, TextPartDelta):
+                                                delta_txt = str(ev.delta.content_delta or "")
+                                            if delta_txt:
+                                                if needs_sep_before_next_text:
+                                                    chunks.append("\n\n")
+                                                    emit({"type": "delta", "text": "\n\n"})
+                                                    needs_sep_before_next_text = False
+                                                chunks.append(delta_txt)
+                                                had_text_before_tool = True
+                                                emit({"type": "delta", "text": delta_txt})
+                                elif Agent.is_call_tools_node(node):
+                                    if had_text_before_tool:
+                                        needs_sep_before_next_text = True
+                                    async with node.stream(agent_run.ctx) as tool_stream:
+                                        async for ev in tool_stream:
+                                            if isinstance(ev, FunctionToolCallEvent):
+                                                tname = str(getattr(ev.part, "tool_name", "") or "tool")
+                                                tcid = str(getattr(ev.part, "tool_call_id", "") or tname)
+                                                raw_args = getattr(ev.part, "args", "")
+                                                try:
+                                                    aprev = json.dumps(raw_args, ensure_ascii=False) if not isinstance(raw_args, str) else raw_args
+                                                except Exception:
+                                                    aprev = str(raw_args)
+                                                aprev = re.sub(r"\b1[3-9]\d{9}\b", "1**********", aprev)[:320]
+                                                inflight_tools[tcid] = (time.monotonic(), tname, aprev)
+                                                emit({"type": "tool_start", "tool": tname})
+                                            elif isinstance(ev, FunctionToolResultEvent):
+                                                part = getattr(ev, "part", None) or getattr(ev, "result", None)
+                                                tname = str(getattr(part, "tool_name", "") or "tool")
+                                                tcid = str(getattr(part, "tool_call_id", "") or tname)
+                                                res_content = getattr(part, "content", None)
+                                                started_at, _, aprev = inflight_tools.pop(tcid, (time.monotonic(), tname, ""))
+                                                tool_ms = int((time.monotonic() - started_at) * 1000)
+                                                try:
+                                                    raw_res = json.dumps(res_content, ensure_ascii=False) if not isinstance(res_content, str) else res_content
+                                                except Exception:
+                                                    raw_res = str(res_content)
+                                                res_bytes = len(raw_res.encode("utf-8", errors="ignore"))
+                                                err_txt = ""
+                                                if isinstance(res_content, dict) and res_content.get("error"):
+                                                    err_txt = str(res_content.get("error"))[:280]
+                                                elif isinstance(res_content, str) and '"error"' in res_content[:120]:
+                                                    try:
+                                                        parsed_r = json.loads(res_content)
+                                                        if isinstance(parsed_r, dict) and parsed_r.get("error"):
+                                                            err_txt = str(parsed_r.get("error"))[:280]
+                                                    except Exception:
+                                                        pass
+                                                if deps.chat_store is not None and hasattr(deps.chat_store, "record_tool_trace"):
+                                                    try:
+                                                        deps.chat_store.record_tool_trace(
+                                                            thread_id=deps.thread_id,
+                                                            turn_id=turn_id,
+                                                            account_id=deps.account_id,
+                                                            project_id=deps.project_id,
+                                                            tool_name=tname,
+                                                            args_preview=aprev,
+                                                            result_bytes=res_bytes,
+                                                            latency_ms=tool_ms,
+                                                            is_error=bool(err_txt),
+                                                            error_msg=err_txt,
+                                                        )
+                                                    except Exception:
+                                                        pass
+                                                step_log.append(_summarize_tool_step(tname, res_content))
+                                                deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
+                                                emit({"type": "tool_done", "tool": tname})
 
-                    res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
-                    final_text = "".join(chunks).strip() or res_out
-                    usage_dict = _usage_to_dict(agent_run.usage)
+                            res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
+                            final_text = "".join(chunks).strip() or res_out
+                            usage_dict = _usage_to_dict(agent_run.usage)
 
-            latency_ms = int((time.monotonic() - t0) * 1000)
-            emit({"type": "done", "text": final_text, "tool_calls": list(deps.tool_events),
-                  "usage": {**usage_dict, "latency_ms": latency_ms, "model": chosen_model}})
+                    if model_override is None:
+                        LLM_CIRCUIT_BREAKER.record_success(slot_name)
+                    latency_ms = int((time.monotonic() - t0) * 1000)
+                    emit({"type": "done", "text": final_text, "tool_calls": list(deps.tool_events),
+                          "usage": {**usage_dict, "latency_ms": latency_ms, "model": chosen_model,
+                                    "slot": slot_name, "failover_switched": bool(switched_from)}})
+                    return
+                except (asyncio.CancelledError, DailyBudgetExceeded, UsageLimitExceeded):
+                    raise
+                except Exception as exc:
+                    if model_override is None and is_channel_failure(exc):
+                        LLM_CIRCUIT_BREAKER.trip(slot_name, str(exc), cooldown_minutes=cooldown_min)
+                        # Mutual backup: if started on fallback and fallback tripped, allow trying primary
+                        if idx >= len(candidates) and failover_enabled:
+                            other_key = "primary" if slot_name == "fallback" else "fallback"
+                            other_cfg = llm_cfg.get(other_key)
+                            if other_cfg and other_cfg.get("configured") and other_key not in tried_slots:
+                                candidates.append(other_cfg)
+                        if idx < len(candidates):
+                            next_slot = str(candidates[idx].get("slot") or "fallback")
+                            from_lbl = "主线路" if slot_name == "primary" else "备用线路"
+                            to_lbl = "备用线路" if next_slot == "fallback" else "主线路"
+                            switched_from = slot_name
+                            notice = (
+                                ("\n\n" if chunks else "")
+                                + f"> ⚠️ {from_lbl}异常（已熔断 {cooldown_min} 分钟并定时探活），已自动切换至{to_lbl}继续执行。\n\n"
+                            )
+                            chunks.append(notice)
+                            emit({"type": "delta", "text": notice})
+                            logger.warning(
+                                "Agent failover %s -> %s account=%s thread=%s err=%s",
+                                slot_name, next_slot, deps.account_id, deps.thread_id, exc,
+                            )
+                            continue
+                    raise
         except asyncio.CancelledError:
             logger.info("Agent run cancelled account=%s thread=%s", deps.account_id, deps.thread_id)
             raise

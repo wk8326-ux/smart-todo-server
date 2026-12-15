@@ -2802,18 +2802,22 @@ document.addEventListener('click', async (ev) => {
     case 'apply-llm-preset': {
       syncSettingsFormFromDom();
       const preset = target.getAttribute('data-preset') || '';
+      const slot = target.getAttribute('data-slot') === 'fallback' ? 'fallback' : 'primary';
+      const uKey = slot === 'fallback' ? 'fallback_base_url' : 'base_url';
+      const mKey = slot === 'fallback' ? 'fallback_model' : 'model';
+      const fKey = slot === 'fallback' ? 'fallback_fast_model' : 'fast_model';
       if (preset === 'siliconflow') {
-        state.settingsForm.base_url = 'https://api.siliconflow.cn/v1';
-        if (!state.settingsForm.model || state.settingsForm.model === 'gpt-4o-mini') {
-          state.settingsForm.model = 'deepseek-ai/DeepSeek-V3';
+        state.settingsForm[uKey] = 'https://api.siliconflow.cn/v1';
+        if (!state.settingsForm[mKey] || state.settingsForm[mKey] === 'gpt-4o-mini' || state.settingsForm[mKey] === 'deepseek-chat') {
+          state.settingsForm[mKey] = 'deepseek-ai/DeepSeek-V3';
         }
-        if (!state.settingsForm.fast_model) {
-          state.settingsForm.fast_model = 'Qwen/Qwen2.5-7B-Instruct';
+        if (!state.settingsForm[fKey]) {
+          state.settingsForm[fKey] = 'Qwen/Qwen2.5-7B-Instruct';
         }
       } else if (preset === 'deepseek') {
-        state.settingsForm.base_url = 'https://api.deepseek.com/v1';
-        state.settingsForm.model = 'deepseek-chat';
-        state.settingsForm.fast_model = 'deepseek-chat';
+        state.settingsForm[uKey] = 'https://api.deepseek.com/v1';
+        state.settingsForm[mKey] = 'deepseek-chat';
+        state.settingsForm[fKey] = 'deepseek-chat';
       }
       render();
       break;
@@ -2903,12 +2907,22 @@ document.addEventListener('click', async (ev) => {
           api_key: '',
           model: state.promptOptimizer.model || 'gpt-4o-mini',
           fast_model: state.promptOptimizer.fast_model || '',
-          max_tool_steps: Number(state.promptOptimizer.max_tool_steps || 8),
+          max_tool_steps: Number(state.promptOptimizer.max_tool_steps || 30),
           clear_api_key: false,
+          fallback_enabled: Boolean(state.promptOptimizer.fallback_enabled),
+          fallback_base_url: state.promptOptimizer.fallback_base_url || '',
+          fallback_api_key: '',
+          fallback_model: state.promptOptimizer.fallback_model || '',
+          fallback_fast_model: state.promptOptimizer.fallback_fast_model || '',
+          clear_fallback_api_key: false,
+          failover_cooldown_minutes: Number(state.promptOptimizer.failover_cooldown_minutes || 20),
           system_prompt: state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '',
           show_sys_prompt: false,
           testing: false,
+          testingFallback: false,
+          probing: false,
           testResult: null,
+          fallbackTestResult: null,
         };
         callAppTool('app_get_state', {}).then(() => {
           if (state.modal !== 'settings') return;
@@ -2917,7 +2931,10 @@ document.addEventListener('click', async (ev) => {
           if (!sf.base_url && state.promptOptimizer.base_url) sf.base_url = state.promptOptimizer.base_url;
           if ((!sf.model || sf.model === 'gpt-4o-mini') && state.promptOptimizer.model) sf.model = state.promptOptimizer.model;
           if (!sf.fast_model && state.promptOptimizer.fast_model) sf.fast_model = state.promptOptimizer.fast_model;
-          if (!sf.api_key) render();
+          if (!sf.fallback_base_url && state.promptOptimizer.fallback_base_url) sf.fallback_base_url = state.promptOptimizer.fallback_base_url;
+          if (!sf.fallback_model && state.promptOptimizer.fallback_model) sf.fallback_model = state.promptOptimizer.fallback_model;
+          if (!sf.fallback_fast_model && state.promptOptimizer.fallback_fast_model) sf.fallback_fast_model = state.promptOptimizer.fallback_fast_model;
+          if (!sf.api_key && !sf.fallback_api_key) render();
         }).catch(() => {});
       }
       render();
@@ -6610,20 +6627,57 @@ document.addEventListener('click', async (ev) => {
     case 'test-optimizer-conn': {
       syncSettingsFormFromDom();
       const sf = state.settingsForm;
-      sf.testing = true;
-      sf.testResult = null;
+      const slot = target.getAttribute('data-slot') === 'fallback' ? 'fallback' : 'primary';
+      if (slot === 'fallback') {
+        sf.testingFallback = true;
+        sf.fallbackTestResult = null;
+      } else {
+        sf.testing = true;
+        sf.testResult = null;
+      }
       render();
       try {
         const res = await callAppTool('app_test_optimizer_connection', {
-          base_url: sf.base_url.trim(),
-          api_key: sf.api_key.trim(),
-          model: sf.model.trim(),
+          base_url: (slot === 'fallback' ? String(sf.fallback_base_url || '') : String(sf.base_url || '')).trim(),
+          api_key: (slot === 'fallback' ? String(sf.fallback_api_key || '') : String(sf.api_key || '')).trim(),
+          model: (slot === 'fallback' ? String(sf.fallback_model || sf.model || '') : String(sf.model || '')).trim(),
+          slot,
         });
-        sf.testResult = res?.structuredContent || { ok: false, error: '未收到响应' };
+        const sc = res?.structuredContent || { ok: false, error: '未收到响应' };
+        if (sc.circuit_status) state.promptOptimizer.circuit_status = sc.circuit_status;
+        if (slot === 'fallback') sf.fallbackTestResult = sc;
+        else sf.testResult = sc;
       } catch (err) {
-        sf.testResult = { ok: false, error: err?.message || '连接异常' };
+        const errObj = { ok: false, error: err?.message || '连接异常' };
+        if (slot === 'fallback') sf.fallbackTestResult = errObj;
+        else sf.testResult = errObj;
       } finally {
-        sf.testing = false;
+        if (slot === 'fallback') sf.testingFallback = false;
+        else sf.testing = false;
+        render();
+      }
+      break;
+    }
+
+    case 'probe-llm-failover': {
+      const sf = state.settingsForm;
+      const slot = target.getAttribute('data-slot') === 'fallback' ? 'fallback' : 'primary';
+      sf.probing = true;
+      render();
+      try {
+        const res = await callAppTool('app_probe_llm_failover', { slot });
+        const sc = res?.structuredContent || {};
+        if (sc.prompt_optimizer) state.promptOptimizer = sc.prompt_optimizer;
+        const pr = sc.probe || {};
+        if (pr.ok) {
+          showToast(`${slot === 'primary' ? '主线路' : '备用线路'}探测通过，已恢复正常`, 'check');
+        } else {
+          showToast(`探测仍未通过：${pr.error || '上游异常'}，继续沿用备用线路`, 'alert');
+        }
+      } catch (err) {
+        showToast(err?.message || '探测失败', 'alert');
+      } finally {
+        sf.probing = false;
         render();
       }
       break;
@@ -6641,23 +6695,37 @@ document.addEventListener('click', async (ev) => {
           api_key: sf.api_key.trim(),
           model: sf.model.trim() || 'gpt-4o-mini',
           fast_model: String(sf.fast_model || '').trim(),
-          max_tool_steps: Math.max(1, Math.min(100, Number(sf.max_tool_steps || 8) || 8)),
+          max_tool_steps: Math.max(1, Math.min(100, Number(sf.max_tool_steps || 30) || 30)),
           clear_api_key: Boolean(sf.clear_api_key),
+          fallback_enabled: Boolean(sf.fallback_enabled),
+          fallback_base_url: String(sf.fallback_base_url || '').trim(),
+          fallback_api_key: String(sf.fallback_api_key || '').trim(),
+          fallback_model: String(sf.fallback_model || '').trim(),
+          fallback_fast_model: String(sf.fallback_fast_model || '').trim(),
+          clear_fallback_api_key: Boolean(sf.clear_fallback_api_key),
+          failover_cooldown_minutes: Math.max(1, Math.min(1440, Number(sf.failover_cooldown_minutes || 20) || 20)),
           system_prompt: sysToSave,
         });
         syncChatConfigFromOptimizer();
         if (state.isStandaloneWeb) await loadChatThreads();
         sf.api_key = '';
         sf.clear_api_key = false;
+        sf.fallback_api_key = '';
+        sf.clear_fallback_api_key = false;
         sf.base_url = state.promptOptimizer.base_url || sf.base_url;
         sf.model = state.promptOptimizer.model || sf.model;
         sf.fast_model = state.promptOptimizer.fast_model || '';
-        sf.max_tool_steps = Number(state.promptOptimizer.max_tool_steps || 8);
+        sf.max_tool_steps = Number(state.promptOptimizer.max_tool_steps || 30);
+        sf.fallback_enabled = Boolean(state.promptOptimizer.fallback_enabled);
+        sf.fallback_base_url = state.promptOptimizer.fallback_base_url || '';
+        sf.fallback_model = state.promptOptimizer.fallback_model || '';
+        sf.fallback_fast_model = state.promptOptimizer.fallback_fast_model || '';
+        sf.failover_cooldown_minutes = Number(state.promptOptimizer.failover_cooldown_minutes || 20);
         sf.system_prompt = state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '';
         if (state.promptOptimizer.base_url && !state.promptOptimizer.has_api_key) {
           showToast('接口地址已保存，但尚未保存 API Key，请粘贴密钥后再保存', 'alert');
         } else {
-          showToast('模型与 Agent 配置已保存并生效', 'check');
+          showToast('模型与主备故障转移配置已保存并生效', 'check');
         }
         render();
         loadChatThreads();

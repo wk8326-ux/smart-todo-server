@@ -1321,6 +1321,13 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         max_tool_steps: int | None = None,
         clear_api_key: bool = False,
         system_prompt: str | None = None,
+        fallback_enabled: bool | None = None,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str = "",
+        fallback_model: str | None = None,
+        fallback_fast_model: str | None = None,
+        clear_fallback_api_key: bool = False,
+        failover_cooldown_minutes: int | None = None,
     ) -> types.CallToolResult:
         try:
             storage.save_prompt_optimizer_config(
@@ -1331,6 +1338,13 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
                 max_tool_steps=max_tool_steps,
                 clear_api_key=clear_api_key,
                 system_prompt=system_prompt,
+                fallback_enabled=fallback_enabled,
+                fallback_base_url=fallback_base_url,
+                fallback_api_key=fallback_api_key,
+                fallback_model=fallback_model,
+                fallback_fast_model=fallback_fast_model,
+                clear_fallback_api_key=clear_fallback_api_key,
+                failover_cooldown_minutes=failover_cooldown_minutes,
             )
             return _ok_result("optimizer_saved", storage.get_snapshot())
         except Exception as exc:
@@ -1341,13 +1355,20 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         base_url: str = "",
         api_key: str = "",
         model: str = "",
+        slot: str = "primary",
     ) -> types.CallToolResult:
         res = storage.test_prompt_optimizer_connection(
             base_url=base_url,
             api_key=api_key,
             model=model,
+            slot=slot,
         )
         return _ok_result("tested", res)
+
+    @mcp.tool(name="app_probe_llm_failover", meta=APP_ONLY_META)
+    def app_probe_llm_failover(slot: str = "primary") -> types.CallToolResult:
+        res = storage.probe_llm_failover_slot(slot=slot)
+        return _ok_result("probed", {"probe": res, "prompt_optimizer": storage.get_prompt_optimizer_public_config()})
 
     @mcp.tool(name="app_optimize_prompt", meta=APP_ONLY_META)
     def app_optimize_prompt(text: str, context_hint: str = "") -> types.CallToolResult:

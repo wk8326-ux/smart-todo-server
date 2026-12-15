@@ -1739,6 +1739,13 @@ export function renderSettingsModal() {
   const tr = sf.testResult;
   const tab = state.settingsModalTab || 'general';
   const apiReady = Boolean(String(po.base_url || '').trim() && po.has_api_key);
+  const fbReady = Boolean(String(po.fallback_base_url || '').trim() && po.has_fallback_api_key);
+  const cs = po.circuit_status || {};
+  const pCirc = cs.primary || {};
+  const fCirc = cs.fallback || {};
+  const pOpen = pCirc.state === 'open' && Number(pCirc.remaining_seconds || 0) > 0;
+  const fOpen = fCirc.state === 'open' && Number(fCirc.remaining_seconds || 0) > 0;
+  const fbTr = sf.fallbackTestResult;
   const pbCount = (state.playbooks || []).length;
   const tplCount = (state.templates || []).length;
 
@@ -1762,9 +1769,10 @@ export function renderSettingsModal() {
         ${tab === 'projects' ? renderProjectsSettingsTab() : tab === 'trips' ? renderTripsConfigSettingsTab() : tab === 'accounts' ? renderAccountSettingsTab() : tab === 'ops' ? renderOpsAuditSettingsTab() : `
         <div class="prop-list">
           <div class="prop-row">
-            <span class="prop-key">API 状态</span>
-            <div class="prop-val" style="display:flex;align-items:center;gap:8px;">
-              <span class="api-status-pill ${apiReady ? 'is-ok' : 'is-warn'}">${apiReady ? `已就绪 · ${esc(po.masked_api_key || 'Key 已保存')}` : (po.base_url ? '缺少 API Key（请粘贴并保存）' : '未配置')}</span>
+            <span class="prop-key">主线路状态</span>
+            <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="api-status-pill ${pOpen ? 'is-warn' : (apiReady ? 'is-ok' : 'is-warn')}">${pOpen ? `熔断中 · 剩余 ${pCirc.remaining_minutes || 1} 分钟（已切备用）` : (apiReady ? `已就绪 · ${esc(po.masked_api_key || 'Key 已保存')}` : (po.base_url ? '缺少 API Key（请粘贴并保存）' : '未配置'))}</span>
+              ${pOpen ? `<button type="button" class="btn-secondary btn-xs" data-action="probe-llm-failover" data-slot="primary" ${sf.probing ? 'disabled' : ''}>${sf.probing ? icon('loader') : icon('rotateCcw')} <span>立即探测恢复</span></button>` : ''}
             </div>
           </div>
           <div class="prop-row">
@@ -1796,10 +1804,76 @@ export function renderSettingsModal() {
           <div class="prop-row">
             <span class="prop-key">工具步数上限</span>
             <div class="prop-val" style="display:flex;align-items:center;gap:8px;">
-              <input type="number" min="1" max="100" class="prop-ghost-input mono" style="max-width:90px;" data-set-field="max_tool_steps" value="${Number(sf.max_tool_steps || 8)}" />
-              <span class="meta-caption">单轮防死循环护栏（默认 8 步，最高 100 步）</span>
+              <input type="number" min="1" max="100" class="prop-ghost-input mono" style="max-width:90px;" data-set-field="max_tool_steps" value="${Number(sf.max_tool_steps || 30)}" />
+              <span class="meta-caption">单轮防死循环护栏（默认 30 步，最高 100 步）</span>
             </div>
           </div>
+        </div>
+
+        <details class="cfg-details" ${sf.fallback_enabled || fbReady ? 'open' : ''}>
+          <summary>
+            <span>备用 API（故障熔断自动切换 · 互为备用）</span>
+            <span class="meta-caption">${sf.fallback_enabled ? (fOpen ? `备用熔断中 · 剩 ${fCirc.remaining_minutes || 1}m` : (fbReady ? '已启用并就绪' : '已启用 · 待填 Key')) : '未启用'}</span>
+          </summary>
+          <div class="prop-list" style="margin-top:8px;">
+            <div class="prop-row">
+              <span class="prop-key">故障转移</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;">
+                  <input type="checkbox" data-set-field="fallback_enabled" ${sf.fallback_enabled ? 'checked' : ''} />
+                  <span>主线路熔断时自动切备用并继续任务</span>
+                </label>
+                <span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-2);">
+                  <span>熔断冷却</span>
+                  <input type="number" min="1" max="1440" class="prop-ghost-input mono" style="width:62px;" data-set-field="failover_cooldown_minutes" value="${Number(sf.failover_cooldown_minutes || 20)}" />
+                  <span>分钟后自动探活切回</span>
+                </span>
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用状态</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="api-status-pill ${fOpen ? 'is-warn' : (fbReady ? 'is-ok' : 'is-warn')}">${fOpen ? `熔断中 · 剩余 ${fCirc.remaining_minutes || 1} 分钟` : (fbReady ? `已就绪 · ${esc(po.masked_fallback_api_key || 'Key 已保存')}` : (po.fallback_base_url ? '缺少备用 API Key' : '未配置'))}</span>
+                ${fOpen ? `<button type="button" class="btn-secondary btn-xs" data-action="probe-llm-failover" data-slot="fallback" ${sf.probing ? 'disabled' : ''}>${sf.probing ? icon('loader') : icon('rotateCcw')} <span>立即探测</span></button>` : ''}
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用 URL</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <input type="text" class="prop-ghost-input mono" style="flex:1;min-width:180px;" data-set-field="fallback_base_url" autocomplete="off" placeholder="https://api.deepseek.com/v1" value="${esc(sf.fallback_base_url || '')}" />
+                <button type="button" class="btn-ghost-xs" data-action="apply-llm-preset" data-preset="siliconflow" data-slot="fallback">硅基流动</button>
+                <button type="button" class="btn-ghost-xs" data-action="apply-llm-preset" data-preset="deepseek" data-slot="fallback">DeepSeek</button>
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用 Key</span>
+              <div class="prop-val">
+                <input type="password" class="prop-ghost-input mono" data-set-field="fallback_api_key" autocomplete="new-password" placeholder="${po.has_fallback_api_key ? esc(`已保存 (${po.masked_fallback_api_key})`) : '粘贴备用 sk-... 密钥后点保存'}" value="${esc(sf.fallback_api_key || '')}" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用主模型</span>
+              <div class="prop-val">
+                <input type="text" class="prop-ghost-input mono" data-set-field="fallback_model" placeholder="留空沿用主模型，如 deepseek-chat" value="${esc(sf.fallback_model || '')}" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用快模型</span>
+              <div class="prop-val">
+                <input type="text" class="prop-ghost-input mono" data-set-field="fallback_fast_model" placeholder="可选（留空沿用备用主模型）" value="${esc(sf.fallback_fast_model || '')}" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">备用连通性</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-secondary btn-xs" data-action="test-optimizer-conn" data-slot="fallback" ${sf.testingFallback ? 'disabled' : ''}>${sf.testingFallback ? icon('loader') : icon('radio')} <span>测试备用线路</span></button>
+                ${fbTr ? `<span class="meta-caption" style="color:${fbTr.ok ? 'var(--ok, #4ade80)' : 'var(--err, #f87171)'};">${fbTr.ok ? `连通成功 · ${fbTr.latency_ms} ms` : esc(fbTr.error)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="prop-list">
           <div class="prop-row">
             <span class="prop-key">路径策略</span>
             <div class="prop-val">
@@ -1838,7 +1912,7 @@ export function renderSettingsModal() {
         ` : ''}
 
         <div class="modal-actions-row">
-          <button type="button" class="btn-secondary" data-action="test-optimizer-conn" ${sf.testing ? 'disabled' : ''}>${sf.testing ? icon('loader') : icon('radio')} <span>测试</span></button>
+          <button type="button" class="btn-secondary" data-action="test-optimizer-conn" data-slot="primary" ${sf.testing ? 'disabled' : ''}>${sf.testing ? icon('loader') : icon('radio')} <span>测试主线路</span></button>
           <button type="button" class="btn-primary" data-action="save-optimizer-settings">${icon('check')} <span>保存</span></button>
         </div>
         `}

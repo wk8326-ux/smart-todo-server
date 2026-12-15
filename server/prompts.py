@@ -13,6 +13,7 @@ from typing import Any
 
 from domains.guardrails import STAGE_METADATA, normalize_project_stage
 from store.net_guard import read_bounded, safe_urlopen, validate_outbound_url
+from llm_failover import DEFAULT_COOLDOWN_MINUTES, LLM_CIRCUIT_BREAKER
 
 DEFAULT_DISCUSSION_MODEL = "gemini-4-hydrogen-high"
 QUICK_RUNNER_ID = "__quick_runner__"
@@ -144,10 +145,15 @@ class PromptsMixin:
             if not isinstance(cfg, dict):
                 cfg = {}
             api_key = str(cfg.get("api_key") or "").strip()
+            fb_key = str(cfg.get("fallback_api_key") or "").strip()
             try:
                 max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 30)))
             except (TypeError, ValueError):
-                max_steps = 8
+                max_steps = 30
+            try:
+                cooldown_min = max(1, min(1440, int(cfg.get("failover_cooldown_minutes") or DEFAULT_COOLDOWN_MINUTES)))
+            except (TypeError, ValueError):
+                cooldown_min = DEFAULT_COOLDOWN_MINUTES
             return {
                 "base_url": str(cfg.get("base_url") or "").strip(),
                 "model": str(cfg.get("model") or "gpt-4o-mini").strip(),
@@ -155,6 +161,14 @@ class PromptsMixin:
                 "max_tool_steps": max_steps,
                 "has_api_key": bool(api_key),
                 "masked_api_key": self._mask_api_key(api_key),
+                "fallback_enabled": bool(cfg.get("fallback_enabled", False)),
+                "fallback_base_url": str(cfg.get("fallback_base_url") or "").strip(),
+                "fallback_model": str(cfg.get("fallback_model") or "").strip(),
+                "fallback_fast_model": str(cfg.get("fallback_fast_model") or "").strip(),
+                "has_fallback_api_key": bool(fb_key),
+                "masked_fallback_api_key": self._mask_api_key(fb_key),
+                "failover_cooldown_minutes": cooldown_min,
+                "circuit_status": LLM_CIRCUIT_BREAKER.get_status(),
                 "system_prompt": str(cfg.get("system_prompt") or "").strip(),
                 "default_system_prompt": DEFAULT_OPTIMIZER_SYSTEM_PROMPT,
             }
@@ -169,6 +183,13 @@ class PromptsMixin:
         max_tool_steps: int | None = None,
         clear_api_key: bool = False,
         system_prompt: str | None = None,
+        fallback_enabled: bool | None = None,
+        fallback_base_url: str | None = None,
+        fallback_api_key: str = "",
+        fallback_model: str | None = None,
+        fallback_fast_model: str | None = None,
+        clear_fallback_api_key: bool = False,
+        failover_cooldown_minutes: int | None = None,
     ) -> dict[str, Any]:
         with self._tasks_lock():
             settings = self._load_settings()
@@ -182,6 +203,15 @@ class PromptsMixin:
                 final_key = clean_key
             else:
                 final_key = str(old_cfg.get("api_key") or "").strip()
+
+            clean_fb_key = (fallback_api_key or "").strip()
+            if clear_fallback_api_key:
+                final_fb_key = ""
+            elif clean_fb_key and clean_fb_key != "__KEEP__":
+                final_fb_key = clean_fb_key
+            else:
+                final_fb_key = str(old_cfg.get("fallback_api_key") or "").strip()
+
             if system_prompt is None:
                 final_sys = str(old_cfg.get("system_prompt") or "").strip()
             else:
@@ -194,15 +224,50 @@ class PromptsMixin:
             )
             raw_steps = old_cfg.get("max_tool_steps", 30) if max_tool_steps is None else max_tool_steps
             try:
-                final_steps = max(1, min(100, int(raw_steps or 8)))
+                final_steps = max(1, min(100, int(raw_steps or 30)))
             except (TypeError, ValueError):
-                final_steps = 8
+                final_steps = 30
+
+            final_fb_enabled = bool(old_cfg.get("fallback_enabled", False)) if fallback_enabled is None else bool(fallback_enabled)
+            final_fb_url = (
+                str(old_cfg.get("fallback_base_url") or "").strip()
+                if fallback_base_url is None
+                else str(fallback_base_url or "").strip()
+            )
+            final_fb_model = (
+                str(old_cfg.get("fallback_model") or "").strip()
+                if fallback_model is None
+                else str(fallback_model or "").strip()
+            )
+            final_fb_fast = (
+                str(old_cfg.get("fallback_fast_model") or "").strip()
+                if fallback_fast_model is None
+                else str(fallback_fast_model or "").strip()
+            )
+            raw_cd = old_cfg.get("failover_cooldown_minutes", DEFAULT_COOLDOWN_MINUTES) if failover_cooldown_minutes is None else failover_cooldown_minutes
+            try:
+                final_cd = max(1, min(1440, int(raw_cd or DEFAULT_COOLDOWN_MINUTES)))
+            except (TypeError, ValueError):
+                final_cd = DEFAULT_COOLDOWN_MINUTES
+
+            new_base_url = (base_url or "").strip()
+            if new_base_url != str(old_cfg.get("base_url") or "").strip() or final_key != str(old_cfg.get("api_key") or "").strip():
+                LLM_CIRCUIT_BREAKER.reset("primary")
+            if final_fb_url != str(old_cfg.get("fallback_base_url") or "").strip() or final_fb_key != str(old_cfg.get("fallback_api_key") or "").strip():
+                LLM_CIRCUIT_BREAKER.reset("fallback")
+
             settings["prompt_optimizer"] = {
-                "base_url": (base_url or "").strip(),
+                "base_url": new_base_url,
                 "api_key": final_key,
                 "model": (model or "").strip() or "gpt-4o-mini",
                 "fast_model": final_fast,
                 "max_tool_steps": final_steps,
+                "fallback_enabled": final_fb_enabled,
+                "fallback_base_url": final_fb_url,
+                "fallback_api_key": final_fb_key,
+                "fallback_model": final_fb_model,
+                "fallback_fast_model": final_fb_fast,
+                "failover_cooldown_minutes": final_cd,
                 "system_prompt": final_sys,
             }
             self._save_settings(settings)
@@ -264,15 +329,20 @@ class PromptsMixin:
         base_url: str = "",
         api_key: str = "",
         model: str = "",
+        slot: str = "primary",
     ) -> dict[str, Any]:
+        norm_slot = "fallback" if str(slot or "").strip().lower() == "fallback" else "primary"
+        url_k = "fallback_base_url" if norm_slot == "fallback" else "base_url"
+        key_k = "fallback_api_key" if norm_slot == "fallback" else "api_key"
+        mod_k = "fallback_model" if norm_slot == "fallback" else "model"
         with self._tasks_lock():
             saved = self._load_settings().get("prompt_optimizer") or {}
             if not isinstance(saved, dict):
                 saved = {}
-            saved_url = str(saved.get("base_url") or "").strip()
+            saved_url = str(saved.get(url_k) or "").strip()
             req_url = (base_url or "").strip()
             eff_url = req_url or saved_url
-            eff_model = (model or "").strip() or str(saved.get("model") or "gpt-4o-mini").strip()
+            eff_model = (model or "").strip() or str(saved.get(mod_k) or saved.get("model") or "gpt-4o-mini").strip()
             raw_key = (api_key or "").strip()
             if raw_key and raw_key != "__KEEP__":
                 eff_key = raw_key
@@ -280,12 +350,13 @@ class PromptsMixin:
                 if req_url and saved_url and req_url.rstrip("/") != saved_url.rstrip("/"):
                     return {
                         "ok": False,
+                        "slot": norm_slot,
                         "latency_ms": 0,
                         "model": eff_model,
                         "reply": "",
                         "error": "更换接口地址测试时必须重新填写 API Key，禁止将已保存密钥发送至新地址",
                     }
-                eff_key = str(saved.get("api_key") or "").strip() if eff_url.rstrip("/") == saved_url.rstrip("/") else ""
+                eff_key = str(saved.get(key_k) or "").strip() if eff_url.rstrip("/") == saved_url.rstrip("/") else ""
         try:
             reply, latency_ms = self._call_chat_completions(
                 base_url=eff_url,
@@ -296,21 +367,52 @@ class PromptsMixin:
                 temperature=0.0,
                 timeout=15,
             )
+            LLM_CIRCUIT_BREAKER.record_success(norm_slot)
             return {
                 "ok": True,
+                "slot": norm_slot,
                 "latency_ms": latency_ms,
                 "model": eff_model,
                 "reply": reply[:60],
                 "error": "",
+                "circuit_status": LLM_CIRCUIT_BREAKER.get_status(),
             }
         except Exception as exc:
             return {
                 "ok": False,
+                "slot": norm_slot,
                 "latency_ms": 0,
                 "model": eff_model,
                 "reply": "",
                 "error": str(exc),
+                "circuit_status": LLM_CIRCUIT_BREAKER.get_status(),
             }
+
+    def probe_llm_failover_slot(self, slot: str = "primary") -> dict[str, Any]:
+        norm_slot = "fallback" if str(slot or "").strip().lower() == "fallback" else "primary"
+        with self._tasks_lock():
+            saved = self._load_settings().get("prompt_optimizer") or {}
+            if not isinstance(saved, dict):
+                saved = {}
+            if norm_slot == "fallback":
+                url = str(saved.get("fallback_base_url") or "").strip()
+                key = str(saved.get("fallback_api_key") or "").strip()
+                model = str(saved.get("fallback_model") or saved.get("model") or "gpt-4o-mini").strip()
+            else:
+                url = str(saved.get("base_url") or "").strip()
+                key = str(saved.get("api_key") or "").strip()
+                model = str(saved.get("model") or "gpt-4o-mini").strip()
+            try:
+                cd = max(1, min(1440, int(saved.get("failover_cooldown_minutes") or DEFAULT_COOLDOWN_MINUTES)))
+            except (TypeError, ValueError):
+                cd = DEFAULT_COOLDOWN_MINUTES
+        return LLM_CIRCUIT_BREAKER.probe_now(
+            slot=norm_slot,
+            base_url=url,
+            api_key=key,
+            model=model,
+            cooldown_minutes=cd,
+        )
 
     def optimize_prompt(self, text: str, context_hint: str = "") -> dict[str, Any]:
         raw = (text or "").strip()
