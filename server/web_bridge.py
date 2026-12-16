@@ -1642,7 +1642,7 @@ class LocalWebBridge:
                         if not sess_ev['is_admin']:
                             self._send_json({'error': '仅管理员可查看 Agent 体检评分卡'}, status=403)
                             return
-                        if bridge.chat_store is None or not hasattr(bridge.chat_store, 'get_agent_observability_report'):
+                        if bridge._chat_store is None or not hasattr(bridge._chat_store, 'get_agent_observability_report'):
                             self._send_json({'error': '聊天日志存储未就绪'}, status=503)
                             return
                         qs_ev = parse_qs(parsed.query)
@@ -1655,7 +1655,7 @@ class LocalWebBridge:
                         except ValueError:
                             limit_ev = 200
                         from agent_eval import evaluate_agent_traces
-                        rep_ev = bridge.chat_store.get_agent_observability_report(
+                        rep_ev = bridge._chat_store.get_agent_observability_report(
                             days=days_ev, status='all', limit=limit_ev
                         )
                         scorecard = evaluate_agent_traces(rep_ev.get('turns') or [])
@@ -1675,7 +1675,7 @@ class LocalWebBridge:
                         if not sess_tr['is_admin']:
                             self._send_json({'error': '仅管理员可导出 Agent 运行日志'}, status=403)
                             return
-                        if bridge.chat_store is None or not hasattr(bridge.chat_store, 'get_agent_observability_report'):
+                        if bridge._chat_store is None or not hasattr(bridge._chat_store, 'get_agent_observability_report'):
                             self._send_json({'error': '聊天日志存储未就绪'}, status=503)
                             return
                         qs_tr = parse_qs(parsed.query)
@@ -1689,7 +1689,7 @@ class LocalWebBridge:
                             limit_tr = 100
                         status_tr = str((qs_tr.get('status') or ['all'])[0] or 'all').strip()
                         fmt_tr = str((qs_tr.get('format') or ['json'])[0] or 'json').strip().lower()
-                        report = bridge.chat_store.get_agent_observability_report(
+                        report = bridge._chat_store.get_agent_observability_report(
                             days=days_tr, status=status_tr, limit=limit_tr
                         )
                         if fmt_tr == 'jsonl':
@@ -2831,7 +2831,7 @@ class LocalWebBridge:
                                     else:
                                         cnt_b = len(plan_b.get('results') or plan_b.get('diffs') or [])
                                         rcpt = f"> **[系统回执]** 用户已确认并完成执行批量计划 `{plan_b['id']}`（落库 {cnt_b} 人）。"
-                                    bridge.chat_store.append_message(
+                                    bridge._chat_store.add_message(
                                         thread_id=thid_b,
                                         owner_account_id=acct_id_b,
                                         role='assistant',
