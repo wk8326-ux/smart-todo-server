@@ -990,8 +990,8 @@ export function renderMasterSubView(project) {
       case 'dep_date':
       case 'dep_flight':
       case 'dep_time': {
-        const isDep = key.startsWith('dep_');
-        const kind = key.slice(4);
+        const isDep = col.key.startsWith('dep_');
+        const kind = col.key.slice(4);
         const baseDate = isDep ? x.depDate : x.arrDate;
         const rawFlight = String((isDep ? x.depF : x.arrF) || '').trim();
         const rawTime = String((isDep ? x.depTime : x.arrTime) || '').trim();
