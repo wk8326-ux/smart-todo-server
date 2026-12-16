@@ -12,9 +12,9 @@ MODULE_SPECS: dict[str, dict[str, Any]] = {
         "export_kind": "all",
         "required_columns": ["姓名", "部门"],
         "optional_columns": [
-            "性别", "手机号", "身份证号", "人员类型", "身份/职级", "邀请人", "邀请人电话",
+            "性别", "手机号", "身份证号", "人员类型", "身份/职级", "邀请人",
             "去程日期", "去程航班/车次", "去程时间", "返程日期", "返程航班/车次", "返程时间",
-            "饮食禁忌/备注", "出席状态", "备注",
+            "饮食禁忌/备注", "备注",
         ],
         "system_prompt": (
             "你当前处于【汇总表维护】最高权威视角。汇总表是全项目唯一真相源："
@@ -209,7 +209,11 @@ def build_module_sheet_rows(
                 "身份证号": str(g.get("id_card") or ""),
                 "人员类型": "员工" if int(g.get("is_staff") or 0) == 1 else "嘉宾",
                 "身份/职级": str(g.get("vip_level") or g.get("role") or g.get("title") or ""),
-                "邀请人": str(g.get("inviter") or ""),
+                "邀请人": (
+                    f"{str(g.get('inviter') or '').strip()} {str(g.get('inviter_phone') or '').strip()}".strip()
+                    if (str(g.get("inviter_phone") or "").strip() and str(g.get("inviter_phone") or "").strip() not in str(g.get("inviter") or ""))
+                    else str(g.get("inviter") or "").strip()
+                ),
                 "邀请人电话": str(g.get("inviter_phone") or ""),
                 "去程日期": str(arr_tr.get("trip_date") or ""),
                 "去程航班/车次": str(arr_tr.get("transport_no") or ""),

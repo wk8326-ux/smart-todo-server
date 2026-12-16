@@ -567,7 +567,7 @@ export function renderChatView() {
 export const MASTER_COL_GROUPS = [
   { id: 'basic', label: '基础信息', short: '基础', keys: ['dept', 'gender', 'mobile', 'id_card', 'is_staff', 'vip_level', 'inviter'] },
   { id: 'trips', label: '行程信息', short: '行程', keys: ['arr_date', 'arr_flight', 'arr_time', 'dep_date', 'dep_flight', 'dep_time'] },
-  { id: 'logistics', label: '住餐状态', short: '住餐', keys: ['hotel', 'diet', 'attendance', 'score', 'note'] },
+  { id: 'logistics', label: '住餐状态', short: '住餐', keys: ['hotel', 'diet', 'note'] },
 ];
 
 export const MASTER_COLUMNS = [
@@ -586,8 +586,6 @@ export const MASTER_COLUMNS = [
   { key: 'dep_time', label: '返程时刻', group: 'trips' },
   { key: 'hotel', label: '酒店/房号', group: 'logistics' },
   { key: 'diet', label: '忌口', group: 'logistics' },
-  { key: 'attendance', label: '出席状态', group: 'logistics' },
-  { key: 'score', label: '完整度', group: 'logistics' },
   { key: 'note', label: '备注', group: 'logistics' },
 ];
 
@@ -617,8 +615,6 @@ export function getMasterColRawValue(col, x) {
     case 'dep_time': return String(x.depTime || '').trim();
     case 'hotel': return String(x.hotelLbl || '').trim();
     case 'diet': return String(x.diet || '').trim();
-    case 'attendance': return x.isCancelled ? '未成行' : '正常';
-    case 'score': return `${x.score}/4`;
     case 'note': {
       const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
       return String(efNote || x.g.source_note || x.g.note || x.g.remarks || '').trim();
@@ -1064,18 +1060,6 @@ export function renderMasterSubView(project) {
       }
       case 'hotel': return `<td class="lg-nowrap">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</td>`;
       case 'diet': return `<td class="lg-nowrap">${x.diet ? `<span class="mv-tag is-diet">${esc(x.diet)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
-      case 'attendance': return `<td class="lg-nowrap">${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : '<span class="meta-caption">正常</span>'}</td>`;
-      case 'score': {
-        const pct = Math.round((x.score / 4) * 100);
-        return `
-          <td class="lg-nowrap">
-            <div class="mv-score-wrap">
-              <div class="mv-score-bar"><div class="mv-score-fill ${x.score === 4 ? 'is-ok' : 'is-warn'}" style="width:${pct}%"></div></div>
-              <span class="meta-caption tabular">${x.score}/4</span>
-            </div>
-          </td>
-        `;
-      }
       case 'note': {
         const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
         const noteVal = efNote || x.g.source_note || x.g.note || x.g.remarks || '';
@@ -1209,7 +1193,6 @@ export function renderMasterSubView(project) {
             ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
             ${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : ''}
           </div>
-          <span class="mv-mc-score tabular ${x.score === 4 ? 'is-ok' : 'is-warn'}">${x.score}/4</span>
         </div>
         <div class="mv-mc-sub">
           <span class="mv-mc-dept">${esc(deptTxt || '未填部门')}</span>
@@ -1778,7 +1761,6 @@ export const MASTER_EXPORT_STANDARD_COLS = [
   { key: '人员类型', label: '人员类型' },
   { key: '身份/职级', label: '身份/职级' },
   { key: '邀请人', label: '邀请人' },
-  { key: '邀请人电话', label: '邀请人电话' },
   { key: '去程日期', label: '去程日期' },
   { key: '去程航班/车次', label: '去程航班/车次' },
   { key: '去程时间', label: '去程时间' },
@@ -1786,7 +1768,6 @@ export const MASTER_EXPORT_STANDARD_COLS = [
   { key: '返程航班/车次', label: '返程航班/车次' },
   { key: '返程时间', label: '返程时间' },
   { key: '饮食禁忌/备注', label: '饮食禁忌/备注' },
-  { key: '出席状态', label: '出席状态' },
   { key: '备注', label: '备注' },
 ];
 
@@ -1805,7 +1786,6 @@ const _MASTER_VIEW_KEY_TO_EXPORT = {
   dep_flight: '返程航班/车次',
   dep_time: '返程时间',
   diet: '饮食禁忌/备注',
-  attendance: '出席状态',
   note: '备注',
 };
 
