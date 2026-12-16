@@ -617,7 +617,7 @@ export function getMasterColRawValue(col, x) {
     case 'diet': return String(x.diet || '').trim();
     case 'note': {
       const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
-      return String(efNote || x.g.source_note || x.g.note || x.g.remarks || '').trim();
+      return String(efNote || x.g.note || x.g.remarks || '').trim();
     }
     default: return '';
   }

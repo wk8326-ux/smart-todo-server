@@ -2536,7 +2536,10 @@ class LogisticsStore:
 
     @classmethod
     def _build_master_import_columns(cls, headers: list[str]) -> list[dict[str, str]]:
-        """Build ordered [{key, label}] mapping matching the exact header order of an imported master Excel."""
+        """Build ordered [{key, label}] mapping matching the exact header order of an imported master Excel.
+        Only maps columns that sync_guests_from_master actually stores in fixed SQLite columns;
+        all other columns (e.g. 职务, 社会职务, 重点安排环节, 备注) map directly to their extra_fields key.
+        """
         if not headers:
             return []
         name_col = _find_col(headers, ("姓名", "名字"))
@@ -2560,17 +2563,12 @@ class LogisticsStore:
             or _find_col(staff_candidates, ("身份", "角色", "类别", "类型", "性质"))
         )
         diet_col = _find_col(headers, ("忌口", "饮食", "用餐备注"))
-        vip_candidates = [h for h in headers if h not in {id_col, staff_col}]
-        vip_col = _find_col(vip_candidates, ("职级", "职务", "头衔", "VIP", "vip"))
-        att_col = _find_col(headers, ("出席状态", "参会状态"))
         arr_date_col = _find_col(headers, ("去程日期", "抵达日期", "到达日期", "来程日期"))
         arr_flight_col = _find_col(headers, ("去程航班", "去程车次", "抵达航班", "来程航班", "去程班次"))
         arr_time_col = _find_col(headers, ("去程时间", "去程时刻", "抵达时间", "到达时间"))
         dep_date_col = _find_col(headers, ("返程日期", "离程日期", "回程日期", "离开日期"))
         dep_flight_col = _find_col(headers, ("返程航班", "返程车次", "回程航班", "返程班次", "离程航班"))
         dep_time_col = _find_col(headers, ("返程时间", "返程时刻", "回程时间", "离开时间"))
-        remark_candidates = [h for h in headers if h != diet_col and not any(k in h for k in ("饮食", "忌口", "用餐"))]
-        remark_col = _find_col(remark_candidates, ("备注", "说明"))
 
         direct_map: dict[str, str] = {}
         for raw_h, canon in (
@@ -2580,7 +2578,6 @@ class LogisticsStore:
             (mob_col, "手机号"),
             (id_col, "身份证号"),
             (staff_col, "人员类型"),
-            (vip_col, "身份/职级"),
             (inviter_col, "邀请人"),
             (inviter_phone_col, "邀请人电话"),
             (arr_date_col, "去程日期"),
@@ -2590,8 +2587,6 @@ class LogisticsStore:
             (dep_flight_col, "返程航班/车次"),
             (dep_time_col, "返程时间"),
             (diet_col, "饮食禁忌/备注"),
-            (att_col, "出席状态"),
-            (remark_col, "备注"),
         ):
             if raw_h and raw_h not in direct_map:
                 direct_map[raw_h] = canon
@@ -2615,9 +2610,9 @@ class LogisticsStore:
         return out
 
     def ensure_master_import_columns(self, task_id: str, master_path: str | Path) -> list[dict[str, str]]:
-        """Lazily extract and persist original master Excel header order if not yet recorded."""
+        """Lazily extract and persist original master Excel header order (v2) if not yet recorded."""
         with self._connect(task_id) as conn:
-            existing = self._load_meta_json(conn, "master_import_columns", [])
+            existing = self._load_meta_json(conn, "master_import_columns_v2", [])
             if isinstance(existing, list) and existing:
                 return existing
         try:
@@ -2627,7 +2622,7 @@ class LogisticsStore:
         cols = self._build_master_import_columns(headers)
         if cols:
             with self._connect(task_id) as conn:
-                self._save_meta_json(conn, "master_import_columns", cols)
+                self._save_meta_json(conn, "master_import_columns_v2", cols)
         return cols
 
     @staticmethod
@@ -2786,7 +2781,7 @@ class LogisticsStore:
 
         with self._connect(task_id) as conn:
             if import_col_specs:
-                self._save_meta_json(conn, "master_import_columns", import_col_specs)
+                self._save_meta_json(conn, "master_import_columns_v2", import_col_specs)
             if extra_col_labels:
                 prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
                 merged_ec = list(extra_col_labels)
@@ -8339,7 +8334,7 @@ class LogisticsStore:
             if not isinstance(master_extra_columns, list):
                 master_extra_columns = []
             master_extra_columns = [str(c).strip() for c in master_extra_columns if str(c).strip()]
-            raw_import_cols = self._load_meta_json(conn, "master_import_columns", [])
+            raw_import_cols = self._load_meta_json(conn, "master_import_columns_v2", [])
             master_import_columns: list[dict[str, str]] = []
             if isinstance(raw_import_cols, list):
                 for item in raw_import_cols:
@@ -9333,7 +9328,7 @@ class LogisticsStore:
         import_col_specs = self._build_master_import_columns(headers)
         with self._connect(task_id) as conn:
             if import_col_specs:
-                self._save_meta_json(conn, "master_import_columns", import_col_specs)
+                self._save_meta_json(conn, "master_import_columns_v2", import_col_specs)
             if extra_labels:
                 self._save_meta_json(conn, "master_extra_columns", extra_labels)
             all_g = [dict(r) for r in conn.execute("SELECT guest_id, name, dept, id_card, extra_fields_json FROM guests").fetchall()]

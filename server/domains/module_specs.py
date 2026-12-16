@@ -223,13 +223,19 @@ def build_module_sheet_rows(
                 "返程时间": str(dep_tr.get("trip_time") or dep_tr.get("eta") or ""),
                 "饮食禁忌/备注": str(g.get("diet_note") or g.get("diet") or ""),
                 "出席状态": "未成行" if att == "cancelled" else "正常出席",
-                "备注": str(g.get("source_note") or g.get("note") or g.get("remarks") or ""),
+                "备注": "",
             }
             ef = g.get("extra_fields") if isinstance(g.get("extra_fields"), dict) else {}
+            user_remark = str(ef.get("备注") or g.get("note") or g.get("remarks") or "").strip()
+            row_m["备注"] = user_remark
             for ec in (b.get("master_extra_columns") or []):
                 ec_s = str(ec or "").strip()
                 if ec_s and ec_s not in row_m:
                     row_m[ec_s] = str(ef.get(ec_s) or "")
+            for ek, ev in ef.items():
+                ek_s = str(ek or "").strip()
+                if ek_s and ek_s not in row_m:
+                    row_m[ek_s] = str(ev or "")
             rows.append(row_m)
         elif mod == "trips":
             arr_tr = arr_trip_by_gid.get(gid) or {}
