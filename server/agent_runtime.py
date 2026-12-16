@@ -116,6 +116,10 @@ def _check_read_dedup(deps: WorkdeskAgentDeps, tool_name: str, args_obj: dict[st
     return None
 
 
+def _now_as_of() -> str:
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+
+
 _TOOL_CLEAR_KEEP_RECENT = 2
 _TOOL_CLEAR_THRESHOLD_CHARS = 600
 _TOOL_PAYLOAD_CAP_CHARS = 24_000
@@ -980,7 +984,13 @@ def _submit_agent_plan(deps, pid, kind, data, notification_mode='notify'):
         'row_count': row_cnt,
         'summary': plan.get('review_reasons') or [],
     })
-    res_out = {'plan':plan,'message':'已执行并同步' if plan['status']=='applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改'}
+    res_out = {
+        'plan': plan,
+        'requires_review': bool(plan.get('requires_review')),
+        'review_reasons': list(plan.get('review_reasons') or []),
+        'as_of': _now_as_of(),
+        'message': '已执行并同步' if plan['status'] == 'applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改',
+    }
     if plan['status'] == 'applied':
         res_out['tip'] = '以上变更已实时落库，直接向用户汇报即可，无需再调用 search_guests 复查。'
     if isinstance(plan.get('board_counts'), dict):
@@ -1918,7 +1928,6 @@ def _batch_upsert_master_guests_impl(
 def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
-        instructions=_STATIC_SYSTEM_PROMPT,
         retries=2,
     )
 
@@ -2188,6 +2197,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
 
         has_more = (off + len(out_guests)) < len(matched_raw)
         res_sg: dict[str, Any] = {
+            "as_of": _now_as_of(),
             "total_matched": len(matched_raw),
             "total_active_guests": total_active_guests,
             "staff_count": staff_count,
@@ -2336,16 +2346,19 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         })
         if dedup_hit is not None:
             return dedup_hit
+        raw_mod = _get_module_summary_impl(
+            ctx.deps,
+            module=module,
+            date=date,
+            category=category,
+            include_details=include_details,
+            limit=limit,
+            project_id=project_id,
+        )
+        if isinstance(raw_mod, dict) and "as_of" not in raw_mod:
+            raw_mod["as_of"] = _now_as_of()
         return _cap_tool_payload(
-            _get_module_summary_impl(
-                ctx.deps,
-                module=module,
-                date=date,
-                category=category,
-                include_details=include_details,
-                limit=limit,
-                project_id=project_id,
-            ),
+            raw_mod,
             hint="请传 date 筛选或保持 include_details=False",
         )
 
@@ -2757,6 +2770,114 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         }
 
     @agent.tool
+    def get_project_change_log(
+        ctx: RunContext[WorkdeskAgentDeps],
+        module: str = "",
+        status: str = "",
+        limit: int = 20,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """只读查询本项目最近的业务变更审计日志（包含操作者、时间、模块、动作、对象与字段变更摘要；不含其他会话对话原文）。
+        - module 可选: ''（全部）, master, rooms, trips, transfers, meals
+        - status 可选: ''（全部）, applied, pending, rejected, rolled_back"""
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, project_id)
+        if err:
+            return {"error": err}
+        mod_f = str(module or "").strip().lower()
+        st_f = str(status or "").strip().lower()
+        lim = max(1, min(int(limit or 20), 50))
+        dedup_hit = _check_read_dedup(deps, "get_project_change_log", {
+            "project_id": pid, "module": mod_f, "status": st_f, "limit": lim,
+        })
+        if dedup_hit is not None:
+            return dedup_hit
+
+        entries: list[dict[str, Any]] = []
+        try:
+            svc = BusinessService(deps.storage)
+            plans = svc.feed(pid, account=deps.account, is_admin=deps.is_admin)
+            for p_item in plans or []:
+                if not isinstance(p_item, dict):
+                    continue
+                pm = str(p_item.get("module") or "").lower()
+                ps = str(p_item.get("status") or "").lower()
+                if mod_f and pm != mod_f:
+                    continue
+                if st_f and ps != st_f:
+                    continue
+                raw_diffs = p_item.get("diffs") or []
+                diff_briefs: list[str] = []
+                for d in raw_diffs[:6]:
+                    if not isinstance(d, dict):
+                        continue
+                    g_lbl = str(d.get("name") or d.get("guest_id") or d.get("target") or "").strip()
+                    ch_list = d.get("changes") or d.get("fields") or []
+                    if isinstance(ch_list, list) and ch_list:
+                        f_names = [str(c.get("label") or c.get("field") or c) if isinstance(c, dict) else str(c) for c in ch_list[:4]]
+                        diff_briefs.append(f"{g_lbl}({','.join(f_names)})" if g_lbl else ",".join(f_names))
+                    elif g_lbl:
+                        diff_briefs.append(g_lbl)
+                ts_val = int(p_item.get("executed_at") or p_item.get("created_at") or 0)
+                ts_str = datetime.fromtimestamp(ts_val, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") if ts_val else ""
+                entries.append({
+                    "_ts": ts_val,
+                    "time": ts_str,
+                    "source": "business_plan",
+                    "plan_id": str(p_item.get("id") or ""),
+                    "actor": str(p_item.get("owner_name") or p_item.get("owner") or ""),
+                    "module": pm,
+                    "action": str(p_item.get("kind") or p_item.get("action") or ""),
+                    "status": ps,
+                    "requires_review": bool(p_item.get("requires_review")),
+                    "review_reasons": list(p_item.get("review_reasons") or []),
+                    "affected_count": len(raw_diffs),
+                    "summary": str(p_item.get("summary") or "")[:160],
+                    "targets": diff_briefs,
+                })
+        except Exception:
+            pass
+
+        if deps.chat_store is not None and hasattr(deps.chat_store, "list_change_requests"):
+            try:
+                crs = deps.chat_store.list_change_requests(project_id=pid, limit=30)
+                for cr in crs or []:
+                    if not isinstance(cr, dict):
+                        continue
+                    crs_st = str(cr.get("status") or "").lower()
+                    if st_f and crs_st != st_f:
+                        continue
+                    aff = [str(m).lower() for m in (cr.get("affected_modules") or [])]
+                    if mod_f and mod_f not in aff:
+                        continue
+                    ts_val = int(cr.get("updated_at") or cr.get("created_at") or 0)
+                    ts_str = datetime.fromtimestamp(ts_val, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") if ts_val else ""
+                    entries.append({
+                        "_ts": ts_val,
+                        "time": ts_str,
+                        "source": "change_request",
+                        "req_id": str(cr.get("req_id") or ""),
+                        "actor": str(cr.get("proposer_name") or ""),
+                        "module": ",".join(aff) or "master",
+                        "action": f"propose({cr.get('impact_level') or 'L1'})",
+                        "status": crs_st,
+                        "target": str(cr.get("target_entity") or ""),
+                        "summary": str(cr.get("summary") or "")[:160],
+                    })
+            except Exception:
+                pass
+
+        entries.sort(key=lambda x: x.get("_ts", 0), reverse=True)
+        cleaned = [{k: v for k, v in e.items() if k != "_ts"} for e in entries[:lim]]
+        return {
+            "as_of": _now_as_of(),
+            "project_id": pid,
+            "total": len(entries),
+            "showing": len(cleaned),
+            "changes": cleaned,
+        }
+
+    @agent.tool
     def read_chat_attachment(
         ctx: RunContext[WorkdeskAgentDeps],
         filename: str = "",
@@ -2881,7 +3002,19 @@ def _build_runtime_instructions(
     effort: str,
     project_context: str,
 ) -> str:
-    lines = [_STATIC_SYSTEM_PROMPT, "【当前服务端能力清单】" + json.dumps(capabilities(deps.account, is_admin=deps.is_admin), ensure_ascii=False)]
+    raw_caps = capabilities(deps.account, is_admin=deps.is_admin)
+    cap_view = {
+        "actions": raw_caps.get("actions") or [],
+        "projects_scope": raw_caps.get("projects") or "all（不限项目，当前会话绑定本项目）",
+        "hotels_scope": raw_caps.get("hotels") or "all（不限酒店）",
+        "readonly_boundaries": [
+            "酒店主档配置（新建/改名/删除酒店及修改地址）仅限管理员在前端页面维护，Agent 只读；如遇此类需求请通过 propose_change_request 发送协同建议",
+            "不读取其他会话的聊天原文（如需核查项目近期谁改了什么，请调用只读工具 get_project_change_log）",
+            "严格绑定当前项目，不跨项目读写",
+        ],
+        "review_triggers": "删除/移出人员、覆盖已有住宿安排、跨封账日调整、单次批量超阈值或存在冲突会触发人工审核(requires_review=True)，返回体顶层 review_reasons 会给出具体原因。",
+    }
+    lines = [_STATIC_SYSTEM_PROMPT, "【当前服务端能力与边界清单】" + json.dumps(cap_view, ensure_ascii=False)]
     if effort == "deep":
         lines.append("当前推理强度：深度。请仔细核对跨模块影响、依赖风险与边界条件。")
     elif effort == "fast":
