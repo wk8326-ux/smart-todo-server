@@ -112,6 +112,8 @@ class ChatStore:
                     conn.execute("ALTER TABLE chat_threads ADD COLUMN summary_text TEXT NOT NULL DEFAULT ''")
                 if "summary_msg_count" not in t_cols:
                     conn.execute("ALTER TABLE chat_threads ADD COLUMN summary_msg_count INTEGER NOT NULL DEFAULT 0")
+                if "archived" not in t_cols:
+                    conn.execute("ALTER TABLE chat_threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS token_usage_logs (
@@ -353,6 +355,7 @@ class ChatStore:
         scope: str = "",
         project_id: str = "",
         limit: int = 80,
+        include_archived: bool = False,
     ) -> list[dict[str, Any]]:
         oid = str(owner_account_id or "").strip()
         if not oid:
@@ -360,6 +363,8 @@ class ChatStore:
         lim = max(1, min(200, int(limit or 80)))
         clauses = ["owner_account_id = ?"]
         params: list[Any] = [oid]
+        if not include_archived:
+            clauses.append("COALESCE(archived, 0) = 0")
         if scope in VALID_SCOPES:
             clauses.append("scope = ?")
             params.append(scope)
@@ -381,6 +386,7 @@ class ChatStore:
         title: str | None = None,
         model: str | None = None,
         effort: str | None = None,
+        archived: bool | None = None,
     ) -> dict[str, Any] | None:
         tid = str(thread_id or "").strip()
         oid = str(owner_account_id or "").strip()
@@ -397,6 +403,9 @@ class ChatStore:
         if effort is not None and effort in VALID_EFFORTS:
             updates.append("effort = ?")
             params.append(effort)
+        if archived is not None:
+            updates.append("archived = ?")
+            params.append(1 if bool(archived) else 0)
         if not updates:
             return self.get_thread(tid, owner_account_id=oid)
         updates.append("updated_at = ?")

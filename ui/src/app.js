@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, getMasterColOrder, saveMasterColOrder, resetMasterColOrder, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, clearChatThreadUnread, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, markChatThreadUnread, renderMarkdownLite, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, getMasterColOrder, saveMasterColOrder, resetMasterColOrder, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -210,7 +210,7 @@ function render() {
     return;
   }
 
-  const scrollSelectors = ['.rm2-canvas', '.rm2-pool-list', '.lg-table-scroll', '.main-canvas'];
+  const scrollSelectors = ['.rm2-canvas', '.rm2-pool-list', '.lg-table-scroll', '.main-canvas', '.chat-stream'];
   if (navigationReady) writeLocal(accountStorageKey(state.auth, 'navigation'), {activeView:state.activeView,activeProjectId:state.activeProjectId,projectSubTab:state.projectSubTab});
   if (navigationReady) {
     const url = new URL(window.location.href);
@@ -283,6 +283,15 @@ function render() {
       el.scrollTop = top;
       el.scrollLeft = left;
     }
+  }
+
+  const chatBox = document.getElementById('chatStream');
+  if (chatBox && !chatBox.dataset.scrollBound) {
+    chatBox.dataset.scrollBound = '1';
+    chatBox.addEventListener('scroll', syncChatScrollBottomBtn, { passive: true });
+  }
+  if (chatBox) {
+    requestAnimationFrame(syncChatScrollBottomBtn);
   }
 }
 
@@ -771,6 +780,10 @@ document.addEventListener('click', async (ev) => {
     }
     if (state.masterColFilterOpen && !ev.target?.closest?.('.mv-th-filterable')) {
       state.masterColFilterOpen = null;
+      render();
+    }
+    if (state.chat?.openThreadMenuId && !ev.target?.closest?.('.sb-thread-tail')) {
+      state.chat.openThreadMenuId = '';
       render();
     }
     if (state.roomPoolFilterOpen && !ev.target?.closest?.('.rm2-filter-wrap, .rm2-pool-filter-wrap, .rm2-pool-funnel-btn')) {
@@ -1622,6 +1635,8 @@ document.addEventListener('click', async (ev) => {
       const found = (state.chat.threads || []).find((t) => t.thread_id === thid);
       state.activeView = 'chat';
       state.chat.activeThreadId = thid;
+      clearChatThreadUnread(thid);
+      state.chat.openThreadMenuId = '';
       if (found) {
         state.chat.activeScope = found.scope || 'ephemeral';
         state.chat.activeProjectId = found.project_id || '';
@@ -1637,13 +1652,37 @@ document.addEventListener('click', async (ev) => {
       state.chat.error = '';
       state.mobileNavOpen = false;
       render();
+      requestAnimationFrame(() => scrollChatToBottom(false));
       loadChatMessages(thid);
       break;
     }
 
-    case 'chat-delete-thread': {
+    case 'chat-toggle-thread-menu': {
+      ev.stopPropagation();
       const thid = target.getAttribute('data-thread-id') || '';
+      state.chat.openThreadMenuId = (state.chat.openThreadMenuId === thid) ? '' : thid;
+      render();
+      break;
+    }
+
+    case 'chat-archive-thread': {
+      ev.stopPropagation();
+      const thid = target.getAttribute('data-thread-id') || '';
+      state.chat.openThreadMenuId = '';
+      if (thid) archiveChatThread(thid);
+      break;
+    }
+
+    case 'chat-delete-thread': {
+      ev.stopPropagation();
+      const thid = target.getAttribute('data-thread-id') || '';
+      state.chat.openThreadMenuId = '';
       if (thid) deleteChatThread(thid);
+      break;
+    }
+
+    case 'chat-scroll-bottom': {
+      scrollChatToBottom(true);
       break;
     }
 
@@ -9132,6 +9171,31 @@ async function loadChatThreads() {
   } catch (_) {}
 }
 
+function isChatNearBottom(threshold = 130) {
+  const box = document.getElementById('chatStream');
+  if (!box) return true;
+  return (box.scrollHeight - box.scrollTop - box.clientHeight) <= threshold;
+}
+
+function syncChatScrollBottomBtn() {
+  const box = document.getElementById('chatStream');
+  const btn = document.getElementById('chatScrollBottomBtn');
+  if (!box || !btn) return;
+  const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
+  btn.classList.toggle('is-visible', dist > 100);
+}
+
+function scrollChatToBottom(smooth = false) {
+  const box = document.getElementById('chatStream');
+  if (!box) return;
+  if (smooth && typeof box.scrollTo === 'function') {
+    box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+  } else {
+    box.scrollTop = box.scrollHeight;
+  }
+  syncChatScrollBottomBtn();
+}
+
 async function loadChatMessages(threadId) {
   if (!threadId || !state.isStandaloneWeb) return;
   try {
@@ -9139,10 +9203,44 @@ async function loadChatMessages(threadId) {
     if (!resp.ok) return;
     const data = await resp.json();
     state.chat.messagesByThread[threadId] = Array.isArray(data.messages) ? data.messages : [];
+    if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
+      clearChatThreadUnread(threadId);
+    }
     render();
-    const box = document.getElementById('chatStream');
-    if (box) box.scrollTop = box.scrollHeight;
+    if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
+      requestAnimationFrame(() => scrollChatToBottom(false));
+      setTimeout(() => {
+        if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
+          scrollChatToBottom(false);
+        }
+      }, 60);
+    }
   } catch (_) {}
+}
+
+async function archiveChatThread(threadId) {
+  try {
+    const resp = await fetch('/api/chat/thread/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ thread_id: threadId, archived: true }),
+    });
+    if (!resp.ok) {
+      const e = await resp.json().catch(() => ({}));
+      showToast(e.error || '归档会话失败', 'alert');
+      return;
+    }
+    state.chat.threads = (state.chat.threads || []).filter((t) => t.thread_id !== threadId);
+    clearChatThreadUnread(threadId);
+    if (state.chat.activeThreadId === threadId) {
+      state.chat.activeThreadId = '';
+    }
+    render();
+    showToast('会话已归档', 'check');
+  } catch (err) {
+    showToast(err?.message || '归档会话失败', 'alert');
+  }
 }
 
 async function deleteChatThread(threadId) {
@@ -9160,6 +9258,7 @@ async function deleteChatThread(threadId) {
     }
     state.chat.threads = (state.chat.threads || []).filter((t) => t.thread_id !== threadId);
     delete state.chat.messagesByThread[threadId];
+    clearChatThreadUnread(threadId);
     if (state.chat.activeThreadId === threadId) {
       state.chat.activeThreadId = '';
     }
@@ -9171,7 +9270,11 @@ async function deleteChatThread(threadId) {
 }
 
 async function sendChatMessage() {
-  if (state.chat.sending) return;
+  if (!state.chat.runningThreads) state.chat.runningThreads = {};
+  const initThreadId = state.chat.activeThreadId || '';
+  if (initThreadId && state.chat.runningThreads[initThreadId]) return;
+  if (!initThreadId && state.chat.pendingRunKey && state.chat.runningThreads[state.chat.pendingRunKey]) return;
+
   const content = String(state.chat.draftText || '').trim();
   const attachments = Array.isArray(state.chat.attachments) ? [...state.chat.attachments] : [];
   if (!content && attachments.length === 0) return;
@@ -9196,6 +9299,12 @@ async function sendChatMessage() {
   };
 
   const startedAt = Date.now();
+  let streamTid = initThreadId;
+  let runKey = initThreadId || `_pending_${startedAt}`;
+  const runObj = { startedAt, streamText: '', streamTools: [] };
+  state.chat.runningThreads[runKey] = runObj;
+  if (!initThreadId) state.chat.pendingRunKey = runKey;
+
   state.chat.sending = true;
   state.chat.sendingStartedAt = startedAt;
   state.chat.error = '';
@@ -9203,32 +9312,78 @@ async function sendChatMessage() {
   state.chat.streamTools = [];
   state.chat.plusMenuOpen = false;
   render();
+  requestAnimationFrame(() => scrollChatToBottom(false));
+
+  const isViewingThisStream = () => (
+    state.activeView === 'chat'
+    && (streamTid ? state.chat.activeThreadId === streamTid : !state.chat.activeThreadId)
+  );
 
   const elapsedTimer = setInterval(() => {
+    if (!isViewingThisStream()) return;
     const el = document.getElementById('chatLiveElapsed');
     if (el) {
       el.textContent = `${Math.max(0, (Date.now() - startedAt) / 1000).toFixed(1)}s`;
     }
   }, 200);
 
-  const scrollBottom = () => {
-    const box = document.getElementById('chatStream');
-    if (box) box.scrollTop = box.scrollHeight;
+  let rafId = 0;
+  const paintStreamDelta = () => {
+    rafId = 0;
+    if (!isViewingThisStream()) return;
+    const bodyEl = document.getElementById('chatLiveStreamBody');
+    const wasNearBottom = isChatNearBottom(140);
+    if (!bodyEl) {
+      render();
+      if (wasNearBottom) requestAnimationFrame(() => scrollChatToBottom(false));
+      return;
+    }
+    bodyEl.style.display = '';
+    bodyEl.innerHTML = renderMarkdownLite(runObj.streamText);
+    const bubbleEl = document.getElementById('chatLiveBubble');
+    if (bubbleEl) {
+      bubbleEl.classList.remove('chat-thinking');
+      bubbleEl.classList.add('is-streaming-bubble');
+    }
+    const shimmerEl = document.getElementById('chatLiveShimmer');
+    if (shimmerEl) shimmerEl.remove();
+    const stageEl = document.getElementById('chatLiveStageLabel');
+    if (stageEl) stageEl.textContent = '正在生成回复…';
+    if (wasNearBottom) {
+      scrollChatToBottom(false);
+    } else {
+      syncChatScrollBottomBtn();
+    }
   };
+  const scheduleStreamPaint = () => {
+    if (!rafId) rafId = requestAnimationFrame(paintStreamDelta);
+  };
+
   let metaApplied = false;
   let finalApplied = false;
 
   const applyThreadAndUser = (thr, userMsg) => {
     if (!thr || !thr.thread_id) return;
-    state.chat.activeThreadId = thr.thread_id;
-    const idx = state.chat.threads.findIndex((t) => t.thread_id === thr.thread_id);
+    const newTid = thr.thread_id;
+    if (runKey !== newTid) {
+      delete state.chat.runningThreads[runKey];
+      if (state.chat.pendingRunKey === runKey) state.chat.pendingRunKey = '';
+      runKey = newTid;
+      state.chat.runningThreads[runKey] = runObj;
+    }
+    const shouldFollow = (!streamTid && !state.chat.activeThreadId) || (state.chat.activeThreadId === streamTid);
+    streamTid = newTid;
+    if (shouldFollow && state.activeView === 'chat') {
+      state.chat.activeThreadId = newTid;
+    }
+    const idx = state.chat.threads.findIndex((t) => t.thread_id === newTid);
     if (idx >= 0) state.chat.threads.splice(idx, 1);
     state.chat.threads.unshift(thr);
-    const list = state.chat.messagesByThread[thr.thread_id] || [];
+    const list = state.chat.messagesByThread[newTid] || [];
     if (userMsg && !list.some((m) => m.msg_id === userMsg.msg_id)) {
       list.push(userMsg);
     }
-    state.chat.messagesByThread[thr.thread_id] = list;
+    state.chat.messagesByThread[newTid] = list;
     state.chat.draftText = '';
     state.chat.attachments = [];
   };
@@ -9239,7 +9394,7 @@ async function sendChatMessage() {
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       credentials: 'same-origin',
       body: JSON.stringify({
-        thread_id: state.chat.activeThreadId || '',
+        thread_id: initThreadId,
         scope: state.chat.activeScope || 'ephemeral',
         project_id: state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '',
         content,
@@ -9259,6 +9414,9 @@ async function sendChatMessage() {
       applyThreadAndUser(data.thread, data.user_message);
       if (data.thread?.thread_id && data.assistant_message) {
         state.chat.messagesByThread[data.thread.thread_id].push(data.assistant_message);
+        if (state.activeView !== 'chat' || state.chat.activeThreadId !== data.thread.thread_id) {
+          markChatThreadUnread(data.thread.thread_id);
+        }
       }
       finalApplied = true;
       return;
@@ -9267,7 +9425,6 @@ async function sendChatMessage() {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
-    let lastRenderTs = 0;
 
     const handleSseEvent = (evName, rawData) => {
       let payload = {};
@@ -9280,24 +9437,29 @@ async function sendChatMessage() {
         applyThreadAndUser(payload.thread, payload.user_message);
         metaApplied = true;
         render();
-        scrollBottom();
+        if (isViewingThisStream()) requestAnimationFrame(() => scrollChatToBottom(false));
       } else if (evName === 'tool_start') {
         const t = String(payload.tool || '');
-        state.chat.streamTools.push({ tool: t, label: toolLabels[t] || t, done: false });
-        render();
-        scrollBottom();
+        runObj.streamTools.push({ tool: t, label: toolLabels[t] || t, done: false });
+        if (isViewingThisStream()) {
+          const near = isChatNearBottom(140);
+          render();
+          if (near) requestAnimationFrame(() => scrollChatToBottom(false));
+        }
       } else if (evName === 'tool_done') {
         const t = String(payload.tool || '');
-        const found = [...state.chat.streamTools].reverse().find((x) => x.tool === t && !x.done);
+        const found = [...runObj.streamTools].reverse().find((x) => x.tool === t && !x.done);
         if (found) found.done = true;
-        render();
-      } else if (evName === 'delta') {
-        state.chat.streamText += String(payload.text || '');
-        const now = Date.now();
-        if (now - lastRenderTs > 45) {
-          lastRenderTs = now;
+        if (isViewingThisStream()) {
+          const near = isChatNearBottom(140);
           render();
-          scrollBottom();
+          if (near) requestAnimationFrame(() => scrollChatToBottom(false));
+        }
+      } else if (evName === 'delta') {
+        runObj.streamText += String(payload.text || '');
+        if (isViewingThisStream()) {
+          state.chat.streamText = runObj.streamText;
+          scheduleStreamPaint();
         }
       } else if (evName === 'done') {
         if (!metaApplied) applyThreadAndUser(payload.thread, payload.user_message);
@@ -9305,13 +9467,16 @@ async function sendChatMessage() {
           const idx = state.chat.threads.findIndex((t) => t.thread_id === payload.thread.thread_id);
           if (idx >= 0) state.chat.threads[idx] = payload.thread;
         }
-        const tid = payload.thread?.thread_id || state.chat.activeThreadId;
+        const tid = payload.thread?.thread_id || streamTid;
         if (tid && payload.assistant_message) {
           const list = state.chat.messagesByThread[tid] || [];
           if (!list.some((m) => m.msg_id === payload.assistant_message.msg_id)) {
             list.push(payload.assistant_message);
           }
           state.chat.messagesByThread[tid] = list;
+          if (state.activeView !== 'chat' || state.chat.activeThreadId !== tid) {
+            markChatThreadUnread(tid);
+          }
           const tcs = Array.isArray(payload.assistant_message.tool_calls) ? payload.assistant_message.tool_calls : [];
           const projId = payload.thread?.project_id || state.chat.activeProjectId || '';
           if (projId && tcs.some((x) => x && (x.kind === 'master_upsert' || x.kind === 'master_remove' || x.kind === 'change_request' || x.kind === 'business_plan'))) {
@@ -9325,13 +9490,9 @@ async function sendChatMessage() {
       }
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const blocks = buf.split('\n\n');
-      buf = blocks.pop() || '';
+    const dispatchBlocks = (blocks) => {
       for (const blk of blocks) {
+        if (!blk || !blk.trim()) continue;
         let evName = 'message';
         const dataLines = [];
         for (const line of blk.split(/\r?\n/)) {
@@ -9342,29 +9503,59 @@ async function sendChatMessage() {
           handleSseEvent(evName, dataLines.join('\n'));
         }
       }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buf += decoder.decode();
+        if (buf.trim()) {
+          dispatchBlocks(buf.split(/\r?\n\r?\n/));
+          buf = '';
+        }
+        break;
+      }
+      buf += decoder.decode(value, { stream: true });
+      const blocks = buf.split(/\r?\n\r?\n/);
+      buf = blocks.pop() || '';
+      dispatchBlocks(blocks);
     }
-    if (!finalApplied && state.chat.activeThreadId) {
-      await recoverChatReply(state.chat.activeThreadId);
+    if (!finalApplied && streamTid) {
+      const recovered = await recoverChatReply(streamTid);
+      if (recovered && (state.activeView !== 'chat' || state.chat.activeThreadId !== streamTid)) {
+        markChatThreadUnread(streamTid);
+      }
     }
   } catch (err) {
-    const tid = state.chat.activeThreadId || '';
+    const tid = streamTid || '';
     if (tid && !finalApplied) {
       const recovered = await recoverChatReply(tid);
-      if (!recovered) {
+      if (recovered) {
+        if (state.activeView !== 'chat' || state.chat.activeThreadId !== tid) {
+          markChatThreadUnread(tid);
+        }
+      } else {
         state.chat.error = '网络波动导致连接中断，后端可能仍在处理，请稍后下拉或点刷新查看回复';
       }
     } else {
       state.chat.error = err?.message || '网络异常，请稍后重试';
     }
   } finally {
+    if (rafId) cancelAnimationFrame(rafId);
     clearInterval(elapsedTimer);
-    state.chat.sending = false;
+    const shouldScrollAfter = isViewingThisStream() && isChatNearBottom(160);
+    delete state.chat.runningThreads[runKey];
+    if (streamTid) delete state.chat.runningThreads[streamTid];
+    if (state.chat.pendingRunKey === runKey) state.chat.pendingRunKey = '';
+    state.chat.sending = Object.keys(state.chat.runningThreads).length > 0;
     state.chat.recovering = false;
     state.chat.sendingStartedAt = 0;
     state.chat.streamText = '';
     state.chat.streamTools = [];
     render();
-    scrollBottom();
+    if (shouldScrollAfter) {
+      requestAnimationFrame(() => scrollChatToBottom(false));
+    }
   }
 }
 

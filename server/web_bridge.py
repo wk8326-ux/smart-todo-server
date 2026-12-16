@@ -1519,10 +1519,12 @@ class LocalWebBridge:
                             if err_p:
                                 self._send_json({"error": err_p}, status=HTTPStatus.FORBIDDEN)
                                 return
+                        inc_arch = str((qs.get("include_archived") or [""])[0]).strip().lower() in {"1", "true", "yes"}
                         threads = bridge._chat_store.list_threads(
                             owner_account_id=owner_id,
                             scope=sc_q,
                             project_id=pid_q,
+                            include_archived=inc_arch,
                         )
                         rt_cfg = bridge._get_chat_runtime_config()
                         self._send_json({
@@ -2311,6 +2313,7 @@ class LocalWebBridge:
                             title=req_u.get("title"),
                             model=req_u.get("model"),
                             effort=req_u.get("effort"),
+                            archived=req_u.get("archived") if "archived" in req_u else None,
                         )
                         if thr is None:
                             self._send_json({"error": "会话不存在或无权修改"}, status=HTTPStatus.NOT_FOUND)
@@ -2481,10 +2484,15 @@ class LocalWebBridge:
                             self.close_connection = True
                             self.send_response(HTTPStatus.OK)
                             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                            self.send_header("Cache-Control", "no-cache, no-store")
+                            self.send_header("Cache-Control", "no-cache, no-store, no-transform")
                             self.send_header("X-Accel-Buffering", "no")
                             self.send_header("Connection", "close")
                             self.end_headers()
+                            try:
+                                self.wfile.write(b": stream-open\n\n")
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
+                                pass
 
                             sse_disconnected = False
 

@@ -84,10 +84,46 @@ export function renderSidebar() {
   const activeChatId = state.activeView === 'chat' ? state.chat?.activeThreadId : '';
   const activeChatProjId = state.activeView === 'chat' && state.chat?.activeScope === 'project' ? state.chat?.activeProjectId : '';
 
+  const runningMap = state.chat?.runningThreads || {};
+  const unreadMap = state.chat?.unreadThreads || {};
+  const openMenuTid = state.chat?.openThreadMenuId || '';
+  const KEBAB_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="18.5" r="1.8"/></svg>`;
+
+  const renderThreadTail = (tid) => {
+    const isRunning = Boolean(runningMap[tid]);
+    const isUnread = !isRunning && Boolean(unreadMap[tid]) && activeChatId !== tid;
+    const isMenuOpen = openMenuTid === tid;
+    return `
+      <span class="sb-thread-tail ${isRunning ? 'is-running' : ''} ${isUnread ? 'is-unread' : ''} ${isMenuOpen ? 'is-menu-open' : ''}">
+        ${isRunning ? '<span class="sb-thread-spinner" title="Agent 正在回答" aria-label="Agent 正在回答"></span>' : ''}
+        ${isUnread ? '<span class="sb-thread-unread-dot" title="有未查看的回复" aria-label="未读回复"></span>' : ''}
+        <button
+          type="button"
+          class="sb-thread-more-btn ${isMenuOpen ? 'is-open' : ''}"
+          data-action="chat-toggle-thread-menu"
+          data-thread-id="${esc(tid)}"
+          aria-label="会话操作"
+          aria-expanded="${isMenuOpen ? 'true' : 'false'}"
+        >${KEBAB_SVG}</button>
+        ${isMenuOpen ? `
+          <div class="sb-thread-menu" role="menu">
+            <button type="button" class="sb-thread-menu-item" role="menuitem" data-action="chat-archive-thread" data-thread-id="${esc(tid)}">
+              ${icon('archive')}<span>归档会话</span>
+            </button>
+            <button type="button" class="sb-thread-menu-item is-danger" role="menuitem" data-action="chat-delete-thread" data-thread-id="${esc(tid)}">
+              ${icon('trash')}<span>删除会话</span>
+            </button>
+          </div>
+        ` : ''}
+      </span>
+    `;
+  };
+
   const ephemeralRows = ephemeralThreads.slice(0, 12).map((t) => {
     const isSel = activeChatId === t.thread_id;
+    const isMenuOpen = openMenuTid === t.thread_id;
     return `
-      <div class="sb-thread-wrap ${isSel ? 'active' : ''}">
+      <div class="sb-thread-wrap ${isSel ? 'active' : ''} ${isMenuOpen ? 'menu-open' : ''}">
         <button
           type="button"
           class="nav-item sb-thread-row ${isSel ? 'active' : ''}"
@@ -98,16 +134,7 @@ export function renderSidebar() {
           <span class="nav-ico">${icon('messageCircle')}</span>
           <span class="nav-label">${esc(t.title || '新临时对话')}</span>
         </button>
-        <button
-          type="button"
-          class="icon-btn-sm sb-thread-del"
-          data-action="chat-delete-thread"
-          data-thread-id="${esc(t.thread_id)}"
-          data-tip="删除此会话"
-          aria-label="删除会话"
-        >
-          ${icon('trash')}
-        </button>
+        ${renderThreadTail(t.thread_id)}
       </div>
     `;
   }).join('');
@@ -170,8 +197,10 @@ export function renderSidebar() {
                   ${it.badge ? `<span class="sb-sub-badge ${it.warn ? 'is-warn' : ''} tabular">${it.badge}</span>` : ''}
                 </button>
               `).join('')}
-              ${projThreads.slice(0, 4).map((pt) => `
-                <div class="sb-proj-thread-wrap ${activeChatId === pt.thread_id ? 'is-active' : ''}">
+              ${projThreads.slice(0, 4).map((pt) => {
+                const isMenuOpen = openMenuTid === pt.thread_id;
+                return `
+                <div class="sb-proj-thread-wrap ${activeChatId === pt.thread_id ? 'is-active' : ''} ${isMenuOpen ? 'menu-open' : ''}">
                   <button
                     type="button"
                     class="sb-proj-subitem sb-proj-thread-btn ${activeChatId === pt.thread_id ? 'is-active' : ''}"
@@ -182,16 +211,10 @@ export function renderSidebar() {
                     <span class="sb-sub-ico">${icon('messageCircle')}</span>
                     <span class="sb-sub-label">${esc(pt.title || '项目对话')}</span>
                   </button>
-                  <button
-                    type="button"
-                    class="icon-btn-sm sb-thread-del"
-                    data-action="chat-delete-thread"
-                    data-thread-id="${esc(pt.thread_id)}"
-                    data-tip="删除此项目会话"
-                    aria-label="删除项目会话"
-                  >${icon('trash')}</button>
+                  ${renderThreadTail(pt.thread_id)}
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           `;
         })() : ''}

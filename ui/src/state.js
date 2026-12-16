@@ -37,6 +37,40 @@ const _initServerMode = (() => {
   }
 })();
 
+
+const CHAT_UNREAD_KEY = 'zywoo_chat_unread_v1';
+
+function loadChatUnreadThreads() {
+  try {
+    const raw = localStorage.getItem(CHAT_UNREAD_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveChatUnreadThreads() {
+  try {
+    localStorage.setItem(CHAT_UNREAD_KEY, JSON.stringify(state.chat?.unreadThreads || {}));
+  } catch {}
+}
+
+export function markChatThreadUnread(threadId) {
+  const tid = String(threadId || '').trim();
+  if (!tid || !state.chat) return;
+  if (!state.chat.unreadThreads) state.chat.unreadThreads = {};
+  state.chat.unreadThreads[tid] = true;
+  saveChatUnreadThreads();
+}
+
+export function clearChatThreadUnread(threadId) {
+  const tid = String(threadId || '').trim();
+  if (!tid || !state.chat?.unreadThreads || !state.chat.unreadThreads[tid]) return;
+  delete state.chat.unreadThreads[tid];
+  saveChatUnreadThreads();
+}
+
 export const state = {
   tasks: [],
   serverMode: _initServerMode,
@@ -110,6 +144,10 @@ export const state = {
     streamText: '',
     streamTools: [],
     sendingStartedAt: 0,
+    runningThreads: {},
+    pendingRunKey: '',
+    unreadThreads: loadChatUnreadThreads(),
+    openThreadMenuId: '',
     plusMenuOpen: false,
     error: '',
   },

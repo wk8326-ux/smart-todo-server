@@ -45,7 +45,11 @@ export function renderChatView() {
   const curEffort = (activeThread && activeThread.effort) || c.selectedEffort || 'balanced';
   const playbooks = Array.isArray(state.playbooks) ? state.playbooks : [];
   const attachments = Array.isArray(c.attachments) ? c.attachments : [];
-  const canSend = (Boolean((c.draftText || '').trim()) || attachments.length > 0) && !c.sending;
+  const activeRun = activeThread
+    ? (c.runningThreads?.[activeThread.thread_id] || null)
+    : (c.pendingRunKey ? (c.runningThreads?.[c.pendingRunKey] || null) : null);
+  const isThreadSending = Boolean(activeRun);
+  const canSend = (Boolean((c.draftText || '').trim()) || attachments.length > 0) && !isThreadSending;
   const pendingCollab = project
     ? (state.collab?.requestsByProject?.[project.id] || []).filter((r) => r.status === 'pending').length
     : 0;
@@ -116,6 +120,7 @@ export function renderChatView() {
         </div>
       </header>
 
+      <div class="chat-stream-wrap">
       <div class="chat-stream" id="chatStream">
         <div class="chat-stream-inner">
           ${messages.length === 0 ? `
@@ -426,26 +431,27 @@ export function renderChatView() {
                   </article>
                 `;
               }).join('')}
-              ${c.sending ? (() => {
-                const sTools = Array.isArray(c.streamTools) ? c.streamTools : [];
+              ${activeRun ? (() => {
+                const sTools = Array.isArray(activeRun.streamTools) ? activeRun.streamTools : [];
+                const sText = String(activeRun.streamText || '');
                 const activeTool = [...sTools].reverse().find((st) => !st.done);
-                const stageText = c.streamText
+                const stageText = sText
                   ? '正在生成回复…'
                   : (activeTool
                     ? `正在${activeTool.label || activeTool.tool}…`
                     : (sTools.length > 0 ? '正在整理工具结果…' : '正在思考分析…'));
-                const elapsedSec = `${Math.max(0, (Date.now() - (c.sendingStartedAt || Date.now())) / 1000).toFixed(1)}s`;
+                const elapsedSec = `${Math.max(0, (Date.now() - (activeRun.startedAt || Date.now())) / 1000).toFixed(1)}s`;
                 return `
-                <article class="chat-msg is-assistant is-pending">
+                <article class="chat-msg is-assistant is-pending" id="chatLivePendingArticle">
                   <div class="chat-avatar is-ai">${icon('nodeLogo')}</div>
                   <div class="chat-bubble-wrap">
-                    <div class="chat-bubble ${c.streamText ? 'is-streaming-bubble' : 'chat-thinking'}">
+                    <div id="chatLiveBubble" class="chat-bubble ${sText ? 'is-streaming-bubble' : 'chat-thinking'}">
                       <div class="chat-live-status">
                         <span class="chat-live-bars" aria-hidden="true"><span></span><span></span><span></span></span>
-                        <span class="chat-live-label">${esc(stageText)}</span>
+                        <span id="chatLiveStageLabel" class="chat-live-label">${esc(stageText)}</span>
                         <span id="chatLiveElapsed" class="chat-live-timer tabular">${elapsedSec}</span>
                       </div>
-                      ${!c.streamText ? '<div class="chat-live-shimmer" aria-hidden="true"></div>' : ''}
+                      ${!sText ? '<div id="chatLiveShimmer" class="chat-live-shimmer" aria-hidden="true"></div>' : ''}
                       ${sTools.length > 0 ? (() => {
                         const grouped = [];
                         for (const st of sTools) {
@@ -458,7 +464,7 @@ export function renderChatView() {
                           }
                         }
                         return `
-                        <div class="chat-tool-cards" style="margin-top:8px;margin-bottom:${c.streamText ? '10px' : '0'};">
+                        <div class="chat-tool-cards" style="margin-top:8px;margin-bottom:${sText ? '10px' : '0'};">
                           ${grouped.map((st) => `
                             <div class="chat-tool-pill ${st.done ? 'is-done' : 'is-running'}">
                               ${st.done ? '<span class="chat-tool-dot is-done"></span>' : '<span class="chat-tool-spinner" aria-hidden="true"></span>'}
@@ -468,7 +474,7 @@ export function renderChatView() {
                         </div>
                         `;
                       })() : ''}
-                      ${c.streamText ? `<div class="chat-bubble-body is-streaming">${renderMarkdownLite(c.streamText)}</div>` : ''}
+                      <div id="chatLiveStreamBody" class="chat-bubble-body is-streaming" style="${sText ? '' : 'display:none;'}">${sText ? renderMarkdownLite(sText) : ''}</div>
                     </div>
                   </div>
                 </article>
@@ -477,6 +483,17 @@ export function renderChatView() {
             </div>
           `}
         </div>
+      </div>
+      <button
+        type="button"
+        id="chatScrollBottomBtn"
+        class="chat-scroll-bottom-btn"
+        data-action="chat-scroll-bottom"
+        aria-label="滚动到底部"
+        title="滚动到底部"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+      </button>
       </div>
 
       <div class="chat-composer-dock">
@@ -554,7 +571,7 @@ export function renderChatView() {
                 aria-label="发送消息"
                 title="发送 (Enter)"
               >
-                ${c.sending ? '<span class="chat-send-spinner" aria-hidden="true"></span>' : icon('send')}
+                ${isThreadSending ? '<span class="chat-send-spinner" aria-hidden="true"></span>' : icon('send')}
               </button>
             </div>
           </div>
