@@ -988,12 +988,80 @@ export function renderMasterSubView(project) {
       case 'is_staff': return `<td class="lg-nowrap">${Number(x.g.is_staff || 0) === 1 ? '<span class="mv-tag">员工</span>' : '<span class="meta-caption">嘉宾</span>'}</td>`;
       case 'vip_level': return `<td class="lg-nowrap">${x.vipText ? `<span class="mv-tag ${x.isVip ? 'is-vip' : ''}">${esc(x.vipText)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
       case 'inviter': return `<td class="lg-nowrap">${esc(x.g.inviter || '—')}${x.g.inviter_phone ? ` <span class="meta-caption tabular">${esc(x.g.inviter_phone)}</span>` : ''}</td>`;
-      case 'arr_date': return `<td class="tabular lg-nowrap">${esc(x.arrDate || '—')}</td>`;
-      case 'arr_flight': return `<td class="tabular lg-nowrap">${x.arrF ? `<strong>${esc(x.arrF)}</strong>` : '<span class="mv-miss-txt">待补</span>'}</td>`;
-      case 'arr_time': return `<td class="tabular lg-nowrap">${esc(x.arrTime || '—')}</td>`;
-      case 'dep_date': return `<td class="tabular lg-nowrap">${esc(x.depDate || '—')}</td>`;
-      case 'dep_flight': return `<td class="tabular lg-nowrap">${x.depF ? `<strong>${esc(x.depF)}</strong>` : '<span class="meta-caption">—</span>'}</td>`;
-      case 'dep_time': return `<td class="tabular lg-nowrap">${esc(x.depTime || '—')}</td>`;
+      case 'arr_date':
+      case 'arr_flight':
+      case 'arr_time':
+      case 'dep_date':
+      case 'dep_flight':
+      case 'dep_time': {
+        const isDep = key.startsWith('dep_');
+        const kind = key.slice(4);
+        const baseDate = isDep ? x.depDate : x.arrDate;
+        const rawFlight = String((isDep ? x.depF : x.arrF) || '').trim();
+        const rawTime = String((isDep ? x.depTime : x.arrTime) || '').trim();
+        const fSegs = rawFlight ? rawFlight.split(/[/；;]+/).map((s) => s.trim()).filter(Boolean) : [];
+        const tSegs = rawTime ? rawTime.split(/[/；;]+/).map((s) => s.trim()).filter(Boolean) : [];
+        const legCount = Math.max(fSegs.length, tSegs.length, 1);
+        const hasMulti = fSegs.length > 1 || tSegs.length > 1;
+        const _splitDT = (seg) => {
+          const s = String(seg || '').trim();
+          if (!s) return { date: '', time: '' };
+          const fm = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
+          if (fm) return { date: `${fm[1]}-${fm[2].padStart(2, '0')}-${fm[3].padStart(2, '0')}`, time: fm[4].trim() };
+          const sm = s.match(/^(\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
+          if (sm) {
+            const yr = String(baseDate || '').slice(0, 4) || String(new Date().getFullYear());
+            return { date: `${yr}-${sm[1].padStart(2, '0')}-${sm[2].padStart(2, '0')}`, time: sm[3].trim() };
+          }
+          return { date: '', time: s };
+        };
+        const _off = (tStr) => {
+          const s = String(tStr || '').trim();
+          const pm = s.match(/\(\+(\d+)\)/);
+          if (pm) return parseInt(pm[1], 10) || 0;
+          const ms = [...s.matchAll(/(\d{1,2}):(\d{2})/g)];
+          if (ms.length >= 2) {
+            const dM = parseInt(ms[0][1], 10) * 60 + parseInt(ms[0][2], 10);
+            const aM = parseInt(ms[ms.length - 1][1], 10) * 60 + parseInt(ms[ms.length - 1][2], 10);
+            if (aM < dM) return 1;
+          }
+          return 0;
+        };
+        const legs = Array.from({ length: legCount }, (_, idx) => {
+          const sp = _splitDT(tSegs[idx] || '');
+          const off = _off(sp.time);
+          const cleanT = sp.time && !/\(\+\d+\)/.test(sp.time) && off > 0 ? `${sp.time}(+${off})` : sp.time;
+          return {
+            date: sp.date || baseDate || '',
+            flight: fSegs[idx] || '',
+            time: cleanT,
+            off,
+            isPrimary: isDep ? idx === 0 : idx === legCount - 1,
+          };
+        });
+        if (!hasMulti) {
+          const lg = legs[0];
+          if (kind === 'date') {
+            const badge = lg.off > 0 ? `<span class="lg-day-plus">+${lg.off}</span>` : '';
+            return `<td class="tabular lg-nowrap">${esc(lg.date || '—')}${badge}</td>`;
+          }
+          if (kind === 'flight') {
+            return `<td class="tabular lg-nowrap">${lg.flight ? `<strong>${esc(lg.flight)}</strong>` : (isDep ? '<span class="meta-caption">—</span>' : '<span class="mv-miss-txt">待补</span>')}</td>`;
+          }
+          return `<td class="tabular lg-nowrap">${esc(lg.time || '—')}</td>`;
+        }
+        return `<td class="tabular lg-nowrap"><div class="lg-leg-list">${legs.map((lg) => {
+          const cls = lg.isPrimary ? 'is-primary' : 'is-transit';
+          if (kind === 'date') {
+            const badge = lg.off > 0 ? `<span class="lg-day-plus">+${lg.off}</span>` : '';
+            return `<div class="lg-leg-line ${cls}">${esc(lg.date || '—')}${badge}</div>`;
+          }
+          if (kind === 'flight') {
+            return `<div class="lg-leg-line ${cls}">${esc(lg.flight || '—')}</div>`;
+          }
+          return `<div class="lg-leg-line ${cls}">${esc(lg.time || '—')}</div>`;
+        }).join('')}</div></td>`;
+      }
       case 'hotel': return `<td class="lg-nowrap">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</td>`;
       case 'diet': return `<td class="lg-nowrap">${x.diet ? `<span class="mv-tag is-diet">${esc(x.diet)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
       case 'attendance': return `<td class="lg-nowrap">${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : '<span class="meta-caption">正常</span>'}</td>`;
@@ -1456,8 +1524,8 @@ export function renderMasterEditModal() {
         <div class="me-sec-title">去程航班 / 车次</div>
         <div class="me-grid">
           <label class="me-field"><span>去程日期</span><input type="date" class="rm2-input tabular" data-me-field="arr_date" value="${esc(mm.arr_date || '')}" /></label>
-          <label class="me-field"><span>去程航班 / 车次号</span><input type="text" class="rm2-input tabular" data-me-field="arr_flight" value="${esc(mm.arr_flight || '')}" placeholder="如：CZ8949 或 自驾" /></label>
-          <label class="me-field"><span>去程时刻</span><input type="text" class="rm2-input tabular" data-me-field="arr_time" value="${esc(mm.arr_time || '')}" placeholder="如：07:00-11:35" /></label>
+          <label class="me-field"><span>去程航班 / 车次号</span><input type="text" class="rm2-input tabular" data-me-field="arr_flight" value="${esc(mm.arr_flight || '')}" placeholder="单程 CZ8949；联程 CA8383 / MU5613" /></label>
+          <label class="me-field"><span>去程时刻</span><input type="text" class="rm2-input tabular" data-me-field="arr_time" value="${esc(mm.arr_time || '')}" placeholder="07:00-11:35；隔夜联程 12-19 07:40-09:25 / 12-20 08:00-10:25" /></label>
           <label class="me-field"><span>去程航线</span><input type="text" class="rm2-input" data-me-field="arr_route" value="${esc(mm.arr_route || '')}" placeholder="如：北京大兴-黑河" /></label>
         </div>
 
