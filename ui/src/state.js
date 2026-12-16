@@ -128,6 +128,7 @@ export const state = {
     },
   },
   masterRemoveModal: null,
+  masterExportModal: null,
   archivedGuestsModal: null,
   automationModal: {
     loading: false,

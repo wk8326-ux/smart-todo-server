@@ -3191,13 +3191,21 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def get_logistics_board(self, task_id: str, view: str = "overview") -> dict[str, Any]:
         with self._tasks_lock():
-            if self.get_task(task_id) is None:
+            task = self.get_task(task_id)
+            if task is None:
                 raise KeyError(f"Task not found: {task_id}")
+            master_path = self._resolve_master_path(task)
         try:
             self.check_and_sync_master(task_id, force=False)
         except Exception:
             pass
-        return self.logistics.get_board(task_id, view=view)
+        board = self.logistics.get_board(task_id, view=view)
+        if not board.get("master_import_columns") and master_path and Path(master_path).exists():
+            try:
+                board["master_import_columns"] = self.logistics.ensure_master_import_columns(task_id, master_path)
+            except Exception:
+                pass
+        return board
 
     def set_logistics_colors(self, task_id: str, colors: dict[str, str]) -> dict[str, str]:
         with self._tasks_lock():

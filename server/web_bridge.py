@@ -1888,14 +1888,48 @@ class LocalWebBridge:
                         if not _business_admin_session(sess_ex) and isinstance(board_e, dict):
                             board_e = _filter_logistics_board_for_account(board_e, acc_e)
                         spec_e = get_module_spec(mod_e)
-                        cols_e = list(spec_e["required_columns"]) + list(spec_e["optional_columns"])
+                        default_cols = list(spec_e["required_columns"]) + list(spec_e["optional_columns"])
                         if mod_e == "master" and isinstance(board_e, dict):
-                            seen_ce = set(cols_e)
+                            seen_ce = set(default_cols)
                             for ec in (board_e.get("master_extra_columns") or []):
                                 ec_s = str(ec or "").strip()
                                 if ec_s and ec_s not in seen_ce:
                                     seen_ce.add(ec_s)
-                                    cols_e.append(ec_s)
+                                    default_cols.append(ec_s)
+                        preset_e = str((qs.get("preset") or [""])[0]).strip().lower()
+                        cols_param_raw = str((qs.get("columns") or [""])[0]).strip()
+                        col_specs: list[tuple[str, str]] = []
+                        custom_cols_used = False
+                        if cols_param_raw:
+                            try:
+                                parsed_cols = json.loads(cols_param_raw)
+                                if isinstance(parsed_cols, list):
+                                    for item in parsed_cols:
+                                        if isinstance(item, dict):
+                                            ck = str(item.get("key") or "").strip()
+                                            cl = str(item.get("label") or ck).strip()
+                                            if ck:
+                                                col_specs.append((ck, cl or ck))
+                                        elif isinstance(item, str) and item.strip():
+                                            cs = item.strip()
+                                            col_specs.append((cs, cs))
+                                    if col_specs:
+                                        custom_cols_used = True
+                            except Exception:
+                                col_specs = []
+                        if not col_specs:
+                            imp_cols = (board_e.get("master_import_columns") or []) if (mod_e == "master" and isinstance(board_e, dict)) else []
+                            if mod_e == "master" and preset_e != "standard" and isinstance(imp_cols, list) and imp_cols:
+                                for item in imp_cols:
+                                    if isinstance(item, dict) and str(item.get("key") or "").strip():
+                                        ck = str(item.get("key") or "").strip()
+                                        cl = str(item.get("label") or ck).strip()
+                                        col_specs.append((ck, cl or ck))
+                                if col_specs:
+                                    custom_cols_used = True
+                        if not col_specs:
+                            col_specs = [(c, c) for c in default_cols]
+                        col_headers = [lbl for _, lbl in col_specs]
                         rows_e = build_module_sheet_rows(board_e, mod_e)
                         import openpyxl
                         from openpyxl.styles import Font, PatternFill
@@ -1903,40 +1937,40 @@ class LocalWebBridge:
                         wb_e = openpyxl.Workbook()
                         ws_e = wb_e.active
                         ws_e.title = spec_e["label"][:31]
-                        ws_e.append(cols_e)
+                        ws_e.append(col_headers)
                         hdr_font = Font(bold=True)
                         hdr_fill = PatternFill(start_color="EFEFEA", end_color="EFEFEA", fill_type="solid")
-                        for ci in range(1, len(cols_e) + 1):
+                        for ci in range(1, len(col_headers) + 1):
                             cell = ws_e.cell(row=1, column=ci)
                             cell.font = hdr_font
                             cell.fill = hdr_fill
-                        for rr in rows_e:
-                            ws_e.append([rr.get(c, "") for c in cols_e])
+                        for r_idx, rr in enumerate(rows_e, start=1):
+                            ws_e.append([r_idx if ck == "__seq__" else rr.get(ck, "") for ck, _ in col_specs])
                         ws_e.freeze_panes = "A2"
-                        for ci, col_name in enumerate(cols_e, start=1):
+                        for ci, col_name in enumerate(col_headers, start=1):
                             col_letter = get_column_letter(ci)
-                            ws_e.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
+                            ws_e.column_dimensions[col_letter].width = max(10 if col_specs[ci - 1][0] == "__seq__" else 12, min(26, len(col_name) * 2 + 4))
                         # For master export, place any cancelled/removed guests in a separate sheet so main sheet stays 100% clean
                         if mod_e == "master":
                             cancelled_rows_e = build_module_sheet_rows(board_e, "master", only_cancelled=True)
                             if cancelled_rows_e:
                                 ws_c = wb_e.create_sheet(title="已退出_未成行")
-                                ws_c.append(cols_e)
-                                for ci in range(1, len(cols_e) + 1):
+                                ws_c.append(col_headers)
+                                for ci in range(1, len(col_headers) + 1):
                                     cell_c = ws_c.cell(row=1, column=ci)
                                     cell_c.font = hdr_font
                                     cell_c.fill = hdr_fill
-                                for rr in cancelled_rows_e:
-                                    ws_c.append([rr.get(c, "") for c in cols_e])
+                                for r_idx, rr in enumerate(cancelled_rows_e, start=1):
+                                    ws_c.append([r_idx if ck == "__seq__" else rr.get(ck, "") for ck, _ in col_specs])
                                 ws_c.freeze_panes = "A2"
-                                for ci, col_name in enumerate(cols_e, start=1):
+                                for ci, col_name in enumerate(col_headers, start=1):
                                     col_letter = get_column_letter(ci)
-                                    ws_c.column_dimensions[col_letter].width = max(12, min(26, len(col_name) * 2 + 4))
+                                    ws_c.column_dimensions[col_letter].width = max(10 if col_specs[ci - 1][0] == "__seq__" else 12, min(26, len(col_name) * 2 + 4))
                         buf_e = io.BytesIO()
                         wb_e.save(buf_e)
                         xlsx_bytes = buf_e.getvalue()
                         from urllib.parse import quote as _url_quote
-                        fname_e = f"{spec_e['label']}_标准表.xlsx"
+                        fname_e = f"{spec_e['label']}_导出.xlsx" if (mod_e == "master" and custom_cols_used) else f"{spec_e['label']}_标准表.xlsx"
                         self._send_bytes(
                             xlsx_bytes,
                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

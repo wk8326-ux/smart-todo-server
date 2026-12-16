@@ -1316,7 +1316,7 @@ export function renderMasterSubView(project) {
               </div>
             </div>
           </div>
-          <button type="button" class="ui-btn" data-action="sheet-export-standard" data-id="${esc(pid)}" data-module="master" data-tip="下载含原表全部字段的标准 Excel 表格">
+          <button type="button" class="ui-btn" data-action="open-master-export" data-id="${esc(pid)}" data-tip="选择导出列字段与顺序（默认对齐导入原表表头）">
             ${icon('exportUp')}<span>导出</span>
           </button>
           ${canEditMaster ? `
@@ -1576,7 +1576,7 @@ export function renderSheetImportModal() {
       <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
         <div class="meta-caption">推荐流程：先点「下载当前标准表 (.xlsx)」→ 在 Excel 中修改或新增行 → 上传文件做严格字段校验预览 → 确认无误后一键落库（写入前自动备份）。</div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="ui-btn" data-action="sheet-export-standard" data-id="${esc(im.projectId)}" data-module="${esc(im.module)}">
+          <button type="button" class="ui-btn" data-action="sheet-export-standard" data-id="${esc(im.projectId)}" data-module="${esc(im.module)}" data-preset="standard">
             ${icon('exportUp')}<span>下载当前标准表 (.xlsx)</span>
           </button>
           <button type="button" class="ui-btn" data-action="sheet-import-pick-file" ${im.loading ? 'disabled' : ''}>
@@ -1762,6 +1762,201 @@ export function renderMasterRemoveModal() {
         <div class="rm-confirm-actions">
           <button type="button" class="btn-secondary btn-xs" data-action="confirm-master-remove" data-mode="silent" ${rm.busy ? 'disabled' : ''}>${rm.busy ? '处理中…' : '静默移出'}</button>
           <button type="button" class="btn-danger btn-xs" data-action="confirm-master-remove" data-mode="notify" ${rm.busy ? 'disabled' : ''}>${rm.busy ? '处理中…' : '移出并通知'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export const MASTER_EXPORT_STANDARD_COLS = [
+  { key: '__seq__', label: '序号' },
+  { key: '姓名', label: '姓名' },
+  { key: '部门', label: '部门' },
+  { key: '性别', label: '性别' },
+  { key: '手机号', label: '手机号' },
+  { key: '身份证号', label: '身份证号' },
+  { key: '人员类型', label: '人员类型' },
+  { key: '身份/职级', label: '身份/职级' },
+  { key: '邀请人', label: '邀请人' },
+  { key: '邀请人电话', label: '邀请人电话' },
+  { key: '去程日期', label: '去程日期' },
+  { key: '去程航班/车次', label: '去程航班/车次' },
+  { key: '去程时间', label: '去程时间' },
+  { key: '返程日期', label: '返程日期' },
+  { key: '返程航班/车次', label: '返程航班/车次' },
+  { key: '返程时间', label: '返程时间' },
+  { key: '饮食禁忌/备注', label: '饮食禁忌/备注' },
+  { key: '出席状态', label: '出席状态' },
+  { key: '备注', label: '备注' },
+];
+
+const _MASTER_VIEW_KEY_TO_EXPORT = {
+  dept: '部门',
+  gender: '性别',
+  mobile: '手机号',
+  id_card: '身份证号',
+  is_staff: '人员类型',
+  vip_level: '身份/职级',
+  inviter: '邀请人',
+  arr_date: '去程日期',
+  arr_flight: '去程航班/车次',
+  arr_time: '去程时间',
+  dep_date: '返程日期',
+  dep_flight: '返程航班/车次',
+  dep_time: '返程时间',
+  diet: '饮食禁忌/备注',
+  attendance: '出席状态',
+  note: '备注',
+};
+
+export function buildMasterExportCatalog(board) {
+  const catalog = [];
+  const seen = new Set();
+  const add = (key, label, source) => {
+    const k = String(key || '').trim();
+    const l = String(label || k).trim();
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    catalog.push({ key: k, label: l, source });
+  };
+  for (const c of MASTER_EXPORT_STANDARD_COLS) {
+    add(c.key, c.label, 'system');
+  }
+  const extraCols = Array.isArray(board?.master_extra_columns) ? board.master_extra_columns : [];
+  for (const ec of extraCols) {
+    const s = String(ec || '').trim();
+    if (s) add(s, s, 'extra');
+  }
+  const impCols = Array.isArray(board?.master_import_columns) ? board.master_import_columns : [];
+  for (const ic of impCols) {
+    if (ic && ic.key) add(ic.key, ic.label || ic.key, 'import');
+  }
+  return catalog;
+}
+
+export function buildMasterExportPreset(pid, board, preset) {
+  const impCols = Array.isArray(board?.master_import_columns)
+    ? board.master_import_columns
+        .filter((c) => c && String(c.key || '').trim())
+        .map((c) => ({ key: String(c.key).trim(), label: String(c.label || c.key).trim() }))
+    : [];
+  const extraCols = Array.isArray(board?.master_extra_columns)
+    ? board.master_extra_columns.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+
+  if (preset === 'import' && impCols.length > 0) {
+    return impCols;
+  }
+  if (preset === 'view') {
+    const allMasterCols = [
+      ...MASTER_COLUMNS,
+      ...extraCols.map((lbl) => ({ key: `ext:${lbl}`, label: lbl, extraName: lbl })),
+    ];
+    const hidden = state.masterHiddenCols || {};
+    const out = [{ key: '姓名', label: '姓名' }];
+    const seen = new Set(['姓名']);
+    for (const c of allMasterCols) {
+      if (hidden[c.key]) continue;
+      const expKey = c.extraName ? c.extraName : _MASTER_VIEW_KEY_TO_EXPORT[c.key];
+      if (expKey && !seen.has(expKey)) {
+        seen.add(expKey);
+        out.push({ key: expKey, label: expKey });
+      }
+    }
+    return out;
+  }
+  // 'standard' (all wide-table columns + extra columns, excluding __seq__)
+  const out = [];
+  const seen = new Set();
+  for (const c of MASTER_EXPORT_STANDARD_COLS) {
+    if (c.key === '__seq__') continue;
+    seen.add(c.key);
+    out.push({ key: c.key, label: c.label });
+  }
+  for (const ec of extraCols) {
+    if (!seen.has(ec)) {
+      seen.add(ec);
+      out.push({ key: ec, label: ec });
+    }
+  }
+  return out;
+}
+
+export function renderMasterExportModal() {
+  const mx = state.masterExportModal;
+  if (!mx || !mx.open) return '';
+  const board = state.logisticsBoards?.[mx.projectId] || {};
+  const impCols = Array.isArray(board.master_import_columns) ? board.master_import_columns : [];
+  const hasImport = impCols.length > 0;
+  const catalog = buildMasterExportCatalog(board);
+  const selected = Array.isArray(mx.columns) ? mx.columns : [];
+  const selectedKeys = new Set(selected.map((c) => c.key));
+  const unselected = catalog.filter((c) => !selectedKeys.has(c.key));
+  const impLabelByKey = {};
+  for (const ic of impCols) {
+    if (ic && ic.key) impLabelByKey[ic.key] = ic.label || ic.key;
+  }
+
+  return `
+    <div class="modal-backdrop" data-action="close-master-export"></div>
+    <div class="modal-card mexp-modal" role="dialog" aria-modal="true" aria-label="导出汇总表">
+      <div class="modal-head">
+        <h3>导出汇总表 · 自定义列与顺序</h3>
+        <button type="button" class="icon-btn-sm" data-action="close-master-export" aria-label="关闭">${icon('close')}</button>
+      </div>
+      <div class="modal-body mexp-body">
+        <div class="mexp-preset-bar">
+          <span class="mexp-preset-lbl">快捷预设</span>
+          <div class="mexp-preset-btns">
+            ${hasImport ? `
+              <button type="button" class="mexp-preset-btn ${mx.preset === 'import' ? 'is-active' : ''}" data-action="master-export-preset" data-preset="import">
+                导入原表表头（${impCols.length}列）
+              </button>
+            ` : ''}
+            <button type="button" class="mexp-preset-btn ${mx.preset === 'view' ? 'is-active' : ''}" data-action="master-export-preset" data-preset="view">
+              当前显示列
+            </button>
+            <button type="button" class="mexp-preset-btn ${mx.preset === 'standard' ? 'is-active' : ''}" data-action="master-export-preset" data-preset="standard">
+              全部宽表字段
+            </button>
+          </div>
+        </div>
+        ${!hasImport ? `<div class="mexp-hint">当前项目未检测到导入原表表头，已默认采用标准字段；可自由增删和拖拽排序。</div>` : ''}
+        <div class="mexp-section-head">
+          <span>已选导出列（共 ${selected.length} 列 · 支持拖拽或上下微调顺序）</span>
+        </div>
+        <div class="mexp-list" data-mexp-list="1">
+          ${selected.length === 0 ? `<div class="mexp-empty">请至少从下方添加 1 个字段</div>` : selected.map((c, idx) => `
+            <div class="mexp-item" draggable="true" data-mexp-idx="${idx}">
+              <span class="mexp-drag" title="拖拽排序">⋮⋮</span>
+              <span class="mexp-idx tabular">${idx + 1}</span>
+              <span class="mexp-name">${esc(c.label)}</span>
+              ${c.label !== c.key && c.key !== '__seq__' ? `<span class="mexp-mapped">对应：${esc(c.key)}</span>` : ''}
+              <span class="mexp-item-ops">
+                <button type="button" class="mexp-op-btn" data-action="master-export-move" data-idx="${idx}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+                <button type="button" class="mexp-op-btn" data-action="master-export-move" data-idx="${idx}" data-dir="1" ${idx === selected.length - 1 ? 'disabled' : ''} title="下移">↓</button>
+                <button type="button" class="mexp-op-btn is-del" data-action="master-export-remove" data-idx="${idx}" title="移除此列">×</button>
+              </span>
+            </div>
+          `).join('')}
+        </div>
+        <div class="mexp-section-head" style="margin-top:12px;">
+          <span>可追加字段（点击添加到导出列末尾）</span>
+        </div>
+        <div class="mexp-pool">
+          ${unselected.length === 0 ? `<span class="mexp-pool-empty">已包含全部可用字段</span>` : unselected.map((c) => {
+            const lbl = impLabelByKey[c.key] || c.label;
+            return `<button type="button" class="mexp-chip" data-action="master-export-add" data-key="${esc(c.key)}" data-label="${esc(lbl)}">+ ${esc(lbl)}</button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="modal-foot mexp-foot">
+        <span class="mexp-foot-note">已退出/未成行人员将按同样列顺序写入独立分表</span>
+        <div class="mexp-foot-acts">
+          <button type="button" class="btn-secondary btn-sm" data-action="close-master-export">取消</button>
+          <button type="button" class="btn-primary btn-sm" data-action="master-export-download" ${selected.length === 0 ? 'disabled' : ''}>
+            ${icon('exportUp')} <span>导出 Excel（${selected.length} 列）</span>
+          </button>
         </div>
       </div>
     </div>

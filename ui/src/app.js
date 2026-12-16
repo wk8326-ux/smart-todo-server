@@ -4,7 +4,7 @@ import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, fo
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
-import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, renderSheetDrawer } from './views/chat.js';
+import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, renderSheetDrawer, buildMasterExportPreset } from './views/chat.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
@@ -1315,8 +1315,10 @@ document.addEventListener('click', async (ev) => {
     case 'sheet-export-standard': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       const mod = target.getAttribute('data-module') || 'master';
+      const preset = target.getAttribute('data-preset') || '';
       if (!pid) break;
-      const url = `/api/module/sheet/export?project_id=${encodeURIComponent(pid)}&module=${encodeURIComponent(mod)}`;
+      const presetQs = preset ? `&preset=${encodeURIComponent(preset)}` : '';
+      const url = `/api/module/sheet/export?project_id=${encodeURIComponent(pid)}&module=${encodeURIComponent(mod)}${presetQs}`;
       const a = document.createElement('a');
       a.href = url;
       a.download = '';
@@ -1324,6 +1326,96 @@ document.addEventListener('click', async (ev) => {
       a.click();
       a.remove();
       showToast('正在下载标准 Excel 表格（修改后可直接导入回写）', 'check');
+      break;
+    }
+
+    case 'open-master-export': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (!pid) break;
+      const board = state.logisticsBoards?.[pid] || {};
+      const hasImport = Array.isArray(board.master_import_columns) && board.master_import_columns.length > 0;
+      const defaultPreset = hasImport ? 'import' : 'standard';
+      state.masterExportModal = {
+        open: true,
+        projectId: pid,
+        preset: defaultPreset,
+        columns: buildMasterExportPreset(pid, board, defaultPreset),
+      };
+      render();
+      break;
+    }
+
+    case 'close-master-export': {
+      state.masterExportModal = null;
+      render();
+      break;
+    }
+
+    case 'master-export-preset': {
+      const mx = state.masterExportModal;
+      if (!mx) break;
+      const preset = target.getAttribute('data-preset') || 'standard';
+      const board = state.logisticsBoards?.[mx.projectId] || {};
+      mx.preset = preset;
+      mx.columns = buildMasterExportPreset(mx.projectId, board, preset);
+      render();
+      break;
+    }
+
+    case 'master-export-move': {
+      const mx = state.masterExportModal;
+      if (!mx || !Array.isArray(mx.columns)) break;
+      const idx = Number(target.getAttribute('data-idx'));
+      const dir = Number(target.getAttribute('data-dir'));
+      const to = idx + dir;
+      if (Number.isNaN(idx) || Number.isNaN(to) || idx < 0 || to < 0 || idx >= mx.columns.length || to >= mx.columns.length) break;
+      const next = mx.columns.slice();
+      const [moved] = next.splice(idx, 1);
+      next.splice(to, 0, moved);
+      mx.columns = next;
+      mx.preset = 'custom';
+      render();
+      break;
+    }
+
+    case 'master-export-remove': {
+      const mx = state.masterExportModal;
+      if (!mx || !Array.isArray(mx.columns)) break;
+      const idx = Number(target.getAttribute('data-idx'));
+      if (Number.isNaN(idx) || idx < 0 || idx >= mx.columns.length) break;
+      mx.columns = mx.columns.filter((_, i) => i !== idx);
+      mx.preset = 'custom';
+      render();
+      break;
+    }
+
+    case 'master-export-add': {
+      const mx = state.masterExportModal;
+      if (!mx || !Array.isArray(mx.columns)) break;
+      const key = String(target.getAttribute('data-key') || '').trim();
+      const label = String(target.getAttribute('data-label') || key).trim();
+      if (!key || mx.columns.some((c) => c.key === key)) break;
+      mx.columns = [...mx.columns, { key, label }];
+      mx.preset = 'custom';
+      render();
+      break;
+    }
+
+    case 'master-export-download': {
+      const mx = state.masterExportModal;
+      if (!mx || !mx.projectId || !Array.isArray(mx.columns) || mx.columns.length === 0) break;
+      const colsJson = JSON.stringify(mx.columns.map((c) => ({ key: c.key, label: c.label })));
+      const url = `/api/module/sheet/export?project_id=${encodeURIComponent(mx.projectId)}&module=master&columns=${encodeURIComponent(colsJson)}`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      const cnt = mx.columns.length;
+      state.masterExportModal = null;
+      render();
+      showToast(`正在按已选 ${cnt} 列顺序导出汇总表 (.xlsx)`, 'check');
       break;
     }
 
@@ -10020,3 +10112,56 @@ document.addEventListener('mouseout', (ev) => {
     row.classList.remove('is-hover-hit', 'is-hover-dim');
   });
 });
+
+// Master Export Modal: drag-and-drop column reordering
+(() => {
+  let mexpDragIdx = -1;
+  document.addEventListener('dragstart', (ev) => {
+    const item = ev.target?.closest?.('.mexp-item[data-mexp-idx]');
+    if (!item) return;
+    mexpDragIdx = Number(item.getAttribute('data-mexp-idx'));
+    item.classList.add('is-dragging');
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', String(mexpDragIdx));
+    }
+  });
+  document.addEventListener('dragover', (ev) => {
+    if (mexpDragIdx < 0) return;
+    const item = ev.target?.closest?.('.mexp-item[data-mexp-idx]');
+    if (!item) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    document.querySelectorAll('.mexp-item.is-over').forEach((el) => {
+      if (el !== item) el.classList.remove('is-over');
+    });
+    item.classList.add('is-over');
+  });
+  document.addEventListener('drop', (ev) => {
+    if (mexpDragIdx < 0) return;
+    const item = ev.target?.closest?.('.mexp-item[data-mexp-idx]');
+    if (!item) return;
+    ev.preventDefault();
+    const toIdx = Number(item.getAttribute('data-mexp-idx'));
+    const fromIdx = mexpDragIdx;
+    mexpDragIdx = -1;
+    document.querySelectorAll('.mexp-item.is-over, .mexp-item.is-dragging').forEach((el) => {
+      el.classList.remove('is-over', 'is-dragging');
+    });
+    const mx = state.masterExportModal;
+    if (!mx || !Array.isArray(mx.columns) || Number.isNaN(toIdx) || fromIdx === toIdx) return;
+    if (fromIdx < 0 || toIdx < 0 || fromIdx >= mx.columns.length || toIdx >= mx.columns.length) return;
+    const next = mx.columns.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    mx.columns = next;
+    mx.preset = 'custom';
+    render();
+  });
+  document.addEventListener('dragend', () => {
+    mexpDragIdx = -1;
+    document.querySelectorAll('.mexp-item.is-over, .mexp-item.is-dragging').forEach((el) => {
+      el.classList.remove('is-over', 'is-dragging');
+    });
+  });
+})();
