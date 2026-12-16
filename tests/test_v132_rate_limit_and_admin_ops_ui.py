@@ -27,7 +27,7 @@ def _req(port: int, path: str, body=None, headers=None, method: str = "POST"):
 
 
 def test_login_rate_limit_persists_across_restart():
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         data_dir = tmp / "data"

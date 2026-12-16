@@ -87,7 +87,7 @@ def test_session_survives_restart_and_logout_stays_revoked():
 
 
 def test_version_and_modular_styles():
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     html = (ROOT / "dist" / "app.html").read_text(encoding="utf-8")
     assert APP_VERSION in html
     assert "v1.1.62-accounts" not in html

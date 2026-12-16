@@ -125,8 +125,12 @@ def test_guest_upload_and_generic_download_denied(server):
     from unittest.mock import patch
     with patch.object(storage, 'get_lan_account_by_id', return_value=account):
         cookie = 'zywoo_lan_session=' + bridge._sign_session('guest')
-        for purpose in ('master', 'table', 'template', 'stage'):
+        for purpose in ('master', 'table', 'template'):
             assert upload(bridge, cookie, task['id'], purpose=purpose)[0] == 403
+        # Collaborator without AI access is also denied chat staging uploads
+        no_ai_acc = {**account, 'ai_access': 'none'}
+        with patch.object(storage, 'get_lan_account_by_id', return_value=no_ai_acc):
+            assert upload(bridge, cookie, task['id'], purpose='stage')[0] == 403
         assert raw_request(bridge, '/api/download/file?path=x', cookie=cookie, method='GET')[0] == 403
 
 

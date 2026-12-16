@@ -52,7 +52,7 @@ from business_policy import capabilities, require as require_business, room_acti
 from business_policy import dashboard_modules, dashboard_layout
 from domains.dashboard_details import scope_dashboard_board, filter_dashboard_payload
 
-APP_VERSION = "v1.7.0"
+APP_VERSION = "v2.0.0"
 DEFAULT_MAX_UPLOADS_MB = 512
 MAX_CONCURRENT_REQUESTS = 24
 SERVER_MODE_BLOCKED_TOOLS = frozenset({

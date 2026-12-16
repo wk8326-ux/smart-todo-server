@@ -29,7 +29,7 @@ def _req(port: int, path: str, body=None, cookie: str = "", method: str = "POST"
 
 
 def test_desktop_tools_blocked_and_audit_and_metrics():
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     assert "app_open_local_path" in SERVER_MODE_BLOCKED_TOOLS
     assert "app_test_reminder_toast" in SERVER_MODE_BLOCKED_TOOLS
 

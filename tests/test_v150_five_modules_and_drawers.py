@@ -97,7 +97,7 @@ def _http_req(port: int, method: str, path: str, *, cookie: str = "", body: dict
 
 
 def test_five_peer_module_specs() -> None:
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     assert PEER_MODULES == ("master", "trips", "transfers", "rooms", "meals")
     for mod in PEER_MODULES:
         spec = MODULE_SPECS[mod]

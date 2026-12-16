@@ -26,7 +26,7 @@ def _get(port: int, path: str):
 
 
 def test_split_assets_and_version_built():
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     web_html = (ROOT / "dist" / "web.html").read_text(encoding="utf-8")
     assets_dir = ROOT / "dist" / "assets"
     m_js = re.search(r"/assets/(app\.[a-f0-9]+\.js)", web_html)

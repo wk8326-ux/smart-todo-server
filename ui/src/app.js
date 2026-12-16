@@ -1,6 +1,6 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, getMasterColOrder, saveMasterColOrder, resetMasterColOrder, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
@@ -884,6 +884,23 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'master-toggle-all-groups': {
+      const gList = String(target.getAttribute('data-groups') || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const cur = new Set(Array.isArray(state.masterFoldedGroups) ? state.masterFoldedGroups : []);
+      const anyExpanded = gList.some((gid) => !cur.has(gid));
+      if (anyExpanded) {
+        gList.forEach((gid) => cur.add(gid));
+        saveMasterFoldedGroups(Array.from(cur));
+      } else {
+        saveMasterFoldedGroups([]);
+      }
+      render();
+      break;
+    }
+
     case 'master-open-group-config': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       if (!pid) break;
@@ -957,6 +974,7 @@ document.addEventListener('click', async (ev) => {
       const pid = target.getAttribute('data-id') || state.masterGroupConfigOpen?.pid || '';
       if (!pid) break;
       resetMasterColGroupConfig(pid);
+      resetMasterColOrder(pid);
       saveMasterFoldedGroups([]);
       showToast('已恢复默认列组配置', 'success');
       render();
@@ -10163,5 +10181,152 @@ document.addEventListener('mouseout', (ev) => {
     document.querySelectorAll('.mexp-item.is-over, .mexp-item.is-dragging').forEach((el) => {
       el.classList.remove('is-over', 'is-dragging');
     });
+  });
+})();
+
+// Master Table: Excel outline column & group drag-and-drop reordering
+(() => {
+  let mvDrag = null; // { type: 'col' | 'group', id: string, pid: string }
+
+  function getMasterAllColKeys(pid) {
+    const board = state.logisticsBoards?.[pid] || {};
+    const extraColNames = Array.isArray(board.master_extra_columns)
+      ? board.master_extra_columns.map((c) => String(c || '').trim()).filter(Boolean)
+      : [];
+    const coreLabels = new Set(MASTER_COLUMNS.map((c) => c.label));
+    const baseKeys = [
+      ...MASTER_COLUMNS.map((c) => c.key),
+      ...extraColNames.filter((lbl) => !coreLabels.has(lbl)).map((lbl) => `extra:${lbl}`),
+    ];
+    const saved = getMasterColOrder(pid);
+    if (!saved.length) return baseKeys;
+    const baseSet = new Set(baseKeys);
+    const out = [];
+    const seen = new Set();
+    for (const k of saved) {
+      if (baseSet.has(k) && !seen.has(k)) { seen.add(k); out.push(k); }
+    }
+    for (const k of baseKeys) {
+      if (!seen.has(k)) out.push(k);
+    }
+    return out;
+  }
+
+  function clearMvDropUI() {
+    document.querySelectorAll('.mv-drop-before, .mv-drop-after, .mv-is-dragging').forEach((el) => {
+      el.classList.remove('mv-drop-before', 'mv-drop-after', 'mv-is-dragging');
+    });
+  }
+
+  document.addEventListener('dragstart', (ev) => {
+    if (ev.target?.closest?.('.mv-th-filter-btn, .mv-cf-popover, .mv-outline-toggle, .mv-seam-plus-btn, .mv-level-btn')) {
+      ev.preventDefault();
+      return;
+    }
+    const el = ev.target?.closest?.('[data-mv-drag-type][data-mv-drag-id]');
+    if (!el) return;
+    mvDrag = {
+      type: el.getAttribute('data-mv-drag-type'),
+      id: el.getAttribute('data-mv-drag-id'),
+      pid: el.getAttribute('data-id') || state.activeProjectId || '',
+    };
+    el.classList.add('mv-is-dragging');
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', `${mvDrag.type}:${mvDrag.id}`);
+    }
+  });
+
+  document.addEventListener('dragover', (ev) => {
+    if (!mvDrag) return;
+    const target = ev.target?.closest?.('[data-mv-drag-type][data-mv-drag-id]');
+    if (!target) return;
+    const tType = target.getAttribute('data-mv-drag-type');
+    const tId = target.getAttribute('data-mv-drag-id');
+    if (mvDrag.type === 'col' && tType !== 'col') return;
+    if (mvDrag.type === tType && mvDrag.id === tId) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    document.querySelectorAll('.mv-drop-before, .mv-drop-after').forEach((el) => {
+      if (el !== target) el.classList.remove('mv-drop-before', 'mv-drop-after');
+    });
+    const rect = target.getBoundingClientRect();
+    const after = ev.clientX > rect.left + rect.width / 2;
+    target.classList.toggle('mv-drop-after', after);
+    target.classList.toggle('mv-drop-before', !after);
+  });
+
+  document.addEventListener('drop', (ev) => {
+    if (!mvDrag) return;
+    const target = ev.target?.closest?.('[data-mv-drag-type][data-mv-drag-id]');
+    if (!target) { clearMvDropUI(); mvDrag = null; return; }
+    const tType = target.getAttribute('data-mv-drag-type');
+    const tId = target.getAttribute('data-mv-drag-id');
+    if (mvDrag.type === 'col' && tType !== 'col') { clearMvDropUI(); mvDrag = null; return; }
+    ev.preventDefault();
+    const rect = target.getBoundingClientRect();
+    const after = ev.clientX > rect.left + rect.width / 2;
+    const cur = mvDrag;
+    clearMvDropUI();
+    mvDrag = null;
+
+    const pid = cur.pid;
+    if (!pid) return;
+    const order = getMasterAllColKeys(pid);
+    const cfg = cloneMasterGroupConfig(pid);
+    const colMap = cfg.colMap || {};
+
+    if (cur.type === 'col' && tType === 'col') {
+      if (cur.id === tId) return;
+      const fromGrp = colMap[cur.id] || '';
+      const toGrp = colMap[tId] || '';
+      const next = order.filter((k) => k !== cur.id);
+      let idx = next.indexOf(tId);
+      if (idx < 0) return;
+      if (after) idx += 1;
+      next.splice(idx, 0, cur.id);
+      saveMasterColOrder(pid, next);
+
+      if (fromGrp !== toGrp) {
+        const prevK = next[idx - 1];
+        const nextK = next[idx + 1];
+        if (toGrp && prevK && colMap[prevK] === toGrp && nextK && colMap[nextK] === toGrp) {
+          colMap[cur.id] = toGrp;
+          cfg.colMap = colMap;
+          saveMasterColGroupConfig(pid, cfg);
+        } else if (fromGrp) {
+          colMap[cur.id] = '';
+          cfg.colMap = colMap;
+          saveMasterColGroupConfig(pid, cfg);
+          showToast('该列已拖出原分组成为独立列', 'check');
+        }
+      }
+      render();
+    } else if (cur.type === 'group') {
+      if (tType === 'group' && tId === cur.id) return;
+      const movingCols = order.filter((k) => colMap[k] === cur.id);
+      if (!movingCols.length) return;
+      const remaining = order.filter((k) => colMap[k] !== cur.id);
+      let insertIdx = remaining.length;
+      if (tType === 'col') {
+        const ti = remaining.indexOf(tId);
+        if (ti >= 0) insertIdx = after ? ti + 1 : ti;
+      } else if (tType === 'group') {
+        const tCols = remaining.filter((k) => colMap[k] === tId);
+        if (tCols.length) {
+          const anchor = after ? tCols[tCols.length - 1] : tCols[0];
+          const ti = remaining.indexOf(anchor);
+          if (ti >= 0) insertIdx = after ? ti + 1 : ti;
+        }
+      }
+      remaining.splice(insertIdx, 0, ...movingCols);
+      saveMasterColOrder(pid, remaining);
+      render();
+    }
+  });
+
+  document.addEventListener('dragend', () => {
+    clearMvDropUI();
+    mvDrag = null;
   });
 })();

@@ -41,9 +41,9 @@ def test_split_and_rebuild_legs_primary_anchor():
 
 
 def test_system_prompt_contains_multileg_contract():
-    assert "【多段联程航班规范】" in _STATIC_SYSTEM_PROMPT
+    assert "【多段联程与跨天示例】" in _STATIC_SYSTEM_PROMPT
     assert "CN7139 / EU2795" in _STATIC_SYSTEM_PROMPT
-    assert "去程末段、返程首段" in _STATIC_SYSTEM_PROMPT
+    assert "12-19 07:40-09:25 / 12-20 08:00-10:25" in _STATIC_SYSTEM_PROMPT
 
 
 if __name__ == "__main__":

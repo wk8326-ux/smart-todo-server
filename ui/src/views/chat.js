@@ -1,5 +1,5 @@
 import { icon } from '../icons.js';
-import { esc, getMasterColGroupConfig, getProjects, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
+import { esc, getMasterColGroupConfig, getMasterColOrder, getProjects, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
 
 export const MODULE_LABELS = {
   dashboard: '项目态势',
@@ -773,7 +773,24 @@ export function renderMasterSubView(project) {
     .filter((lbl) => !coreLabels.has(lbl))
     .map((lbl) => ({ key: `extra:${lbl}`, label: lbl, extraName: lbl }));
   const rawAllMasterCols = [...MASTER_COLUMNS, ...dynamicExtraCols];
-  const { groups: activeGroups, cols: allMasterCols } = buildEffectiveMasterGroupConfig(pid, rawAllMasterCols);
+  const { groups: activeGroups, cols: groupedMasterCols } = buildEffectiveMasterGroupConfig(pid, rawAllMasterCols);
+  const savedOrder = getMasterColOrder(pid);
+  const allMasterCols = (() => {
+    if (!savedOrder.length) return groupedMasterCols;
+    const byKey = new Map(groupedMasterCols.map((c) => [c.key, c]));
+    const ordered = [];
+    const seen = new Set();
+    for (const k of savedOrder) {
+      if (byKey.has(k) && !seen.has(k)) {
+        seen.add(k);
+        ordered.push(byKey.get(k));
+      }
+    }
+    for (const c of groupedMasterCols) {
+      if (!seen.has(c.key)) ordered.push(c);
+    }
+    return ordered;
+  })();
 
   const colLookup = { name: { key: 'name', label: '姓名' } };
   for (const c of allMasterCols) colLookup[c.key] = c;
@@ -809,28 +826,71 @@ export function renderMasterSubView(project) {
   const visibleCols = allMasterCols.filter((c) => !hiddenSet.has(c.key));
   const colMenuOpen = Boolean(state.masterColMenuOpen);
 
-  // Build renderColumns: replace folded column groups with a single compact inline tag column
-  const renderCols = [];
-  const emittedFolded = new Set();
+  // Build contiguous Excel outline segments from visibleCols + col.group
+  const outlineSegs = [];
+  const groupById = new Map(activeGroups.map((g) => [g.id, g]));
   for (const col of visibleCols) {
-    if (col.group && foldedGroups.has(col.group)) {
-      if (!emittedFolded.has(col.group)) {
-        emittedFolded.add(col.group);
-        const grp = activeGroups.find((g) => g.id === col.group);
-        const groupCols = visibleCols.filter((vc) => vc.group === col.group);
-        renderCols.push({
-          isFoldedGroup: true,
-          groupId: col.group,
-          label: grp?.short || col.group,
-          fullLabel: grp?.label || col.group,
-          count: groupCols.length,
-          groupCols,
+    const gid = col.group && groupById.has(col.group) ? col.group : '';
+    if (gid) {
+      const prev = outlineSegs[outlineSegs.length - 1];
+      if (prev && prev.type === 'group' && prev.groupId === gid) {
+        prev.cols.push(col);
+      } else {
+        const grp = groupById.get(gid);
+        outlineSegs.push({
+          type: 'group',
+          groupId: gid,
+          label: grp?.label || gid,
+          short: grp?.short || grp?.label || gid,
+          collapsed: foldedGroups.has(gid),
+          cols: [col],
         });
       }
     } else {
-      renderCols.push(col);
+      outlineSegs.push({ type: 'col', col });
     }
   }
+
+  // Zero-width collapsed groups attach to adjacent visible column seams
+  const visibleSlots = [];
+  let pendingLeading = [];
+  for (const seg of outlineSegs) {
+    if (seg.type === 'group' && seg.collapsed) {
+      pendingLeading.push(seg);
+    } else {
+      visibleSlots.push({
+        seg,
+        leadingCollapsed: pendingLeading,
+        trailingCollapsed: [],
+      });
+      pendingLeading = [];
+    }
+  }
+  let stickyTrailingCollapsed = [];
+  if (pendingLeading.length > 0) {
+    if (visibleSlots.length > 0) {
+      visibleSlots[visibleSlots.length - 1].trailingCollapsed = pendingLeading;
+    } else {
+      stickyTrailingCollapsed = pendingLeading;
+    }
+  }
+
+  const activeVisibleGroupIds = Array.from(new Set(
+    outlineSegs.filter((s) => s.type === 'group').map((s) => s.groupId)
+  ));
+  const anyGroupExpanded = activeVisibleGroupIds.some((gid) => !foldedGroups.has(gid));
+  const allGroupsCollapsed = activeVisibleGroupIds.length > 0 && !anyGroupExpanded;
+
+  // Crisp stacked-square [-] / [+] SVG icons matching Excel outline boxes
+  const ICON_OUTLINE_COLLAPSE_ALL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="9.5" height="9.5" rx="1.5"/><path d="M5 6.75h3.5"/><path d="M5.5 14h6.5a2 2 0 0 0 2-2V5.5"/></svg>';
+  const ICON_OUTLINE_EXPAND_ALL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="9.5" height="9.5" rx="1.5"/><path d="M5 6.75h3.5M6.75 5v3.5"/><path d="M5.5 14h6.5a2 2 0 0 0 2-2V5.5"/></svg>';
+
+  const renderSeamCluster = (list, side) => {
+    if (!list || list.length === 0) return '';
+    return `<span class="mv-seam-plus-cluster ${side === 'left' ? 'is-left' : 'is-right'}">${list.map((seg) =>
+      `<button type="button" class="mv-seam-plus-btn" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" title="展开「${esc(seg.label)}」（${seg.cols.length} 列）" aria-label="展开${esc(seg.label)}">+</button>`
+    ).join('')}</span>`;
+  };
 
   const openFilterState = state.masterColFilterOpen?.pid === pid ? state.masterColFilterOpen : null;
   const openColKey = openFilterState?.colKey || '';
@@ -909,12 +969,16 @@ export function renderMasterSubView(project) {
     `;
   };
 
-  const renderFilterableTh = (col, extraClass = '') => {
+  const renderFilterableTh = (col, extraClass = '', draggable = false) => {
     const isFiltered = Array.isArray(colFilters[col.key]);
     const isOpen = openColKey === col.key;
+    const dragAttrs = draggable
+      ? `draggable="true" data-mv-drag-type="col" data-mv-drag-id="${esc(col.key)}" data-id="${esc(pid)}"`
+      : '';
     return `
-      <th class="${extraClass} lg-nowrap mv-th-filterable ${isOpen ? 'is-filter-open' : ''}">
+      <th class="${extraClass} ${draggable ? 'mv-col-draggable' : ''} lg-nowrap mv-th-filterable ${isOpen ? 'is-filter-open' : ''}" ${dragAttrs}>
         <div class="mv-th-inner">
+          ${draggable ? '<span class="mv-drag-dots" aria-hidden="true">⋮⋮</span>' : ''}
           <span class="mv-th-lbl">${esc(col.label)}</span>
           <button
             type="button"
@@ -1299,6 +1363,14 @@ export function renderMasterSubView(project) {
               </div>
             </div>
           </div>
+          <button type="button" class="ui-btn" data-action="master-open-group-config" data-id="${esc(pid)}" data-tip="创建或调整 Excel 列分组">
+            ${icon('sliders')}<span>分组</span>
+          </button>
+          ${activeColFilterKeys.length > 0 ? `
+            <button type="button" class="ui-btn is-warn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}" data-tip="清空所有列筛选条件">
+              ${ICON_COL_FILTER}<span>清筛选(${activeColFilterKeys.length})</span>
+            </button>
+          ` : ''}
           <button type="button" class="ui-btn" data-action="open-master-export" data-id="${esc(pid)}" data-tip="选择导出列字段与顺序（默认对齐导入原表表头）">
             ${icon('exportUp')}<span>导出</span>
           </button>
@@ -1321,38 +1393,6 @@ export function renderMasterSubView(project) {
       </section>
 
       <div class="ws-content">
-      <div class="mv-group-bar" aria-label="列组折叠切换">
-        <span class="mv-group-bar-lbl">列组折叠</span>
-        ${activeGroups.map((grp) => {
-          const isFolded = foldedGroups.has(grp.id);
-          const visCnt = visibleCols.filter((c) => c.group === grp.id).length;
-          if (visCnt === 0) return '';
-          return `
-            <button
-              type="button"
-              class="mv-group-pill ${isFolded ? 'is-folded' : ''}"
-              data-action="master-toggle-col-group"
-              data-group="${esc(grp.id)}"
-              title="${isFolded ? `展开${grp.label}（${visCnt} 列）` : `将${grp.label}（${visCnt} 列）折叠为小标签`}"
-            >
-              <span class="mv-group-caret">${isFolded ? '▸' : '▾'}</span>
-              <span>${esc(grp.label)}</span>
-              <span class="mv-group-cnt tabular">${isFolded ? '已折叠' : visCnt}</span>
-            </button>
-          `;
-        }).join('')}
-        ${foldedGroups.size > 0 ? `
-          <button type="button" class="btn-ghost-xs" data-action="master-unfold-all-groups">全部展开</button>
-        ` : ''}
-        <button type="button" class="mv-group-cfg-btn" data-action="master-open-group-config" data-id="${esc(pid)}" title="自定义折叠标签及每个字段的归属">
-          ${icon('sliders')}<span>配置分组</span>
-        </button>
-        ${activeColFilterKeys.length > 0 ? `
-          <button type="button" class="mv-col-filter-clear-pill" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">
-            ${ICON_COL_FILTER}<span>清空列筛选 (${activeColFilterKeys.length})</span>
-          </button>
-        ` : ''}
-      </div>
       <div class="mv-mobile-cards" aria-label="移动端人员卡片列表">
         ${filtered.length === 0 ? `
           <div class="collab-empty">
@@ -1379,26 +1419,89 @@ export function renderMasterSubView(project) {
         ` : `
           <table class="master-table master-full-table">
             <thead>
-              <tr>
-                ${renderFilterableTh(colLookup.name, 'master-sticky-name')}
-                ${renderCols.map((c) => c.isFoldedGroup
-                  ? `<th class="lg-nowrap mv-folded-th"><button type="button" class="mv-th-fold-pill" data-action="master-toggle-col-group" data-group="${esc(c.groupId)}" title="点击展开${esc(c.fullLabel)}（${c.count} 列）">▸ ${esc(c.label)} (${c.count})</button></th>`
-                  : renderFilterableTh(c)
-                ).join('')}
+              ${activeVisibleGroupIds.length > 0 ? `
+                <tr class="mv-outline-row">
+                  <th class="master-sticky-name ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}">
+                    <div class="mv-level-wrap">
+                      <button
+                        type="button"
+                        class="mv-level-btn ${allGroupsCollapsed ? 'is-collapsed-all' : ''}"
+                        data-action="master-toggle-all-groups"
+                        data-id="${esc(pid)}"
+                        data-groups="${esc(activeVisibleGroupIds.join(','))}"
+                        title="${allGroupsCollapsed ? '展开全部列分组' : '折叠全部列分组'}"
+                        aria-label="${allGroupsCollapsed ? '展开全部列分组' : '折叠全部列分组'}"
+                      >${allGroupsCollapsed ? ICON_OUTLINE_EXPAND_ALL : ICON_OUTLINE_COLLAPSE_ALL}</button>
+                    </div>
+                    ${renderSeamCluster(stickyTrailingCollapsed, 'right')}
+                  </th>
+                  ${visibleSlots.map((slot) => {
+                    const { seg, leadingCollapsed, trailingCollapsed } = slot;
+                    const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
+                    if (seg.type === 'col') {
+                      return `<th class="mv-outline-blank ${seamCls}">${renderSeamCluster(leadingCollapsed, 'left')}${renderSeamCluster(trailingCollapsed, 'right')}</th>`;
+                    }
+                    return `<th class="mv-outline-group ${seamCls}" colspan="${seg.cols.length}" draggable="true" data-mv-drag-type="group" data-mv-drag-id="${esc(seg.groupId)}" data-id="${esc(pid)}" title="拖拽横线可整组换位；点击右侧 [-] 折叠「${esc(seg.label)}」">
+                      ${renderSeamCluster(leadingCollapsed, 'left')}
+                      <div class="mv-bracket-wrap">
+                        <span class="mv-bracket-arm-left"></span>
+                        <span class="mv-bracket-label">${esc(seg.label)}</span>
+                        <span class="mv-bracket-arm-right"></span>
+                        <button type="button" class="mv-outline-toggle" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" aria-label="折叠${esc(seg.label)}">−</button>
+                      </div>
+                      ${renderSeamCluster(trailingCollapsed, 'right')}
+                    </th>`;
+                  }).join('')}
+                  <th class="master-sticky-ops mv-outline-ops"></th>
+                </tr>
+              ` : ''}
+              <tr class="mv-header-row">
+                ${renderFilterableTh(colLookup.name, `master-sticky-name ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}`, false)}
+                ${visibleSlots.map((slot) => {
+                  const { seg, leadingCollapsed, trailingCollapsed } = slot;
+                  if (seg.type === 'col') {
+                    const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
+                    return renderFilterableTh(seg.col, seamCls, true);
+                  }
+                  return seg.cols.map((c, idx) => {
+                    const isFirst = idx === 0;
+                    const isLast = idx === seg.cols.length - 1;
+                    const cls = `${isFirst ? 'mv-grp-edge-left' : ''} ${isLast ? 'mv-grp-edge-right' : ''} ${isFirst && leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${isLast && trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
+                    return renderFilterableTh(c, cls, true);
+                  }).join('');
+                }).join('')}
                 <th class="master-sticky-ops" style="text-align:right;">操作</th>
               </tr>
             </thead>
             <tbody>
               ${filtered.slice(0, 300).map((x) => `
                 <tr class="${x.hasConflict ? 'is-conflict-row' : ''} ${x.isCancelled ? 'is-cancelled-row' : ''}">
-                  <td class="master-sticky-name lg-nowrap">
+                  <td class="master-sticky-name lg-nowrap ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}">
                     <div class="mv-name-cell">
                       <strong>${esc(x.g.name || '')}</strong>
                       ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
                       ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
                     </div>
                   </td>
-                  ${renderCols.map((c) => renderCell(c, x)).join('')}
+                  ${visibleSlots.map((slot) => {
+                    const { seg, leadingCollapsed, trailingCollapsed } = slot;
+                    if (seg.type === 'col') {
+                      const rawTd = renderCell(seg.col, x);
+                      const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`.trim();
+                      if (!seamCls) return rawTd;
+                      if (rawTd.includes('class="')) return rawTd.replace('class="', `class="${seamCls} `);
+                      return rawTd.replace('<td', `<td class="${seamCls}"`);
+                    }
+                    return seg.cols.map((c, idx) => {
+                      const isFirst = idx === 0;
+                      const isLast = idx === seg.cols.length - 1;
+                      const edgeCls = `${isFirst ? 'mv-grp-edge-left' : ''} ${isLast ? 'mv-grp-edge-right' : ''} ${isFirst && leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${isLast && trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`.trim();
+                      const rawTd = renderCell(c, x);
+                      if (!edgeCls) return rawTd;
+                      if (rawTd.includes('class="')) return rawTd.replace('class="', `class="${edgeCls} `);
+                      return rawTd.replace('<td', `<td class="${edgeCls}"`);
+                    }).join('');
+                  }).join('')}
                   <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
                     ${canEditMaster && x.isCancelled ? `
                       <button
@@ -1442,7 +1545,7 @@ export function renderMasterSubView(project) {
                     ? `<strong>筛选 ${filtered.length}</strong><span class="meta-caption"> / ${baseTotal} 人</span>`
                     : `<strong>共 ${filtered.length} 人</strong>`}
                 </td>
-                ${renderCols.map((c) => renderFooterCell(c)).join('')}
+                ${visibleSlots.map((slot) => slot.seg.type === 'col' ? renderFooterCell(slot.seg.col) : slot.seg.cols.map((c) => renderFooterCell(c)).join('')).join('')}
                 <td class="master-sticky-ops mv-tfoot-ops lg-nowrap" style="text-align:right;">
                   ${filtered.length > 300 ? '<span class="meta-caption">展示前 300 条</span>' : ''}
                 </td>

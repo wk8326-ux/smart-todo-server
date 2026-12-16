@@ -67,7 +67,7 @@ def test_zero_downtime_hot_backup_preserves_wal_sqlite():
 
 
 def test_agent_job_queue_and_upload_quota():
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         data_dir = tmp / "data"

@@ -833,6 +833,10 @@ def _reconcile_trip_legs(tr: dict[str, Any]) -> list[dict[str, Any]]:
     leg_codes = [str(lg.get("code") or "").strip().upper() for lg in legs if isinstance(lg, dict) and str(lg.get("code") or "").strip()]
     if leg_codes == expected_codes:
         return legs
+    if len(expected_codes) == 1 and len(legs) > 1:
+        prim = next((lg for lg in legs if isinstance(lg, dict) and lg.get("is_primary")), None)
+        if prim and str(prim.get("code") or "").strip().upper() == expected_codes[0]:
+            return legs
     return _rebuild_legs_from_transport(raw_no, trip_date, direction, prev_legs=legs)
 
 def _hash_raw_trip(t_raw: str, n_raw: str, rk_raw: str) -> str:

@@ -78,7 +78,7 @@ def test_budget_blocks_before_model_and_error_text_is_safe(tmp_path):
 
 @pytest.mark.parametrize('failure,code', [
     (httpx.ReadTimeout('secret proxy http://internal:1234 sk-secret'), 'upstream_timeout'),
-    (RuntimeError('secret proxy http://internal:1234 sk-secret'), 'upstream_unavailable'),
+    (RuntimeError('secret proxy http://internal:1234 sk-secret'), 'upstream_error'),
 ])
 def test_failures_close_http_client_and_keep_reservation(tmp_path, failure, code):
     deps, cs = make_deps(tmp_path)
@@ -147,7 +147,7 @@ def test_success_and_compaction_share_owned_client_and_budget(tmp_path):
         return ModelResponse(parts=[TextPart('summary')], usage=RequestUsage(input_tokens=100, output_tokens=10))
     async def stream(messages, info):
         yield 'answer'
-    with patch.object(runtime.httpx, 'AsyncClient', side_effect=factory):
+    with patch.object(runtime.httpx, 'AsyncClient', side_effect=factory), patch.object(runtime, 'COMPACT_TRIGGER_MSGS', 10), patch.object(runtime, 'COMPACT_KEEP_RECENT', 4):
         events = list(runtime.stream_workdesk_agent(
             deps=deps, thread={}, prior_history=[{'role': 'user', 'content': 'history'}] * 12,
             user_prompt='hello', model_override=FunctionModel(fn, stream_function=stream)))
@@ -167,9 +167,10 @@ def test_compaction_cost_can_block_main_model_request(tmp_path):
     async def stream(messages, info):
         chat_calls.append(1)
         yield 'must not happen'
-    events = list(runtime.stream_workdesk_agent(
-        deps=deps, thread={}, prior_history=[{'role':'user','content':'old'}] * 12,
-        user_prompt='hello', model_override=FunctionModel(fn, stream_function=stream)))
+    with patch.object(runtime, 'COMPACT_TRIGGER_MSGS', 10), patch.object(runtime, 'COMPACT_KEEP_RECENT', 4):
+        events = list(runtime.stream_workdesk_agent(
+            deps=deps, thread={}, prior_history=[{'role':'user','content':'old'}] * 12,
+            user_prompt='hello', model_override=FunctionModel(fn, stream_function=stream)))
     assert events[-1]['code'] == 'daily_budget'
     assert not chat_calls
     assert cs.get_token_usage_summary()['totals']['today_tokens'] == 200001
@@ -189,7 +190,7 @@ def test_real_http_disconnect_cancels_worker(tmp_path):
             yield 'late'
         finally:
             stopped.set()
-    with patch.dict('os.environ', {'WORKDESK_SERVER_MODE':'1','WORKDESK_PUBLIC_ORIGIN':'https://test.example'}):
+    with patch.dict('os.environ', {'WORKDESK_SERVER_MODE':'1','WORKDESK_PUBLIC_ORIGIN':'https://test.example'}), patch.object(runtime, 'SSE_HEARTBEAT_SECONDS', 0.1):
         bridge = LocalWebBridge(html, {}, storage=st, data_dir=tmp_path / 'data', preferred_port=0)
         bridge._agent_model_override = FunctionModel(stream_function=stream)
         bridge.start(bind_host='127.0.0.1')

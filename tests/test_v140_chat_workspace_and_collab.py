@@ -92,7 +92,7 @@ def _http_req(port: int, method: str, path: str, *, cookie: str = "", body: dict
 
 
 def test_chat_store_per_user_isolation_and_collab() -> None:
-    assert APP_VERSION.startswith("v1.")
+    assert APP_VERSION.startswith(("v1.", "v2."))
     with tempfile.TemporaryDirectory() as td:
         store = ChatStore(Path(td) / "chat.db")
         t_a = store.create_thread(owner_account_id="u_trip", owner_username="trip_owner", scope="project", project_id="proj_1")
