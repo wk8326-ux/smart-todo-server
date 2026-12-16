@@ -1256,6 +1256,11 @@ export function renderMasterSubView(project) {
               ${icon('paperclip')}<span>导入</span>
             </button>
           ` : ''}
+          ${canEditMaster ? `
+            <button type="button" class="ui-btn" data-action="open-archived-guests" data-id="${esc(pid)}" data-tip="查看已移出人员并支持一键恢复在册">
+              <span>已移出</span>
+            </button>
+          ` : ''}
           ${canCreateMaster ? `
             <button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="" data-tip="直接在汇总表新增人员（权威落库）">
               ${icon('plus')}<span>新增</span>
@@ -1604,6 +1609,41 @@ const COLLAB_ACTION_LABELS = {
   meal: '餐食',
 };
 
+export function renderArchivedGuestsModal() {
+  const am = state.archivedGuestsModal;
+  if (!am || !am.open) return '';
+  const list = Array.isArray(am.guests) ? am.guests : [];
+  return `
+    <div class="modal-backdrop" data-action="close-archived-guests"></div>
+    <div class="modal-card archived-modal" role="dialog" aria-modal="true" aria-label="已移出人员恢复">
+      <div class="modal-head">
+        <h3>已移出名单 · 回收站（${list.length}）</h3>
+        <button type="button" class="icon-btn-sm" data-action="close-archived-guests" aria-label="关闭">${icon('close')}</button>
+      </div>
+      <div class="modal-body archived-modal-body">
+        <p class="rm-confirm-note">误删或重新参会的人员可在此一键恢复在册（同步恢复原去/返程行程；此前释放的房间/接送/餐位需按最新空位重新排期）。</p>
+        ${am.loading ? '<div class="collab-empty">正在加载已移出名单…</div>' : list.length === 0 ? '<div class="collab-empty">当前没有已移出的人员记录。</div>' : `
+          <div class="archived-list">
+            ${list.map((g) => `
+              <div class="archived-row">
+                <div class="archived-info">
+                  <strong>${esc(g.name || g.guest_id)}</strong>
+                  ${g.dept ? `<span class="rm-confirm-dept">${esc(g.dept)}</span>` : ''}
+                  ${Number(g.is_staff) === 1 ? '<span class="rm-confirm-tag">员工</span>' : '<span class="rm-confirm-tag">客户</span>'}
+                  ${g.updated_at ? `<span class="cc-time tabular">${esc(String(g.updated_at).slice(0, 16).replace('T', ' '))}</span>` : ''}
+                </div>
+                <button type="button" class="btn-secondary btn-xs" data-action="restore-archived-guest" data-id="${esc(am.projectId)}" data-gid="${esc(g.guest_id)}" ${am.busyId === g.guest_id ? 'disabled' : ''}>
+                  ${am.busyId === g.guest_id ? '恢复中…' : '恢复在册'}
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+}
+
 export function renderMasterRemoveModal() {
   const rm = state.masterRemoveModal;
   if (!rm || !rm.open) return '';
@@ -1898,6 +1938,8 @@ export function renderCollabSubView(project) {
           const resolvedInfo = justResolved[r.req_id];
           const allDone = isCardDone(r);
           const showForceClose = isPlan && isAdminView && r.status === 'applied' && !allDone;
+          const showRollback = isPlan && isAdminView && r.status === 'applied' && r.can_rollback;
+          const showMoreMenu = showForceClose || showRollback;
 
           const compactChanges = [];
           for (const d of diffs.slice(0, 3)) {
@@ -1927,12 +1969,13 @@ export function renderCollabSubView(project) {
                 </div>
                 <div class="cc-head-right">
                   <span class="cc-time tabular">${fmtTs(r.created_at)}</span>
-                  ${showForceClose ? `
+                  ${showMoreMenu ? `
                     <div class="cc-menu-wrap">
                       <button type="button" class="cc-more-btn" data-action="collab-toggle-menu" data-id="${esc(r.req_id)}" aria-label="更多操作">···</button>
                       ${openMenuId === r.req_id ? `
                         <div class="cc-popover">
-                          <button type="button" class="cc-pop-item" data-action="business-force-close" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}">管理员代结归档</button>
+                          ${showForceClose ? `<button type="button" class="cc-pop-item" data-action="business-force-close" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}">管理员代结归档</button>` : ''}
+                          ${showRollback ? `<button type="button" class="cc-pop-item" data-action="business-rollback" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}">${r.action_type === 'remove' ? '撤销移出并恢复' : '撤销本次变更'}</button>` : ''}
                         </div>
                       ` : ''}
                     </div>

@@ -1046,6 +1046,43 @@ class LocalWebBridge:
                         pass
         return total
 
+    def _cleanup_expired_staged_uploads(self, max_age_days: int | None = None) -> dict[str, int]:
+        if max_age_days is None:
+            try:
+                max_age_days = max(1, int(os.environ.get("WORKDESK_STAGE_TTL_DAYS", "14")))
+            except ValueError:
+                max_age_days = 14
+        cutoff = time.time() - max_age_days * 86400
+        dirs: list[Path] = []
+        if self.storage is not None and getattr(self.storage, "staging_dir", None):
+            dirs.append(Path(self.storage.staging_dir))
+        if self.data_dir is not None:
+            dirs.append(self.data_dir / "uploads" / "staged")
+        seen: set[Path] = set()
+        removed_files = 0
+        freed_bytes = 0
+        for d in dirs:
+            try:
+                rd = d.resolve()
+            except OSError:
+                continue
+            if rd in seen or not rd.exists() or not rd.is_dir():
+                continue
+            seen.add(rd)
+            for f in rd.rglob("*"):
+                if not f.is_file():
+                    continue
+                try:
+                    st = f.stat()
+                    if st.st_mtime < cutoff:
+                        sz = st.st_size
+                        f.unlink()
+                        removed_files += 1
+                        freed_bytes += sz
+                except OSError:
+                    pass
+        return {"removed_files": removed_files, "freed_bytes": freed_bytes, "max_age_days": max_age_days}
+
     def _allow_chat(self, owner_id: str, *, window_sec: int = 60, max_per_user: int = 30) -> bool:
         now = time.monotonic()
         with self._login_lock:
@@ -1370,6 +1407,11 @@ class LocalWebBridge:
                             return
 
                     if parsed.path == "/api/health":
+                        if bridge.server_mode and not self._is_loopback_client():
+                            sess_hl = self._resolve_session()
+                            if not (sess_hl.get("authenticated") and sess_hl.get("is_admin")):
+                                self._send_json({"ok": True})
+                                return
                         self._send_json({
                             "ok": True,
                             "mode": "standalone_web",
@@ -1545,6 +1587,27 @@ class LocalWebBridge:
                         if (sess_cr.get('account') or {}).get('allowed_hotels'):
                             reqs = [r for r in reqs if r.get('impact_level') == 'PLAN']
                         self._send_json({"ok": True, "requests": reqs}, status=200)
+                        return
+
+                    if parsed.path == '/api/master/guests/archived':
+                        sess_ag = self._resolve_session()
+                        if not sess_ag['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        qs_ag = parse_qs(parsed.query)
+                        pid_ag = str((qs_ag.get('project_id') or [''])[0] or '').strip()
+                        if not pid_ag or bridge.storage is None or not hasattr(bridge.storage, 'logistics'):
+                            self._send_json({'error': '缺少 project_id'}, status=400)
+                            return
+                        try:
+                            guests_ag = BusinessService(bridge.storage).list_archived_guests(
+                                pid_ag, account=sess_ag.get('account') or {}, is_admin=sess_ag['is_admin']
+                            )
+                            self._send_json({'ok': True, 'guests': guests_ag}, status=200)
+                        except PermissionError as exc:
+                            self._send_json({'error': str(exc)}, status=403)
+                        except (ValueError, TypeError) as exc:
+                            self._send_json({'error': str(exc)}, status=400)
                         return
 
                     if parsed.path == '/api/business/plan/preview':
@@ -2634,6 +2697,48 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "request": updated}, status=200)
                         return
 
+                    if parsed.path == '/api/admin/cleanup_uploads':
+                        sess_cu = self._resolve_session()
+                        if not sess_cu['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        if not sess_cu['is_admin']:
+                            self._send_json({'error': '仅管理员可执行附件清理'}, status=403)
+                            return
+                        body_cu = self._read_json_body() or {}
+                        days_cu = body_cu.get('max_age_days')
+                        try:
+                            days_int = max(0, int(days_cu)) if days_cu is not None else None
+                        except (ValueError, TypeError):
+                            days_int = None
+                        res_cu = bridge._cleanup_expired_staged_uploads(max_age_days=days_int)
+                        bridge._record_audit(action='admin.cleanup_uploads', status='ok', actor_id=str((sess_cu.get('account') or {}).get('id') or 'local_admin'), detail=res_cu)
+                        self._send_json({'ok': True, **res_cu}, status=200)
+                        return
+
+                    if parsed.path == '/api/master/guest/restore':
+                        sess_rg = self._resolve_session()
+                        if not sess_rg['authenticated']:
+                            self._send_json({'error': '请先登录'}, status=401)
+                            return
+                        body_rg = self._read_json_body()
+                        if body_rg is None or bridge.storage is None or not hasattr(bridge.storage, 'logistics'):
+                            self._send_json({'error': '请求或业务存储无效'}, status=400)
+                            return
+                        pid_rg = str(body_rg.get('project_id') or '').strip()
+                        gid_rg = str(body_rg.get('guest_id') or '').strip()
+                        actor_rg = {'account': sess_rg.get('account') or {}, 'is_admin': sess_rg['is_admin']}
+                        try:
+                            res_rg = BusinessService(bridge.storage).restore_guest(pid_rg, gid_rg, **actor_rg)
+                            bridge._record_audit(action='master.restore', status='ok', actor_id=str(actor_rg['account'].get('id') or 'local_admin'), task_id=pid_rg, detail={'guest_id': gid_rg})
+                            board_rg = _filter_logistics_board_for_account(bridge.storage.get_logistics_board(pid_rg), actor_rg['account']) if not _business_admin_session(sess_rg) else bridge.storage.get_logistics_board(pid_rg)
+                            self._send_json({'ok': True, 'result': res_rg, 'logistics_board': board_rg}, status=200)
+                        except PermissionError as exc:
+                            self._send_json({'error': str(exc)}, status=403)
+                        except (ValueError, TypeError) as exc:
+                            self._send_json({'error': str(exc)}, status=400)
+                        return
+
                     if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/rollback', '/api/business/followup', '/api/business/force_close', '/api/master/guest/remove', '/api/master/guest/upsert'}:
                         sess_b = self._resolve_session()
                         if not sess_b['authenticated']:
@@ -2906,6 +3011,8 @@ class LocalWebBridge:
                                 quota_mb = max(1, int(os.environ.get("WORKDESK_MAX_UPLOADS_MB", str(DEFAULT_MAX_UPLOADS_MB))))
                             except ValueError:
                                 quota_mb = DEFAULT_MAX_UPLOADS_MB
+                            if bridge._uploads_used_bytes() + length > quota_mb * 1024 * 1024:
+                                bridge._cleanup_expired_staged_uploads()
                             if bridge._uploads_used_bytes() + length > quota_mb * 1024 * 1024:
                                 self._send_json({"error": "服务器上传存储已达上限，请清理历史项目附件后重试"}, status=413)
                                 return

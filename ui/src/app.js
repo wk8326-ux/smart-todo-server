@@ -1704,6 +1704,87 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'open-archived-guests': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      if (!pid) break;
+      state.archivedGuestsModal = { open: true, projectId: pid, loading: true, guests: [], busyId: '' };
+      render();
+      try {
+        const resp = await fetch(`/api/master/guests/archived?project_id=${encodeURIComponent(pid)}`, { credentials: 'same-origin' });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '加载已移出名单失败');
+        if (state.archivedGuestsModal && state.archivedGuestsModal.projectId === pid) {
+          state.archivedGuestsModal.loading = false;
+          state.archivedGuestsModal.guests = Array.isArray(data.guests) ? data.guests : [];
+          render();
+        }
+      } catch (err) {
+        if (state.archivedGuestsModal) state.archivedGuestsModal.loading = false;
+        showToast(err.message || '加载失败', 'alert');
+        render();
+      }
+      break;
+    }
+
+    case 'close-archived-guests': {
+      state.archivedGuestsModal = null;
+      render();
+      break;
+    }
+
+    case 'restore-archived-guest': {
+      const am = state.archivedGuestsModal;
+      const pid = target.getAttribute('data-id') || am?.projectId || state.activeProjectId;
+      const gid = target.getAttribute('data-gid') || '';
+      if (!pid || !gid) break;
+      if (am) { am.busyId = gid; render(); }
+      try {
+        const resp = await fetch('/api/master/guest/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: pid, guest_id: gid }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '恢复失败');
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
+        if (state.archivedGuestsModal) {
+          state.archivedGuestsModal.busyId = '';
+          state.archivedGuestsModal.guests = (state.archivedGuestsModal.guests || []).filter((g) => g.guest_id !== gid);
+        }
+        showToast(`已恢复「${data.result?.name || gid}」在册`, 'check');
+        loadProjectDashboard(pid);
+        render();
+      } catch (err) {
+        if (state.archivedGuestsModal) state.archivedGuestsModal.busyId = '';
+        showToast(err.message || '恢复失败', 'alert');
+        render();
+      }
+      break;
+    }
+
+    case 'business-rollback': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      const plan = target.getAttribute('data-plan');
+      state.collab.openMenuId = '';
+      try {
+        const resp = await fetch('/api/business/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: pid, plan_id: plan }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '撤销失败');
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
+        state.collab.justResolved = { ...(state.collab.justResolved || {}), [plan]: { label: '已撤销并恢复原数据', ts: Date.now() } };
+        showToast('已撤销并恢复原数据', 'check');
+        await loadCollabRequests(pid);
+        loadProjectDashboard(pid);
+      } catch (err) {
+        showToast(err.message || '撤销失败', 'alert');
+      }
+      break;
+    }
+
     case 'business-force-close': {
       const pid = target.getAttribute('data-id') || state.activeProjectId;
       const plan = target.getAttribute('data-plan');

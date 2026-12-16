@@ -134,6 +134,35 @@ def test_admin_force_close_completes_remaining_followups(env):
     assert closed['force_closed_by']
 
 
+
+
+def test_master_remove_rollback_and_archived_restore(env):
+    store, svc, pid, gids = env
+    # 1. Remove guest -> can_rollback is True -> rollback restores active status & trips
+    p = svc.prepare(pid, 'master_remove', {'guest_ids': [gids[0]]}, account={}, is_admin=True)
+    done = svc.execute(pid, p['id'], account={}, is_admin=True, human_review=True)
+    assert done['can_rollback'] is True
+    archived = svc.list_archived_guests(pid, account={}, is_admin=True)
+    assert any(g['guest_id'] == gids[0] for g in archived)
+
+    rb = svc.rollback(pid, p['id'], account={}, is_admin=True)
+    assert rb['status'] == 'rolled_back'
+    assert rb['rollback_summary']['restored_count'] == 1
+    with store._connect(pid) as c:
+        assert c.execute('SELECT status FROM guests WHERE guest_id=?', (gids[0],)).fetchone()[0] == 'active'
+        trip_statuses = [r[0] for r in c.execute('SELECT status FROM trips WHERE guest_id=?', (gids[0],)).fetchall()]
+        assert trip_statuses and all(s != 'cancelled' for s in trip_statuses)
+
+    # 2. Remove again -> restore via restore_guest()
+    p2 = svc.prepare(pid, 'master_remove', {'guest_ids': [gids[0]]}, account={}, is_admin=True)
+    svc.execute(pid, p2['id'], account={}, is_admin=True, human_review=True)
+    res = svc.restore_guest(pid, gids[0], account={}, is_admin=True)
+    assert res['restored'] is True
+    assert svc.list_archived_guests(pid, account={}, is_admin=True) == []
+    with store._connect(pid) as c:
+        assert c.execute('SELECT status FROM guests WHERE guest_id=?', (gids[0],)).fetchone()[0] == 'active'
+
+
 if __name__ == '__main__':
     for fn in (
         test_master_remove_not_blocked_by_unrelated_guest_edit,
@@ -141,6 +170,7 @@ if __name__ == '__main__':
         test_precise_impact_and_modes_on_remove_and_fyi_update,
         test_sub_module_proposal_skips_origin_module_zero_echo,
         test_admin_force_close_completes_remaining_followups,
+        test_master_remove_rollback_and_archived_restore,
     ):
         with tempfile.TemporaryDirectory() as td:
             fn(_make_env(Path(td)))

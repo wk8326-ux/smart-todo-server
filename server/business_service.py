@@ -488,15 +488,27 @@ class BusinessService:
                         })
                     elif op['kind']=='master_remove':
                         gid=d['guest_id']
+                        before_g = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid,)).fetchone()
+                        before_row = dict(before_g) if before_g is not None else None
+                        before_trips = [dict(t) for t in conn.execute('SELECT * FROM trips WHERE guest_id=?', (gid,)).fetchall()]
                         authority=self.store._load_meta_json(conn,'online_master_authority',{})
                         authority[gid]='archived'
                         self.store._save_meta_json(conn,'online_master_authority',authority)
                         # Preserve protected historical stays, clear current allocations.
-                        trip_cnt_before = conn.execute("SELECT COUNT(*) FROM trips WHERE guest_id=? AND status!='cancelled'", (gid,)).fetchone()[0]
+                        trip_cnt_before = sum(1 for t in before_trips if t.get('status') != 'cancelled')
                         released=self.store._release_guest_unsealed_assignments_conn(conn,gid,_now_iso())
                         cleared_meals = self._clear_meal_slots(conn, gid)
                         conn.execute("UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
                         conn.execute("UPDATE trips SET status='cancelled', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
+                        after_g = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid,)).fetchone()
+                        undo_snapshot.append({
+                            'guest_id': gid,
+                            'name': str(d.get('name') or (before_row or {}).get('name') or ''),
+                            'removed': True,
+                            'before_row': before_row,
+                            'before_trips': before_trips,
+                            'after_hash': _guest_row_hash(dict(after_g) if after_g is not None else None),
+                        })
                         r={'guest_id':gid,'archived':True,'released_transfers':released[0],'released_rooms':released[1],'released_meals':cleared_meals,'cancelled_trips':trip_cnt_before}
                     elif op['kind']=='room_assign':
                         require(account,project_id,'rooms.assign',is_admin=is_admin)
@@ -902,6 +914,16 @@ class BusinessService:
                         set_sql = ', '.join(f'"{c}"=?' for c in cols)
                         vals = [before_row[c] for c in cols] + [gid]
                         conn.execute(f'UPDATE guests SET {set_sql} WHERE guest_id=?', vals)
+                        if item.get('removed'):
+                            authority = self.store._load_meta_json(conn, 'online_master_authority', {})
+                            authority[gid] = 'active'
+                            self.store._save_meta_json(conn, 'online_master_authority', authority)
+                            for tr in (item.get('before_trips') or []):
+                                if isinstance(tr, dict) and tr.get('trip_id'):
+                                    conn.execute(
+                                        'UPDATE trips SET status=?, updated_at=? WHERE trip_id=?',
+                                        (tr.get('status') or 'active', now_iso, tr['trip_id']),
+                                    )
                         restored += 1
             summary = {
                 'restored_count': restored,
@@ -914,3 +936,38 @@ class BusinessService:
             plan['updated_at'] = int(time.time())
             self._save(conn, plan)
             return {**self._public(plan), 'rollback_summary': summary}
+
+    def list_archived_guests(self, project_id: str, *, account: dict, is_admin: bool = False) -> list[dict]:
+        account, is_admin = self._actor(account, is_admin)
+        require(account, project_id, 'master.update', is_admin=is_admin)
+        with self.store._connect(project_id) as conn:
+            rows = conn.execute(
+                "SELECT guest_id, name, dept, gender, is_staff, vip_level, attendance_status, updated_at FROM guests WHERE status='archived' ORDER BY updated_at DESC LIMIT 200"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def restore_guest(self, project_id: str, guest_id: str, *, account: dict, is_admin: bool = False) -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        require(account, project_id, 'master.update', is_admin=is_admin)
+        gid = str(guest_id or '').strip()
+        if not gid:
+            raise ValueError('缺少 guest_id')
+        now_iso = _now_iso()
+        with self.store.transaction(project_id) as conn:
+            row = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid,)).fetchone()
+            if row is None:
+                raise ValueError('人员不存在')
+            if row['status'] == 'active':
+                return {'guest_id': gid, 'name': row['name'], 'already_active': True}
+            conn.execute(
+                "UPDATE guests SET status='active', attendance_status='confirmed', updated_at=? WHERE guest_id=?",
+                (now_iso, gid),
+            )
+            conn.execute(
+                "UPDATE trips SET status='active', updated_at=? WHERE guest_id=? AND status='cancelled'",
+                (now_iso, gid),
+            )
+            authority = self.store._load_meta_json(conn, 'online_master_authority', {})
+            authority[gid] = 'active'
+            self.store._save_meta_json(conn, 'online_master_authority', authority)
+            return {'guest_id': gid, 'name': row['name'], 'dept': row['dept'], 'restored': True}
