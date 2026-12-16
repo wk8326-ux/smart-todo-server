@@ -49,17 +49,24 @@ def _now_iso() -> str:
 
 
 
+_PURE_DATE_ONLY_RE = re.compile(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$")
+
+
 def _normalize_trip_fields(item: dict[str, Any]) -> tuple[str, str, str, str, str]:
     """Return (trip_date, trip_time, eta, route, remark) from either split or combined inputs."""
     t_date = str(item.get("trip_date") or "").strip()
     t_time = str(item.get("trip_time") or "").strip()
+    if t_time and _PURE_DATE_ONLY_RE.match(t_time):
+        if not t_date:
+            t_date = t_time
+        t_time = ""
     eta = str(item.get("eta") or "").strip()
     if eta and (not t_date or not t_time):
         parts = eta.split()
         if len(parts) >= 2:
             if not t_date:
                 t_date = parts[0]
-            if not t_time:
+            if not t_time and not _PURE_DATE_ONLY_RE.match(parts[1]):
                 t_time = parts[1]
         elif "-" in eta or "/" in eta:
             if not t_date:
@@ -413,12 +420,12 @@ def _effective_trip_date(tr: dict[str, Any]) -> tuple[str, int]:
 
 
 def _trip_needs_schedule_fill(tr: dict[str, Any]) -> bool:
-    """True when trip_time or route is blank or still has unresolved '待查' placeholders."""
+    """True when trip_time or route is blank, mistakenly stores a pure date, or still has unresolved '待查' placeholders."""
     if _is_self_travel_no(str(tr.get("transport_no") or "")):
         return False
     tm = str(tr.get("trip_time") or "").strip()
     rt = str(tr.get("route") or tr.get("terminal") or "").strip()
-    return (not tm) or (not rt) or ("待查" in tm) or ("待查" in rt)
+    return (not tm) or bool(_PURE_DATE_ONLY_RE.match(tm)) or (not rt) or ("待查" in tm) or ("待查" in rt)
 
 
 def _build_leg_candidates(info: dict[str, Any] | None) -> list[dict[str, Any] | None]:
@@ -4888,9 +4895,17 @@ class LogisticsStore:
                     cur_r = str(tr.get("route") or tr.get("terminal") or "").strip()
                     std_time = " / ".join(x for x in leg_times if x)
                     std_route = " / ".join(x for x in leg_routes if x)
-                    # Authoritative overwrite: single-leg or multi-leg always preserves complete per-leg times & routes
-                    new_time = std_time or cur_t
-                    new_route = std_route or cur_r
+                    is_human = tr.get("review_state") == "human_edited"
+                    if is_human:
+                        # Preserve valid manual time/route while allowing Worker to backfill blank, '待查', or pure-date values
+                        t_needs = (not cur_t) or bool(_PURE_DATE_ONLY_RE.match(cur_t)) or ("待查" in cur_t)
+                        r_needs = (not cur_r) or ("待查" in cur_r)
+                        new_time = (std_time or "") if t_needs else cur_t
+                        new_route = (std_route or "") if r_needs else cur_r
+                    else:
+                        # Authoritative overwrite: single-leg or multi-leg always preserves complete per-leg times & routes
+                        new_time = std_time or cur_t
+                        new_route = std_route or cur_r
                     cur_rk = str(tr.get("remark") or "").strip()
                     new_rk = cur_rk
                     if any_est and "参考时刻" not in cur_rk:
@@ -4898,7 +4913,7 @@ class LogisticsStore:
                     if new_time != cur_t or new_route != cur_r or new_rk != cur_rk or tr.get("parse_status") == "dirty":
                         new_eta = f"{dt} {new_time}".strip()
                         res = conn.execute(
-                            "UPDATE trips SET trip_time = ?, route = ?, terminal = ?, eta = ?, remark = ?, parse_status = 'clean', updated_at = ? WHERE trip_id = ? AND review_state != 'human_edited'",
+                            "UPDATE trips SET trip_time = ?, route = ?, terminal = ?, eta = ?, remark = ?, parse_status = 'clean', updated_at = ? WHERE trip_id = ?",
                             (new_time, new_route, new_route, new_eta, new_rk, now, tr["trip_id"]),
                         )
                         if res.rowcount == 0:

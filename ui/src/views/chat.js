@@ -698,10 +698,17 @@ export function renderMasterSubView(project) {
     const depTr = depTripByGuest[gid] || null;
     const arrDate = String(arrTr?.trip_date || g.arrival?.date || g.arr_date || '').trim();
     const arrF = String(arrTr?.transport_no || g.arrival?.flight || g.arr_flight || '').trim();
-    const arrTime = String(arrTr?.trip_time || arrTr?.eta || g.arrival?.time || g.arr_time || '').trim();
+    const _cleanTripTime = (tr, fb) => {
+      const v = String(tr?.trip_time || fb || '').trim();
+      if (v && !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(v)) return v;
+      const eta = String(tr?.eta || '').trim();
+      const m = eta.match(/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+(.+)$/);
+      return (m && m[1] && !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(m[1].trim())) ? m[1].trim() : '';
+    };
+    const arrTime = _cleanTripTime(arrTr, g.arrival?.time || g.arr_time || '');
     const depDate = String(depTr?.trip_date || g.departure?.date || g.dep_date || '').trim();
     const depF = String(depTr?.transport_no || g.departure?.flight || g.dep_flight || '').trim();
-    const depTime = String(depTr?.trip_time || depTr?.eta || g.departure?.time || g.dep_time || '').trim();
+    const depTime = _cleanTripTime(depTr, g.departure?.time || g.dep_time || '');
     const hasTrip = Boolean(arrF || g.self_travel);
     const hotelLbl = String(roomByGuest[gid] || g.hotel || g.hotel_name || hotelNameById[g.assigned_hotel_id] || '').trim();
     const hasRoom = Boolean(hotelLbl);
