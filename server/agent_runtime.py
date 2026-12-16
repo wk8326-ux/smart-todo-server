@@ -3078,6 +3078,180 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             }
 
     @agent.tool
+    def generate_chat_file(
+        ctx: RunContext[WorkdeskAgentDeps],
+        filename: str,
+        fmt: str = "xlsx",
+        headers: list[str] | None = None,
+        rows: list[list[Any]] | None = None,
+        sheets: list[dict[str, Any]] | None = None,
+        content: str = "",
+        title: str = "",
+    ) -> dict[str, Any]:
+        """生成结构化文件并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
+        - filename: 文件名（如 '黑河VIP接机名单.xlsx' 或 '通知话术.md'）
+        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'
+        - 表格导出（xlsx/csv）：传 headers（表头列表）和 rows（二维行数据）；xlsx 还支持多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
+        - 文本导出（md/txt）：传 content 文本内容
+        - 返回 download_url 后，请在最终回复中用 Markdown 链接 [下载 文件名](download_url) 提示用户，前端也会自动渲染下载卡片。"""
+        deps = ctx.deps
+        ext = str(fmt or "").strip().lower().lstrip(".")
+        if not ext and "." in str(filename or ""):
+            ext = str(filename).rsplit(".", 1)[-1].lower()
+        if ext not in {"xlsx", "csv", "md", "txt"}:
+            return {"ok": False, "error": f"不支持的文件格式 '{ext}'，仅支持 xlsx / csv / md / txt", "as_of": _now_as_of()}
+
+        raw_name = str(filename or "").strip() or f"导出文件.{ext}"
+        # Sanitize filename strictly
+        safe_base = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", Path(raw_name).name).strip(" .")
+        if not safe_base:
+            safe_base = f"导出文件.{ext}"
+        if not safe_base.lower().endswith(f".{ext}"):
+            safe_base = f"{Path(safe_base).stem}.{ext}"
+
+        base_dir = Path(getattr(deps.storage, "data_dir", Path.cwd() / "data")) / "chat_exports"
+        base_dir.mkdir(parents=True, exist_ok=True)
+
+        # Opportunistic cleanup of exports older than 7 days
+        try:
+            cutoff = time.time() - 7 * 86400
+            for old_f in base_dir.iterdir():
+                if old_f.is_file() and old_f.stat().st_mtime < cutoff:
+                    old_f.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+        file_id = secrets.token_hex(12)
+        out_path = base_dir / f"{file_id}.{ext}"
+        row_count = 0
+
+        try:
+            if ext == "xlsx":
+                import openpyxl
+                from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+                from openpyxl.utils import get_column_letter
+
+                wb = openpyxl.Workbook()
+                sheet_specs: list[dict[str, Any]] = []
+                if isinstance(sheets, list) and sheets:
+                    for idx_s, sp in enumerate(sheets[:10], 1):
+                        if isinstance(sp, dict):
+                            sheet_specs.append({
+                                "name": str(sp.get("name") or f"Sheet{idx_s}")[:31],
+                                "headers": list(sp.get("headers") or []),
+                                "rows": list(sp.get("rows") or []),
+                            })
+                else:
+                    sheet_specs.append({
+                        "name": str(title or "数据表")[:31] or "数据表",
+                        "headers": list(headers or []),
+                        "rows": list(rows or []),
+                    })
+
+                header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+                header_font = Font(name="Microsoft YaHei", size=11, bold=True, color="FFFFFF")
+                body_font = Font(name="Microsoft YaHei", size=10, color="111827")
+                thin = Side(border_style="thin", color="CBD5E1")
+                cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+                for s_idx, spec in enumerate(sheet_specs):
+                    ws = wb.active if s_idx == 0 else wb.create_sheet()
+                    ws.title = re.sub(r"[\\/*?:\[\]]+", "_", spec["name"])[:31] or f"Sheet{s_idx + 1}"
+                    s_headers = [str(h) for h in spec["headers"]]
+                    s_rows = spec["rows"][:5000]
+                    col_widths: dict[int, int] = {}
+
+                    start_row = 1
+                    if s_headers:
+                        for c_idx, h_val in enumerate(s_headers, 1):
+                            cell = ws.cell(row=1, column=c_idx, value=h_val)
+                            cell.fill = header_fill
+                            cell.font = header_font
+                            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                            cell.border = cell_border
+                            col_widths[c_idx] = max(col_widths.get(c_idx, 10), min(38, len(h_val) * 2 + 4))
+                        ws.row_dimensions[1].height = 24
+                        ws.freeze_panes = "A2"
+                        start_row = 2
+
+                    for r_off, r_item in enumerate(s_rows):
+                        row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                        r_num = start_row + r_off
+                        for c_idx, val in enumerate(row_vals, 1):
+                            s_val = "" if val is None else (json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else val)
+                            cell = ws.cell(row=r_num, column=c_idx, value=s_val)
+                            cell.font = body_font
+                            cell.alignment = Alignment(vertical="center", wrap_text=True)
+                            cell.border = cell_border
+                            disp_len = len(str(s_val))
+                            col_widths[c_idx] = max(col_widths.get(c_idx, 10), min(42, disp_len + 4))
+                        row_count += 1
+
+                    for c_idx, w in col_widths.items():
+                        ws.column_dimensions[get_column_letter(c_idx)].width = max(10, min(42, w))
+
+                wb.save(out_path)
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            elif ext == "csv":
+                import io
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                if headers:
+                    writer.writerow([str(h) for h in headers])
+                for r_item in (rows or [])[:10000]:
+                    row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                    writer.writerow(["" if v is None else str(v) for v in row_vals])
+                    row_count += 1
+                out_path.write_text(buf.getvalue(), encoding="utf-8-sig")
+                mime = "text/csv; charset=utf-8"
+
+            else:
+                text_body = str(content or "")
+                if not text_body and (headers or rows):
+                    lines_md: list[str] = []
+                    if headers:
+                        lines_md.append("| " + " | ".join(str(h) for h in headers) + " |")
+                        lines_md.append("| " + " | ".join("---" for _ in headers) + " |")
+                    for r_item in (rows or [])[:2000]:
+                        row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                        lines_md.append("| " + " | ".join(str(v if v is not None else "") for v in row_vals) + " |")
+                        row_count += 1
+                    text_body = "\n".join(lines_md)
+                if len(text_body.encode("utf-8")) > 2 * 1024 * 1024:
+                    return {"ok": False, "error": "文件内容超过 2MB 上限", "as_of": _now_as_of()}
+                out_path.write_text(text_body, encoding="utf-8")
+                mime = "text/markdown; charset=utf-8" if ext == "md" else "text/plain; charset=utf-8"
+
+            f_size = out_path.stat().st_size
+            meta = {
+                "file_id": file_id,
+                "filename": safe_base,
+                "ext": ext,
+                "mime": mime,
+                "size": f_size,
+                "owner_account_id": str(deps.account_id or ""),
+                "project_id": str(deps.project_id or ""),
+                "created_at": int(time.time()),
+            }
+            (base_dir / f"{file_id}.meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            download_url = f"/api/chat/download/{file_id}"
+            return {
+                "ok": True,
+                "as_of": _now_as_of(),
+                "file_id": file_id,
+                "filename": safe_base,
+                "format": ext,
+                "size": f_size,
+                "row_count": row_count,
+                "download_url": download_url,
+                "tip": f"文件已生成。请在回复中附上下载链接 [{safe_base}]({download_url})，前端也会自动渲染下载卡片。",
+            }
+        except Exception as exc:
+            out_path.unlink(missing_ok=True)
+            return {"ok": False, "as_of": _now_as_of(), "error": f"文件生成失败：{exc}"}
+
+    @agent.tool
     def read_chat_attachment(
         ctx: RunContext[WorkdeskAgentDeps],
         filename: str = "",

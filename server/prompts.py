@@ -424,26 +424,57 @@ class PromptsMixin:
                 saved = {}
             eff_url = str(saved.get("base_url") or "").strip()
             eff_key = str(saved.get("api_key") or "").strip()
-            eff_model = str(saved.get("model") or "gpt-4o-mini").strip()
+            eff_model = str(saved.get("fast_model") or saved.get("model") or "gpt-4o-mini").strip()
+            fb_url = str(saved.get("fallback_base_url") or "").strip()
+            fb_key = str(saved.get("fallback_api_key") or "").strip()
+            fb_model = str(saved.get("fallback_fast_model") or saved.get("fallback_model") or eff_model).strip()
+            fb_enabled = bool(saved.get("fallback_enabled", True)) and bool(fb_url and fb_key)
             custom_sys = str(saved.get("system_prompt") or "").strip()
-        if not eff_url or not eff_key:
+        if not (eff_url and eff_key) and not fb_enabled:
             raise RuntimeError("UNCONFIGURED_OPTIMIZER")
 
         sys_prompt = custom_sys or DEFAULT_OPTIMIZER_SYSTEM_PROMPT
         user_msg = raw if not context_hint.strip() else f"上下文参考：{context_hint.strip()}\n\n用户原话：{raw}"
-        optimized, latency_ms = self._call_chat_completions(
-            base_url=eff_url,
-            api_key=eff_key,
-            model=eff_model,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_msg},
-            ],
-            max_tokens=480,
-            temperature=0.2,
-            timeout=45,
-        )
-        return {"original": raw, "optimized": optimized, "latency_ms": latency_ms}
+        msgs = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_msg},
+        ]
+        channels: list[tuple[str, str, str, str]] = []
+        if eff_url and eff_key:
+            channels.append(("primary", eff_url, eff_key, eff_model))
+        if fb_enabled:
+            channels.append(("fallback", fb_url, fb_key, fb_model))
+
+        # Respect circuit breaker if primary is currently tripped
+        try:
+            from llm_failover import LLM_CIRCUIT_BREAKER
+            if len(channels) > 1 and LLM_CIRCUIT_BREAKER.is_tripped("primary"):
+                channels.reverse()
+        except Exception:
+            pass
+
+        last_exc: Exception | None = None
+        for ch_name, c_url, c_key, c_model in channels:
+            try:
+                optimized, latency_ms = self._call_chat_completions(
+                    base_url=c_url,
+                    api_key=c_key,
+                    model=c_model,
+                    messages=msgs,
+                    max_tokens=480,
+                    temperature=0.2,
+                    timeout=35,
+                )
+                return {
+                    "original": raw,
+                    "optimized": optimized,
+                    "latency_ms": latency_ms,
+                    "channel": ch_name,
+                }
+            except Exception as exc:
+                last_exc = exc
+                continue
+        raise last_exc or RuntimeError("提示词润色调用失败")
 
     @staticmethod
     def _build_discussion_prompt(task: dict[str, Any]) -> str:

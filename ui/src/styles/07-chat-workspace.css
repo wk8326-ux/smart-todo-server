@@ -2542,3 +2542,148 @@
 .chat-msg-action-btn.is-copied {
   color: #4ade80;
 }
+
+/* ===== Refined empty-state switcher, polish button, download cards, menu z-index ===== */
+.chat-composer-dock,
+.chat-composer-card {
+  overflow: visible;
+}
+.chat-plus-menu {
+  z-index: 70;
+  max-height: min(320px, 50vh);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.chat-hero-sub {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-starter-grid {
+  animation: chatFadeInSoft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes chatFadeInSoft {
+  from { opacity: 0.45; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.chat-mode-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 38px;
+}
+.chat-mode-seg {
+  padding: 3px;
+  border-radius: 999px;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.chat-mode-seg-btn {
+  transition: background 0.22s cubic-bezier(0.22, 1, 0.36, 1), color 0.18s ease, box-shadow 0.22s ease, border-color 0.2s ease;
+}
+.chat-mode-proj-select {
+  height: 34px;
+  padding: 0 28px 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.04);
+  color: var(--text-1);
+  max-width: 168px;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+.chat-mode-proj-select:hover,
+.chat-mode-proj-select:focus {
+  border-color: var(--accent-border, rgba(217, 119, 6, 0.5));
+  background-color: rgba(255, 255, 255, 0.07);
+}
+.chat-polish-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.chat-undo-polish-btn {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-2, #cbd5e1);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chat-undo-polish-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-1, #f8fafc);
+}
+
+.chat-download-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.chat-download-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.chat-download-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--accent-border, rgba(217, 119, 6, 0.45));
+}
+.chat-dl-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(217, 119, 6, 0.14);
+  color: var(--accent, #f59e0b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.chat-dl-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-dl-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-1, #f8fafc);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-dl-sub {
+  font-size: 11.5px;
+  color: var(--text-3, #94a3b8);
+}
+.chat-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-1, #f8fafc);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.chat-dl-btn svg {
+  width: 13px;
+  height: 13px;
+}

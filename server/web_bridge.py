@@ -2027,6 +2027,40 @@ class LocalWebBridge:
                         })
                         return
 
+                    if parsed.path.startswith("/api/chat/download/"):
+                        sess_cdl = self._resolve_session()
+                        if not sess_cdl["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge.storage is None:
+                            self._send_json({"error": "存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        fid = parsed.path[len("/api/chat/download/"):].strip()
+                        if not re.match(r"^[a-f0-9]{16,32}$", fid):
+                            self._send_json({"error": "无效的文件标识"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        exp_dir = Path(getattr(bridge.storage, "data_dir", Path.cwd() / "data")) / "chat_exports"
+                        meta_p = exp_dir / f"{fid}.meta.json"
+                        if not meta_p.is_file():
+                            self._send_json({"error": "文件不存在或已过期"}, status=HTTPStatus.NOT_FOUND)
+                            return
+                        try:
+                            meta_d = json.loads(meta_p.read_text(encoding="utf-8"))
+                        except Exception:
+                            self._send_json({"error": "文件元数据损坏"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                            return
+                        owner_id_dl, is_admin_dl = bridge._session_owner(sess_cdl)
+                        if not is_admin_dl and meta_d.get("owner_account_id") and str(meta_d.get("owner_account_id")) != str(owner_id_dl):
+                            self._send_json({"error": "无权下载此文件"}, status=HTTPStatus.FORBIDDEN)
+                            return
+                        ext_dl = str(meta_d.get("ext") or "").strip().lower()
+                        file_p = exp_dir / f"{fid}.{ext_dl}"
+                        if not file_p.is_file():
+                            self._send_json({"error": "文件实体不存在"}, status=HTTPStatus.NOT_FOUND)
+                            return
+                        self._send_file_download(file_p, str(meta_d.get("filename") or file_p.name))
+                        return
+
                     if parsed.path in {"/api/download/file", "/api/download/project"}:
                         sess_file = self._resolve_session()
                         if not sess_file["authenticated"]:
@@ -2367,6 +2401,30 @@ class LocalWebBridge:
                             self._send_json({"error": "会话不存在或无权删除"}, status=HTTPStatus.NOT_FOUND)
                             return
                         self._send_json({"ok": True}, status=200)
+                        return
+
+                    if parsed.path == "/api/chat/optimize_prompt":
+                        sess_op = self._resolve_session()
+                        if not sess_op["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge.storage is None:
+                            self._send_json({"error": "存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        req_op = self._read_json_body() or {}
+                        raw_txt = str(req_op.get("text") or "").strip()
+                        ctx_hint = str(req_op.get("context_hint") or "").strip()
+                        if not raw_txt:
+                            self._send_json({"error": "请先输入需要润色的内容"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        try:
+                            op_res = bridge.storage.optimize_prompt(text=raw_txt, context_hint=ctx_hint)
+                            self._send_json({"ok": True, **op_res}, status=200)
+                        except RuntimeError as exc:
+                            msg = "尚未配置模型 API，请在管理员设置中配置后再使用润色功能" if "UNCONFIGURED" in str(exc) else str(exc)
+                            self._send_json({"error": msg}, status=HTTPStatus.BAD_REQUEST)
+                        except Exception as exc:
+                            self._send_json({"error": f"润色失败：{exc}"}, status=HTTPStatus.BAD_GATEWAY)
                         return
 
                     if parsed.path == "/api/chat/messages/retry_rewind":

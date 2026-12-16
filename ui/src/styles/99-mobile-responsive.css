@@ -232,7 +232,7 @@
   .chat-composer-card {
     padding: 10px 10px 9px;
     border-radius: 16px;
-    overflow: hidden;
+    overflow: visible;
   }
 
   .chat-textarea {

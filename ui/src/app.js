@@ -1595,7 +1595,7 @@ document.addEventListener('click', async (ev) => {
       state.chat.error = '';
       state.mobileNavOpen = false;
       render();
-      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      focusChatInputIfDesktop();
       break;
     }
 
@@ -1610,7 +1610,7 @@ document.addEventListener('click', async (ev) => {
       state.chat.error = '';
       state.mobileNavOpen = false;
       render();
-      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      focusChatInputIfDesktop();
       break;
     }
 
@@ -1637,7 +1637,7 @@ document.addEventListener('click', async (ev) => {
         state.chat.activeProjectId = '';
       }
       render();
-      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      focusChatInputIfDesktop();
       break;
     }
 
@@ -1703,7 +1703,7 @@ document.addEventListener('click', async (ev) => {
       if (pr) {
         state.chat.draftText = pr;
         render();
-        setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+        focusChatInputIfDesktop();
       }
       break;
     }
@@ -1729,7 +1729,7 @@ document.addEventListener('click', async (ev) => {
         state.chat.draftText = `${cur}${cur ? '\n' : ''}【使用技能：${sname}】`;
       }
       render();
-      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      focusChatInputIfDesktop();
       break;
     }
 
@@ -1764,6 +1764,20 @@ document.addEventListener('click', async (ev) => {
       const mid = target.getAttribute('data-msg-id') || '';
       if (mid) {
         retryLastUserMessage(mid);
+      }
+      break;
+    }
+
+    case 'chat-polish-draft': {
+      polishChatDraft();
+      break;
+    }
+
+    case 'chat-undo-polish': {
+      if (state.chat.lastRawDraft) {
+        state.chat.draftText = state.chat.lastRawDraft;
+        state.chat.lastRawDraft = '';
+        render();
       }
       break;
     }
@@ -9381,6 +9395,46 @@ async function deleteChatThread(threadId) {
   }
 }
 
+function focusChatInputIfDesktop() {
+  try {
+    if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) return;
+  } catch (_) {}
+  setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+}
+
+async function polishChatDraft() {
+  const raw = String(state.chat.draftText || '').trim();
+  if (!raw || state.chat.polishing) return;
+  state.chat.polishing = true;
+  state.chat.error = '';
+  render();
+  try {
+    const scope = state.chat.activeScope || 'ephemeral';
+    const pid = scope === 'project' ? (state.chat.activeProjectId || '') : '';
+    const proj = pid ? getTask(pid) : null;
+    const contextHint = proj ? `当前处于项目「${proj.title}」协同工作台对话` : '当前处于通用临时对话';
+    const resp = await fetch('/api/chat/optimize_prompt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ text: raw, context_hint: contextHint }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok || !data.optimized) {
+      showToast(data.error || '提示词润色失败', 'alert');
+      return;
+    }
+    state.chat.lastRawDraft = raw;
+    state.chat.draftText = String(data.optimized).trim();
+    showToast('已润色提示词，可随时点「撤回润色」还原', 'sparkles');
+  } catch (err) {
+    showToast(err?.message || '润色请求异常', 'alert');
+  } finally {
+    state.chat.polishing = false;
+    render();
+  }
+}
+
 function stopChatMessage() {
   const tid = state.chat.activeThreadId || '';
   const key = tid || state.chat.pendingRunKey || '';
@@ -9517,6 +9571,7 @@ async function sendChatMessage(opts = {}) {
     propose_change_request: '发布变更协同',
     get_project_change_log: '项目变更审计日志',
     lookup_transport_schedule: '航班/车次时刻查询',
+    generate_chat_file: '生成导出文件',
   };
 
   const startedAt = Date.now();
@@ -9607,6 +9662,7 @@ async function sendChatMessage(opts = {}) {
     }
     state.chat.messagesByThread[newTid] = list;
     state.chat.draftText = '';
+    state.chat.lastRawDraft = '';
     state.chat.attachments = [];
   };
 
@@ -9968,7 +10024,7 @@ document.addEventListener('change', async (ev) => {
       state.chat.error = '';
       loadCollabRequests(pid);
       render();
-      setTimeout(() => document.getElementById('chatDraftInput')?.focus(), 20);
+      focusChatInputIfDesktop();
     }
     return;
   }

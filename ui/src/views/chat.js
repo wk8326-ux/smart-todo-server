@@ -63,14 +63,14 @@ export function renderChatView() {
 
   const starters = scope === 'project' && project
     ? [
-        { label: '汇总待办缺口', prompt: `请结合「${project.title}」当前项目状态，梳理缺失航班、待分房与潜在冲突项。` },
-        { label: '评估行程变更影响', prompt: '如果某位嘉宾的到达航班延误至今晚 20:00，需要同步通知哪些保障模块并确认什么事项？' },
-        { label: '起草跨模块协同单', prompt: '请帮我起草一条人员行程变更的跨模块协同确认清单（含汇总表、航班、接送机、住宿、餐食）。' },
+        { label: '核查缺口与冲突', prompt: `请结合「${project.title}」当前最新数据，按优先级梳理缺失航班、待分房与未处理冲突项。` },
+        { label: '自定义导出 Excel', prompt: `帮我筛选「${project.title}」中待核对或重点嘉宾名单，按“姓名、部门、航班号、抵达时间、入住酒店”生成可下载的 Excel 表格。` },
+        { label: '行程与变更核对', prompt: '请查看本项目最近的变更审计日志，并帮我核对近期行程变动人员的航班时刻与接送机安排。' },
       ]
     : [
-        { label: '整理会议纪要', prompt: '帮我把下面零散的沟通记录整理成“结论 / 待办 / 负责人”结构：' },
-        { label: '起草通知话术', prompt: '帮我写一段简明得体的嘉宾行程确认通知，提醒核对航班号与抵达时间。' },
-        { label: '核对字段规范', prompt: '请帮我检查一份即将导入系统的嘉宾名单，核对姓名、部门、手机号与航班时间是否缺失。' },
+        { label: '零散消息转 Excel', prompt: '帮我把下面群里零散的报名或行程消息整理成规范字段，并直接生成一个可下载的 Excel 表格：' },
+        { label: '起草嘉宾通知', prompt: '帮我写一段简明得体的嘉宾接机与入住确认通知，突出集合时间、酒店位置与现场联系人。' },
+        { label: '提炼会议行动项', prompt: '帮我把下面零散的沟通记录整理成“核心结论 / 待办清单 / 负责人与截止节点”：' },
       ];
 
   const projectQuickLinks = project
@@ -220,6 +220,56 @@ export function renderChatView() {
                         <div class="chat-bubble-body">
                           ${isUser ? `<div class="chat-user-text">${esc(m.content || '').replace(/\n/g, '<br>')}</div>` : renderMarkdownLite(m.content || '')}
                         </div>
+                        ${!isUser ? (() => {
+                          const dlFiles = [];
+                          const seenUrl = new Set();
+                          for (const tc of tcs) {
+                            if (tc?.tool === 'generate_chat_file' && tc?.result?.download_url) {
+                              const u = String(tc.result.download_url);
+                              if (!seenUrl.has(u)) {
+                                seenUrl.add(u);
+                                dlFiles.push({
+                                  url: u,
+                                  filename: String(tc.result.filename || '导出文件'),
+                                  format: String(tc.result.format || '').toUpperCase(),
+                                  rows: Number(tc.result.row_count || 0),
+                                });
+                              }
+                            }
+                          }
+                          const rawTxt = String(m.content || '');
+                          const reLink = /\[([^\]]+)\]\((\/api\/chat\/download\/[a-f0-9]{16,32})\)/g;
+                          let lm;
+                          while ((lm = reLink.exec(rawTxt)) !== null) {
+                            const u = lm[2];
+                            if (!seenUrl.has(u)) {
+                              seenUrl.add(u);
+                              const lbl = lm[1].replace(/^下载\s*/, '').trim() || '导出文件';
+                              const extMatch = lbl.match(/\.([a-zA-Z0-9]+)$/);
+                              dlFiles.push({
+                                url: u,
+                                filename: lbl,
+                                format: extMatch ? extMatch[1].toUpperCase() : 'FILE',
+                                rows: 0,
+                              });
+                            }
+                          }
+                          if (!dlFiles.length) return '';
+                          return `
+                            <div class="chat-download-cards">
+                              ${dlFiles.map((f) => `
+                                <a class="chat-download-card" href="${esc(f.url)}" download="${esc(f.filename)}" target="_blank" rel="noopener">
+                                  <span class="chat-dl-icon">${icon('sheet')}</span>
+                                  <span class="chat-dl-info">
+                                    <span class="chat-dl-name">${esc(f.filename)}</span>
+                                    <span class="chat-dl-sub">${esc(f.format || 'FILE')}${f.rows > 0 ? ` · ${f.rows} 行` : ''} · 点击下载</span>
+                                  </span>
+                                  <span class="chat-dl-btn">${icon('exportUp')}<span>下载</span></span>
+                                </a>
+                              `).join('')}
+                            </div>
+                          `;
+                        })() : ''}
                         ${tcs.length > 0 ? (() => {
                           const toolNames = {
                             get_project_overview: '项目态势总览',
@@ -240,6 +290,7 @@ export function renderChatView() {
                             propose_change_request: '发布变更协同',
                             get_project_change_log: '项目变更审计日志',
                             lookup_transport_schedule: '航班/车次时刻查询',
+                            generate_chat_file: '生成导出文件',
                           };
                           const foldedTools = [];
                           let totalToolCalls = 0;
@@ -583,6 +634,25 @@ export function renderChatView() {
               >
                 ${icon('paperclip')}
               </button>
+              <button
+                type="button"
+                class="chat-plus-btn chat-polish-btn ${c.polishing ? 'is-polishing' : ''}"
+                data-action="chat-polish-draft"
+                ${c.polishing || !String(c.draftText || '').trim() ? 'disabled' : ''}
+                data-tip="AI 润色当前输入提示词（主备 API）"
+                aria-label="润色提示词"
+                title="润色当前提示词"
+              >
+                ${c.polishing ? '<span class="chat-att-spinner" aria-hidden="true"></span>' : icon('sparkles')}
+              </button>
+              ${c.lastRawDraft ? `
+                <button
+                  type="button"
+                  class="chat-undo-polish-btn"
+                  data-action="chat-undo-polish"
+                  title="还原润色前的原话"
+                >撤回润色</button>
+              ` : ''}
               <input type="file" id="chatAttachInput" class="sr-only-input" multiple />
             </div>
 
