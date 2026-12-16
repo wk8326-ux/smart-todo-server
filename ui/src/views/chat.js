@@ -1985,16 +1985,19 @@ export function renderCollabSubView(project) {
                 ` : isAdminView ? `
                   <div class="cc-circles-row">
                     <span class="cc-circles-lbl">涉及模块</span>
-                    <div class="cc-circles">
+                    <div class="cc-nodes">
                       ${aps.length === 0 ? '<span class="cc-wait-hint">无下游跟进</span>' : aps.map((ap) => {
+                        const shortLbl = { trips: '行程', transfers: '接送', rooms: '住宿', meals: '餐食' }[ap.module] || MODULE_LABELS[ap.module] || ap.module;
                         const doneMod = isModDone(ap);
+                        const owners = (r.module_owners && r.module_owners[ap.module]) || [];
                         const isAssigned = assignedMods.has(ap.module);
                         const canClick = !doneMod && !isAssigned;
-                        const tip = `${MODULE_LABELS[ap.module] || ap.module}${ap.detail ? '：' + ap.detail : ''}${doneMod ? '（已完成）' : (isAssigned ? '（等待负责人处理）' : '（未指派负责人，点击可直接勾销）')}`;
+                        const ownerTxt = owners.length ? `负责人：${owners.join('、')}` : '未指派负责人';
+                        const tip = `${MODULE_LABELS[ap.module] || shortLbl} · ${ownerTxt}${ap.detail ? '｜' + ap.detail : ''}${doneMod ? '（已完成）' : (isAssigned ? '（等待负责人处理）' : '（点击圆圈可直接勾销）')}`;
                         if (canClick) {
-                          return `<button type="button" class="cc-circle is-clickable" title="${esc(tip)}" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(ap.module)}" data-decision="${isPlan ? 'completed' : 'approved'}"><span class="cc-dot">○</span><span>${esc(MODULE_LABELS[ap.module] || ap.module)}</span></button>`;
+                          return `<button type="button" class="cc-node is-clickable" title="${esc(tip)}" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(ap.module)}" data-decision="${isPlan ? 'completed' : 'approved'}"><span class="cc-node-ring"></span><span class="cc-node-lbl">${esc(shortLbl)}</span></button>`;
                         }
-                        return `<span class="cc-circle ${doneMod ? 'is-done' : 'is-readonly'}" title="${esc(tip)}"><span class="cc-dot">${doneMod ? '✓' : '○'}</span><span>${esc(MODULE_LABELS[ap.module] || ap.module)}</span></span>`;
+                        return `<span class="cc-node ${doneMod ? 'is-done' : 'is-readonly'}" title="${esc(tip)}"><span class="cc-node-ring">${doneMod ? '✓' : ''}</span><span class="cc-node-lbl">${esc(shortLbl)}</span></span>`;
                       }).join('')}
                     </div>
                   </div>

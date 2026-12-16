@@ -1363,7 +1363,7 @@ function renderAccountSettingsTab() {
           </div>
 
           <div class="lan-draft-sec">
-            <div class="lan-draft-lbl">板块权限</div>
+            <div class="lan-draft-lbl">板块权限（设为「可编辑」即自动作为该项目对应模块的协同跟进负责人；未设负责人的模块由管理员直接勾销）</div>
             <div class="lan-perm-grid">
               ${PERM_ROWS.map((row) => {
                 const cur = (draft.permissions && draft.permissions[row.key]) || 'none';

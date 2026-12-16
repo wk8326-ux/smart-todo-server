@@ -722,8 +722,8 @@ class BusinessService:
         followups = {m: 'pending' for m in modes}
         return followups, modes, details, tier
 
-    def _assigned_modules(self, project_id: str) -> list[str]:
-        assigned: set[str] = set()
+    def _module_owners(self, project_id: str) -> dict[str, list[str]]:
+        owners: dict[str, list[str]] = {}
         if hasattr(self.storage, 'get_lan_access_config'):
             try:
                 cfg = self.storage.get_lan_access_config() or {}
@@ -731,22 +731,26 @@ class BusinessService:
                     if not acc.get('enabled', True) or str(acc.get('role') or '') == 'admin':
                         continue
                     allowed = acc.get('allowed_projects') or []
-                    if allowed and project_id not in allowed:
+                    if project_id not in allowed:
                         continue
                     perms = acc.get('permissions') or {}
+                    label = str(acc.get('display_name') or acc.get('username') or '协作者')
                     for m in ('trips', 'transfers', 'rooms', 'meals'):
                         if perms.get(m) == 'edit':
-                            assigned.add(m)
+                            owners.setdefault(m, [])
+                            if label not in owners[m]:
+                                owners[m].append(label)
             except Exception:
                 pass
-        return sorted(assigned)
+        return owners
 
     def feed(self, project_id, *, account, is_admin=False):
         account,is_admin=self._actor(account,is_admin)
         if not (is_admin and not account.get('system_only')) and project_id not in (account.get('allowed_projects') or []):
             raise PermissionError('无权访问此项目')
         caps=set(capabilities(account,is_admin=is_admin)['actions'])
-        assigned_mods = self._assigned_modules(project_id)
+        mod_owners = self._module_owners(project_id)
+        assigned_mods = sorted(mod_owners.keys())
         with self.store._connect(project_id) as conn:
             self._tables(conn)
             plans=[json.loads(r[0]) for r in conn.execute('SELECT payload FROM business_plans ORDER BY created_at DESC LIMIT 200')]
@@ -777,6 +781,7 @@ class BusinessService:
                 'module_modes': m_modes,
                 'module_details': m_details,
                 'assigned_modules': assigned_mods,
+                'module_owners': mod_owners,
                 'target_entity': f"{len(p['diffs'])} 项业务变更",
                 'summary': '；'.join(p['review_reasons']) or '数据已同步',
                 'can_review': can_review,
