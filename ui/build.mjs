@@ -43,6 +43,9 @@ for (const existing of fs.readdirSync(assetsDir)) {
 }
 fs.writeFileSync(path.join(assetsDir, jsFile), jsCode, 'utf8');
 fs.writeFileSync(path.join(assetsDir, cssFile), cssCode, 'utf8');
+const faviconSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">\n  <rect x="1" y="1" width="30" height="30" rx="7" fill="#14161a" stroke="#2d323b" stroke-width="1.5"/>\n  <path d="M9 10.5H23L10.5 21.5H23" fill="none" stroke="#f59e0b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>\n  <circle cx="9" cy="10.5" r="2.2" fill="#fbbf24"/>\n  <circle cx="23" cy="21.5" r="2.2" fill="#fbbf24"/>\n</svg>';
+fs.writeFileSync(path.join(assetsDir, 'favicon.svg'), faviconSvg, 'utf8');
+const faviconDataUri = 'data:image/svg+xml,' + encodeURIComponent(faviconSvg);
 
 const bodyMarkup = `  <div id="appRoot"></div>
   <div id="zywooTip" class="float-tip" role="tooltip"></div>
@@ -58,6 +61,7 @@ const singleHtml = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>zywoo工作节点</title>
+  <link rel="icon" type="image/svg+xml" href="${faviconDataUri}" />
   <style>${safeInlineCss}</style>
 </head>
 <body>
@@ -76,6 +80,7 @@ const webHtml = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>zywoo工作节点</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/assets/${cssFile}" />
 </head>
 <body>
