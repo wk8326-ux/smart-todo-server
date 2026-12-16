@@ -98,6 +98,22 @@ class WorkdeskAgentDeps:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     thread_attachments: list[dict[str, Any]] = field(default_factory=list)
+    tool_dedup_cache: dict[str, int] = field(default_factory=dict)
+
+
+def _check_read_dedup(deps: WorkdeskAgentDeps, tool_name: str, args_obj: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        sig = f"{tool_name}:{json.dumps(args_obj, ensure_ascii=False, sort_keys=True)}"
+    except Exception:
+        return None
+    prev = deps.tool_dedup_cache.get(sig)
+    if prev is not None:
+        return {
+            "deduplicated": True,
+            "note": f"本轮第 {prev} 步已使用完全相同参数调用过 {tool_name}，请直接复用上文返回结果，严禁重复读取。",
+        }
+    deps.tool_dedup_cache[sig] = len(deps.tool_dedup_cache) + 1
+    return None
 
 
 _TOOL_CLEAR_KEEP_RECENT = 2
@@ -965,6 +981,8 @@ def _submit_agent_plan(deps, pid, kind, data, notification_mode='notify'):
         'summary': plan.get('review_reasons') or [],
     })
     res_out = {'plan':plan,'message':'已执行并同步' if plan['status']=='applied' else '已生成具体计划，请在协同流人工审核；尚未执行业务修改'}
+    if plan['status'] == 'applied':
+        res_out['tip'] = '以上变更已实时落库，直接向用户汇报即可，无需再调用 search_guests 复查。'
     if isinstance(plan.get('board_counts'), dict):
         res_out['board_counts'] = plan['board_counts']
     return res_out
@@ -1947,15 +1965,31 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         names: list[str] | None = None,
         group_by: str = "",
         response_format: str = "concise",
+        fields: str = "",
         offset: int = 0,
         limit: int = 30,
         project_id: str = "",
     ) -> dict[str, Any]:
         """检索、统计或列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
         - filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。
-        - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行，查大部队航班或部门分布首选）。
-        - response_format 可选: concise（默认紧凑摘要，省 Token）或 detailed（含完整行程对象与冲突标记）。"""
+        - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行）。
+        - fields 可选: ''（默认）或 'trip'（仅返回身份+行程+出票状态字段，改航班/核票首选，体积省 65%）。
+        - response_format 可选: concise（默认紧凑摘要）或 detailed（含完整行程对象）。
+        - 按 names 批量检索时，未精确命中的姓名会自动返回 fuzzy_suggestions 同姓/近似候选，一步定位错别字。"""
         deps = ctx.deps
+        dedup_hit = _check_read_dedup(deps, "search_guests", {
+            "query": str(query or "").strip().lower(),
+            "filter_issue": str(filter_issue or "all").strip().lower(),
+            "names": sorted(str(n or "").strip() for n in (names or []) if str(n or "").strip()),
+            "group_by": str(group_by or "").strip().lower(),
+            "response_format": str(response_format or "concise").strip().lower(),
+            "fields": str(fields or "").strip().lower(),
+            "offset": int(offset or 0),
+            "limit": int(limit or 30),
+            "project_id": str(project_id or deps.project_id or "").strip(),
+        })
+        if dedup_hit is not None:
+            return dedup_hit
         pid, err = _resolve_project_id(deps, project_id)
         if err:
             return {"error": err}
@@ -2092,6 +2126,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             }
 
         sliced_raw = matched_raw[off : off + lim]
+        trip_only = str(fields or "").strip().lower() in {"trip", "trips"}
         compact_mode = (rf != "detailed") or (len(sliced_raw) > 30)
         out_guests: list[dict[str, Any]] = []
         for g in sliced_raw:
@@ -2105,6 +2140,19 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 "dept": str(g.get("dept") or ""),
                 "is_staff": int(g.get("is_staff") or 0) == 1,
             }
+            if trip_only:
+                if extra:
+                    trip_extra = {k: v for k, v in extra.items() if any(w in str(k) for w in ("出票", "票号", "航班", "行程", "去程", "返程", "到达", "离开", "备注"))}
+                    if trip_extra:
+                        item["extra_fields"] = trip_extra
+                if can_trips:
+                    tlist = trip_by_gid.get(gid) or []
+                    item["trips"] = [
+                        {"direction": t.get("direction"), "no": t.get("transport_no"), "date": t.get("trip_date"), "eta": t.get("eta"), "terminal": t.get("terminal")}
+                        for t in tlist[:2]
+                    ]
+                out_guests.append(item)
+                continue
             if str(g.get("gender") or "").strip():
                 item["gender"] = str(g.get("gender")).strip()
             if str(g.get("vip_level") or "").strip():
@@ -2139,7 +2187,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             out_guests.append(item)
 
         has_more = (off + len(out_guests)) < len(matched_raw)
-        return {
+        res_sg: dict[str, Any] = {
             "total_matched": len(matched_raw),
             "total_active_guests": total_active_guests,
             "staff_count": staff_count,
@@ -2148,10 +2196,37 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "showing": len(out_guests),
             "has_more": has_more,
             "next_offset": (off + len(out_guests)) if has_more else None,
-            "response_format": "detailed" if rf == "detailed" else "concise",
+            "response_format": "trip" if trip_only else ("detailed" if rf == "detailed" else "concise"),
             "compact": compact_mode,
             "guests": out_guests,
         }
+        if name_set:
+            found_norm = {re.sub(r"\s+", "", str(g.get("name") or "")).lower() for g in matched_raw}
+            missing_names = [str(n).strip() for n in (names or []) if str(n).strip() and re.sub(r"\s+", "", str(n)).lower() not in found_norm]
+            if missing_names:
+                res_sg["not_found"] = missing_names
+                fuzzy: dict[str, list[dict[str, str]]] = {}
+                for mn in missing_names[:10]:
+                    mn_c = re.sub(r"\s+", "", mn)
+                    cands: list[tuple[int, dict[str, str]]] = []
+                    for g in guests:
+                        gn = re.sub(r"\s+", "", str(g.get("name") or ""))
+                        if not gn:
+                            continue
+                        score = 0
+                        if mn_c and gn[0] == mn_c[0]:
+                            score += 2
+                        shared = len(set(mn_c) & set(gn))
+                        if shared >= max(1, min(len(mn_c), len(gn)) - 1):
+                            score += shared * 2
+                        if score >= 3:
+                            cands.append((score, {"guest_id": str(g.get("guest_id") or g.get("id") or ""), "name": str(g.get("name") or ""), "dept": str(g.get("dept") or "")}))
+                    if cands:
+                        cands.sort(key=lambda x: x[0], reverse=True)
+                        fuzzy[mn] = [c[1] for c in cands[:4]]
+                if fuzzy:
+                    res_sg["fuzzy_suggestions"] = fuzzy
+        return res_sg
 
     @agent.tool
     def search_reference_tables(
@@ -2251,6 +2326,16 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         - 'rooms': 住宿分房概况（排房前传 include_details=True 获取完整房源与行程窗）
         - 'meals': 餐食排桌摘要（可按 date 筛选）
         - 'exceptions': 冲突、现场上报与待审批（category 可选 all/conflicts/field_reports/pending_approvals）"""
+        dedup_hit = _check_read_dedup(ctx.deps, "get_module_summary", {
+            "module": str(module or "").strip().lower(),
+            "date": str(date or "").strip(),
+            "category": str(category or "all").strip().lower(),
+            "include_details": bool(include_details),
+            "limit": int(limit or 15),
+            "project_id": str(project_id or ctx.deps.project_id or "").strip(),
+        })
+        if dedup_hit is not None:
+            return dedup_hit
         return _cap_tool_payload(
             _get_module_summary_impl(
                 ctx.deps,
@@ -2271,7 +2356,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         project_id: str = "",
         limit: int = 5,
     ) -> dict[str, Any]:
-        """使用轻量 SQLite FTS5 按需检索项目规则、经验规范与历史变更说明（不引入向量库）。"""
+        """按需检索管理员「技能库（Playbooks）」中的业务 SOP/示例规范与项目备注。若项目上下文已注明技能库为 0 条，请勿调用。"""
         deps = ctx.deps
         pid = str(project_id or deps.project_id or "").strip()
         if pid:
@@ -2282,71 +2367,91 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if not q:
             return {"error": "检索关键词不能为空"}
         lim = max(1, min(int(limit or 5), 10))
+        dedup_hit = _check_read_dedup(deps, "search_project_rules", {"query": q.lower(), "project_id": pid, "limit": lim})
+        if dedup_hit is not None:
+            return dedup_hit
 
-        docs: list[tuple[str, str, str]] = []
+        docs: list[tuple[str, str, str, str]] = []
         try:
             snap = deps.storage.get_snapshot()
             for pb in snap.get("playbooks") or []:
                 if isinstance(pb, dict):
                     title = str(pb.get("name") or pb.get("title") or "经验规范")
                     steps_val = pb.get("steps")
-                    steps_txt = "\n".join(str(x) for x in steps_val) if isinstance(steps_val, list) else str(steps_val or "")
+                    steps_txt = "\n".join(f"{i+1}. {x}" for i, x in enumerate(steps_val)) if isinstance(steps_val, list) else str(steps_val or "")
                     kw_val = pb.get("keywords")
                     kw_txt = " ".join(str(x) for x in kw_val) if isinstance(kw_val, list) else str(kw_val or "")
-                    body = "\n".join(
-                        str(x) for x in [
-                            pb.get("description") or "",
-                            pb.get("guardrail") or pb.get("redlines") or "",
-                            pb.get("input_spec") or "",
-                            steps_txt,
-                            pb.get("verify_spec") or pb.get("acceptance") or "",
-                            kw_txt,
-                        ]
-                        if x
-                    ).strip()
+                    sections = []
+                    if pb.get("guardrail") or pb.get("redlines"):
+                        sections.append(f"【红线保护】\n{pb.get('guardrail') or pb.get('redlines')}")
+                    if pb.get("input_spec"):
+                        sections.append(f"【输入与示例】\n{pb.get('input_spec')}")
+                    if steps_txt:
+                        sections.append(f"【标准步骤】\n{steps_txt}")
+                    if pb.get("verify_spec") or pb.get("acceptance"):
+                        sections.append(f"【核对验收】\n{pb.get('verify_spec') or pb.get('acceptance')}")
+                    if pb.get("description"):
+                        sections.append(str(pb.get("description")))
+                    body = "\n".join(sections).strip()
                     if body:
-                        docs.append(("playbook", title, body))
+                        docs.append(("playbook", title, kw_txt, body))
             if pid:
                 for t in snap.get("tasks") or []:
                     if isinstance(t, dict) and str(t.get("id") or "") == pid:
                         for nd in (t.get("timeline") or [])[-30:]:
                             if isinstance(nd, dict) and nd.get("kind") == "note" and nd.get("text"):
-                                docs.append(("project_note", f"项目备注 {nd.get('time_label') or ''}", str(nd.get("text"))))
+                                docs.append(("project_note", f"项目备注 {nd.get('time_label') or ''}", "", str(nd.get("text"))))
                         if t.get("ai_summary"):
-                            docs.append(("project_summary", "最新项目纪要", str(t.get("ai_summary"))))
+                            docs.append(("project_summary", "最新项目纪要", "", str(t.get("ai_summary"))))
         except Exception:
             pass
 
         if not docs:
-            return {"matches": [], "note": "当前暂无可检索的项目规则或经验规范"}
+            return {"matches": [], "note": "当前技能库与项目备注均为 0 条，请勿重复调用 search_project_rules，直接按系统提示词或总表已有记录执行。"}
 
+        raw_tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]{2,}", q) if t]
+        if not raw_tokens:
+            raw_tokens = [q.lower()]
+        search_terms: list[str] = list(dict.fromkeys(raw_tokens))
+        for tok in raw_tokens:
+            if len(tok) >= 4 and all("\u4e00" <= ch <= "\u9fff" for ch in tok):
+                for idx_c in range(len(tok) - 1):
+                    bg = tok[idx_c:idx_c + 2]
+                    if bg not in search_terms:
+                        search_terms.append(bg)
+
+        scored: list[tuple[int, str, str, str]] = []
+        for kind, title, kw_txt, body in docs:
+            tl, kl, bl = title.lower(), kw_txt.lower(), body.lower()
+            score = 0
+            if q.lower() in tl:
+                score += 20
+            for term in search_terms[:24]:
+                if term in tl:
+                    score += 6
+                if term in kl:
+                    score += 5
+                if term in bl:
+                    score += 2
+            if score > 0:
+                scored.append((score, kind, title, body))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
         matches: list[dict[str, str]] = []
-        # Use in-memory SQLite FTS5 for zero-dependency full-text search, with substring fallback for CJK
-        try:
-            conn = sqlite3.connect(":memory:")
-            conn.execute("CREATE VIRTUAL TABLE rules_fts USING fts5(kind, title, body, tokenize='unicode61')")
-            conn.executemany("INSERT INTO rules_fts (kind, title, body) VALUES (?, ?, ?)", docs)
-            tokens = [t for t in re.findall(r"[\w\u4e00-\u9fff]+", q) if t]
-            if tokens:
-                fts_q = " OR ".join(f'"{t}"' for t in tokens[:8])
-                rows = conn.execute(
-                    "SELECT kind, title, snippet(rules_fts, 2, '[', ']', '…', 32) FROM rules_fts WHERE rules_fts MATCH ? LIMIT ?",
-                    (fts_q, lim),
-                ).fetchall()
-                for kind, title, snip in rows:
-                    matches.append({"kind": kind, "title": title, "excerpt": snip})
-            conn.close()
-        except Exception:
-            pass
-
+        for _, kind, title, body in scored[:lim]:
+            matches.append({
+                "kind": kind,
+                "title": title,
+                "content": body[:1800] if kind == "playbook" else body[:400],
+            })
         if not matches:
-            ql = q.lower()
-            for kind, title, body in docs:
-                if ql in title.lower() or ql in body.lower():
-                    matches.append({"kind": kind, "title": title, "excerpt": body[:240]})
-                    if len(matches) >= lim:
-                        break
-        return {"query": q, "matches": matches[:lim]}
+            return {
+                "query": q,
+                "matches": [],
+                "available_titles": [d[1] for d in docs[:10]],
+                "note": "未命中关键词，可参考 available_titles 直接按标题查询一次，不要盲目重复搜索。",
+            }
+        return {"query": q, "matches": matches}
 
     @agent.tool
     def upsert_master_guest_tool(
@@ -2663,6 +2768,17 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         limit: int = 30,
     ) -> dict[str, Any]:
         """读取本对话上传的附件（.xls/.xlsx/.csv/.docx/.pdf/.txt等）。建议先传 mode='schema' 获取表头、样本行与低基数列分布统计；读明细时传 columns=['列1','列2'] 做列投影以大幅节省上下文。"""
+        dedup_hit = _check_read_dedup(ctx.deps, "read_chat_attachment", {
+            "filename": str(filename or "").strip(),
+            "query": str(query or "").strip(),
+            "sheet": str(sheet or "").strip(),
+            "mode": str(mode or "rows").strip().lower(),
+            "columns": list(columns or []),
+            "offset": int(offset or 0),
+            "limit": int(limit or 30),
+        })
+        if dedup_hit is not None:
+            return dedup_hit
         return _read_chat_attachment_tool_impl(
             ctx.deps,
             filename=filename,

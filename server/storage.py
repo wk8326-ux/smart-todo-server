@@ -500,6 +500,92 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     return meta, body
 
 
+
+DEFAULT_SOP_PLAYBOOKS: list[dict[str, Any]] = [
+    {
+        "id": "pb_sop_master_crud",
+        "name": "汇总表人员增删改查 SOP",
+        "mode": "template_fill",
+        "keywords": ["汇总表", "总表", "增删改查", "新增人员", "删除人员", "批量修改", "出票状态"],
+        "guardrail": (
+            "1. 汇总表是全项目最高权威源，所有人员变更必须写汇总表，严禁跳过。\n"
+            "2. 涉及 2 人及以上修改必须一次性调用 batch_upsert_master_guests_tool，禁止逐人调用 upsert_master_guest_tool。\n"
+            "3. 写入工具返回 applied 即已实时落库，严禁写完后再调用 search_guests 复查。\n"
+            "4. 删除人员前必须核对准确 guest_id 与部门；同名或查无此人必须先请示确认。"
+        ),
+        "input_spec": "用户给出的人员姓名、部门/身份、增删改字段指令（可批量多人混合指令）。",
+        "steps": [
+            "用 search_guests(names=[全部涉及姓名], fields='trip') 一次查齐所有目标人员；若返回 fuzzy_suggestions（如同音错别字“胡士武→胡世武”），直接核对候选，不要反复模糊搜索。",
+            "若为新增人员且缺少手机号/身份证，先查一次 search_reference_tables 补齐；仍缺失则按已有信息写入并注明待补。",
+            "一次性调用 batch_upsert_master_guests_tool（增/改）或 remove_master_guest_tool（删）完成落库。",
+            "直接按工具返回的变更摘要向用户汇报结果，不再二次查表验尸。",
+        ],
+        "verify_spec": "汇报需包含：已更新/删除人数、每人关键字段前后变化、未命中或需人工确认的异常项。",
+    },
+    {
+        "id": "pb_sop_trip_format",
+        "name": "个人行程与多段联程维护规范（含示例）",
+        "mode": "template_fill",
+        "keywords": ["行程", "航班", "多段", "联程", "隔夜", "中转", "跨天", "示例", "规范", "大部队", "待定", "出票"],
+        "guardrail": (
+            "1. 多段联程必须完整保留全部航段并用 / 分隔，严禁只写单段。\n"
+            "2. 隔夜跨天中转必须在时间前写明日期 MM-DD，严禁写 (-1)。\n"
+            "3. 用户说「随大部队」时，直接引用项目上下文中的高频大部队航班信息，无需额外调用 get_module_summary。\n"
+            "4. 用户说「先待定」时，航班号与时间明确写「待定」，严禁编造航班号或时间。"
+        ),
+        "input_spec": (
+            "标准写法示例（可直接在技能库中修改本段以更新全员规范）：\n"
+            "- 示例1（直飞单段）：arr_date='2026-12-24', arr_flight='CZ6657', arr_time='07:00-11:35', extra_fields={'去程出票': '已出票'}\n"
+            "- 示例2（同日两段联程）：arr_date='2026-12-24', arr_flight='MU5101 / CZ6657', arr_time='07:10-09:00 / 10:30-12:15'\n"
+            "- 示例3（去程隔夜跨天两段，前一天出发次日抵黑河）：arr_date='2026-12-20'（以抵黑河日为准）, arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:50 / 12-20 08:10-10:05'\n"
+            "- 示例4（返程隔夜跨天两段，当日离黑河次日抵目的地）：dep_date='2026-12-25'（以离黑河日为准）, dep_flight='CZ6658 / CA1644', dep_time='12-25 13:00-15:00 / 12-26 08:30-10:40'\n"
+            "- 示例5（提前出发航班待定）：arr_date='2026-12-21', arr_flight='待定', arr_time='待定'"
+        ),
+        "steps": [
+            "用 search_guests(names=[...], fields='trip') 查清目标人员当前行程与 guest_id。",
+            "严格对照上述 5 类示例组装字段：去程日期锚定抵达活动地日期，返程日期锚定离开活动地日期；仅标注出票状态时只改 extra_fields 不动原航班。",
+            "一次性调用 batch_upsert_master_guests_tool 落库。",
+        ],
+        "verify_spec": "核对航段数完整、无 (-1) 写法、出票状态准确、未误覆盖另一方向的原有行程。",
+    },
+    {
+        "id": "pb_sop_ticket_reconcile",
+        "name": "出票表与航班核对表批量回填 SOP",
+        "mode": "template_fill",
+        "keywords": ["出票表", "核对航班", "回填", "附件", "Excel", "对账", "批量回填", "机票"],
+        "guardrail": (
+            "1. 严禁对同一附件重复调用 read_chat_attachment(mode='schema') 或重复全量分页读取。\n"
+            "2. 严禁在 reconcile_table_with_master 返回比对结果后，又把整张附件和总表全量重读一遍。\n"
+            "3. 同一轮内不要用相同参数重复调用 search_guests(group_by=...)。"
+        ),
+        "input_spec": "对话中上传的机票出票表 / 航班核对 Excel 附件。",
+        "steps": [
+            "优先直接调用 reconcile_table_with_master 获取附件与汇总表的结构化差异与 guest_id。",
+            "仅针对存在多段联程、姓名近似或字段冲突的少量人员，做 1 次 search_guests(names=[...], fields='trip') 核实。",
+            "按实际出票信息一次性调用 batch_upsert_master_guests_tool 批量回填汇总表。",
+            "输出简洁清单：已回填人数、关键变更项、待人工确认的退改签/未匹配名单。",
+        ],
+        "verify_spec": "单轮工具调用控制在 3–5 步内完成，无重复读附件、无写后二次查表。",
+    },
+    {
+        "id": "pb_sop_fix_by_example",
+        "name": "纠错与仿照示例改写 SOP",
+        "mode": "template_fill",
+        "keywords": ["写错了", "改错", "仿照", "示例", "重新写入", "规范写法", "修正"],
+        "guardrail": (
+            "1. 当用户说「按示例改」「写错了重改」时，先查技能库《个人行程与多段联程维护规范（含示例）》或用户点名的参照嘉宾。\n"
+            "2. 最多调用 1 次 search_project_rules，严禁连续空搜或反复试探规则库。"
+        ),
+        "input_spec": "用户指出的错误人员姓名、参照示例说明或参照嘉宾姓名。",
+        "steps": [
+            "查技能库《个人行程与多段联程维护规范（含示例）》或用 search_guests 查参照嘉宾 + 目标人员。",
+            "严格对齐示例格式，一次性调用 batch_upsert_master_guests_tool 覆盖修正。",
+            "直接展示修改前后对比，不再二次查表。",
+        ],
+        "verify_spec": "确认已消除原错误格式，且单轮不超过 3 步工具调用。",
+    },
+]
+
 def _parse_playbook_sections(body: str) -> dict[str, Any]:
     buckets: dict[str, list[str]] = {
         "guardrail": [],
@@ -611,6 +697,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             self.staging_dir.mkdir(parents=True, exist_ok=True)
             self.logs_dir.mkdir(parents=True, exist_ok=True)
             self.playbooks_dir.mkdir(parents=True, exist_ok=True)
+            self._ensure_default_sop_playbooks()
             self.doorbells_dir.mkdir(parents=True, exist_ok=True)
             self.triggers_dir.mkdir(parents=True, exist_ok=True)
             self.quick_prompts_dir.mkdir(parents=True, exist_ok=True)
@@ -1430,6 +1517,21 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
     # ------------------------------------------------------------------
     # Playbooks (Experience Pool)
     # ------------------------------------------------------------------
+    def _ensure_default_sop_playbooks(self) -> None:
+        marker = self.playbooks_dir / ".sop_seeded_v1"
+        if marker.exists():
+            return
+        try:
+            existing_mds = list(self.playbooks_dir.glob("*.md"))
+            if not existing_mds:
+                for pb in DEFAULT_SOP_PLAYBOOKS:
+                    target = self.playbooks_dir / f"{pb['id']}.md"
+                    if not target.exists():
+                        _atomic_write_text(target, _serialize_playbook_md({**pb, "updated_at": _today_str()}))
+            marker.write_text("1\n", encoding="utf-8")
+        except Exception:
+            pass
+
     def list_playbooks(self) -> list[dict[str, Any]]:
         with self._tasks_lock():
             self.playbooks_dir.mkdir(parents=True, exist_ok=True)

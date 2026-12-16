@@ -875,12 +875,17 @@ class LocalWebBridge:
             parts.append(f"周期：{proj.get('start_at', '')} ~ {proj.get('due_at', '')}")
         if proj.get("ai_summary"):
             parts.append(f"最新项目摘要：{str(proj.get('ai_summary'))[:500]}")
+        pbs = [x for x in (state_obj.get("playbooks") or []) if isinstance(x, dict)]
         pb_id = proj.get("playbook_id")
         if pb_id:
-            pbs = state_obj.get("playbooks") or []
-            pb = next((x for x in pbs if isinstance(x, dict) and x.get("id") == pb_id), None)
+            pb = next((x for x in pbs if x.get("id") == pb_id), None)
             if pb:
                 parts.append(f"绑定技能/规范：{pb.get('name', '')}；护栏：{str(pb.get('guardrail', ''))[:300]}")
+        if pbs:
+            pb_titles = "；".join(f"{i + 1}.{x.get('name') or x.get('id')}" for i, x in enumerate(pbs[:12]))
+            parts.append(f"可用技能库（共 {len(pbs)} 条，遇对应场景可用 search_project_rules 按标题一次读取完整 SOP 与示例）：{pb_titles}")
+        else:
+            parts.append("可用技能库：0 条（当前无自定义技能，禁止调用 search_project_rules 空搜）")
         linked = proj.get("linked_tables") or []
         if linked:
             master_names: list[str] = []
@@ -915,6 +920,29 @@ class LocalWebBridge:
                         f"待分房 {counts.get('unassigned_room', 0)}，"
                         f"冲突 {counts.get('conflicts', 0)}"
                     )
+                trips_list = (board or {}).get("trips") or []
+                if trips_list:
+                    from collections import Counter as _TripCounter
+                    arr_c: _TripCounter[tuple[str, str, str]] = _TripCounter()
+                    dep_c: _TripCounter[tuple[str, str, str]] = _TripCounter()
+                    for tr in trips_list:
+                        if not isinstance(tr, dict):
+                            continue
+                        fno = str(tr.get("transport_no") or "").strip()
+                        if not fno or fno in {"待定", "-", "无"}:
+                            continue
+                        key = (str(tr.get("trip_date") or "").strip(), fno, str(tr.get("eta") or "").strip())
+                        if str(tr.get("direction") or "") == "departure":
+                            dep_c[key] += 1
+                        else:
+                            arr_c[key] += 1
+                    arr_top = "、".join(f"{d} {f}({t or '时间待定'},{n}人)" for (d, f, t), n in arr_c.most_common(3) if n >= 2)
+                    dep_top = "、".join(f"{d} {f}({t or '时间待定'},{n}人)" for (d, f, t), n in dep_c.most_common(3) if n >= 2)
+                    if arr_top or dep_top:
+                        parts.append(
+                            f"高频/大部队航班速查（随大部队改签可直接引用，无需另调 get_module_summary）："
+                            f"{'去程 ' + arr_top if arr_top else ''}{'；' if arr_top and dep_top else ''}{'返程 ' + dep_top if dep_top else ''}"
+                        )
             except Exception:
                 pass
         if _business_admin_session(sess):
