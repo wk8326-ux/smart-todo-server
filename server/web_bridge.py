@@ -2533,6 +2533,8 @@ class LocalWebBridge:
                                         et = ev.get("type")
                                         if et in {"tool_start", "tool_done", "delta", "heartbeat"}:
                                             _send_sse(et, ev)
+                                            if sse_disconnected:
+                                                break
                                         elif et == "not_configured":
                                             final_amsg = _enqueue_fallback("not_configured")
                                             final_status = "queued"

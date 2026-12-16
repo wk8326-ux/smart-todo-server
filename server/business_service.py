@@ -432,7 +432,7 @@ class BusinessService:
                                 cur_hash = _guest_row_hash(dict(cur_row) if cur_row is not None else None)
                                 if expected_hashes.get(gid_chk) != cur_hash:
                                     gname = str(op['data'].get('name') or (dict(cur_row).get('name') if cur_row else gid_chk))
-                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，为防脏写已拦截，请重新预览')
+                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，此计划已过期（为防脏写已拦截），请重新预览')
                     elif plan['kind'] == 'master_remove':
                         for op in plan['operations']:
                             gid_chk = str(op['data'].get('guest_id') or '')
