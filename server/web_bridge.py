@@ -2634,7 +2634,7 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "request": updated}, status=200)
                         return
 
-                    if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/rollback', '/api/business/followup', '/api/master/guest/remove', '/api/master/guest/upsert'}:
+                    if parsed.path in {'/api/business/prepare', '/api/business/execute', '/api/business/review', '/api/business/rollback', '/api/business/followup', '/api/business/force_close', '/api/master/guest/remove', '/api/master/guest/upsert'}:
                         sess_b = self._resolve_session()
                         if not sess_b['authenticated']:
                             self._send_json({'error':'请先登录'}, status=401)
@@ -2650,6 +2650,8 @@ class LocalWebBridge:
                         try:
                             if parsed.path == '/api/business/followup':
                                 plan_b = service_b.followup(pid_b, str(body_b.get('plan_id') or ''), str(body_b.get('module') or ''), str(body_b.get('state') or ''), **actor_b)
+                            elif parsed.path == '/api/business/force_close':
+                                plan_b = service_b.force_close(pid_b, str(body_b.get('plan_id') or ''), **actor_b)
                             elif parsed.path == '/api/business/rollback':
                                 plan_b = service_b.rollback(pid_b, str(body_b.get('plan_id') or ''), **actor_b)
                             elif parsed.path in {'/api/business/execute', '/api/business/review'}:
@@ -2661,7 +2663,11 @@ class LocalWebBridge:
                                 input_b = ({'guest':body_b.get('guest') or {}} if kind_b=='master_upsert' else {'guest_ids':body_b.get('guest_ids') or [body_b.get('guest_id')]}) if direct_b else body_b.get('data') or {}
                                 plan_b = service_b.prepare(pid_b, kind_b, input_b, notification_mode=body_b.get('notification_mode','notify'), **actor_b)
                                 if direct_b:
-                                    plan_b = service_b.execute(pid_b, plan_b['id'], **actor_b)
+                                    can_direct_approve = bool(body_b.get('confirmed')) and (
+                                        _business_admin_session(sess_b)
+                                        or 'master.approve' in capabilities(actor_b['account'], is_admin=actor_b['is_admin'])['actions']
+                                    )
+                                    plan_b = service_b.execute(pid_b, plan_b['id'], human_review=can_direct_approve, **actor_b)
                             bridge._record_audit(action='business.'+parsed.path.rsplit('/',1)[-1], status=plan_b['status'], actor_id=str(actor_b['account'].get('id') or 'local_admin'), task_id=pid_b, detail={'plan_id':plan_b['id'],'kind':plan_b['kind']})
                             # Thread Sync: write compact system receipt into chat thread when direct-confirming or rolling back
                             if thid_b and parsed.path in {'/api/business/review', '/api/business/rollback'} and getattr(bridge, 'chat_store', None) is not None:

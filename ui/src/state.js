@@ -117,6 +117,9 @@ export const state = {
     requestsByProject: {},
     loading: false,
     composerOpen: false,
+    activeTab: 'todo',
+    justResolved: {},
+    openMenuId: '',
     form: {
       target_entity: '',
       summary: '',
@@ -124,6 +127,7 @@ export const state = {
       affected_modules: ['trips', 'transfers', 'rooms', 'meals'],
     },
   },
+  masterRemoveModal: null,
   automationModal: {
     loading: false,
     jobs: [],

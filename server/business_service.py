@@ -185,20 +185,32 @@ class BusinessService:
                 if len(rows) > 20:
                     reasons.append('大批量总表变更')
                 if any(r.get('attendance_status') == 'cancelled' for r in rows):
-                    reasons.append('取消参会并释放关联安排')
+                    reasons.append('未成行并释放关联安排')
             elif kind == 'master_remove':
                 gids = data.get('guest_ids') or [data.get('guest_id')]
                 if not isinstance(gids, list) or not 1 <= len(gids) <= 100 or len(set(gids)) != len(gids):
                     raise ValueError('请选择 1–100 位不重复人员')
+                all_transfers = [dict(r) for r in conn.execute('SELECT transfer_id, slots_json FROM transfers').fetchall()]
+                all_meals = [dict(r) for r in conn.execute('SELECT meal_id, slots_json FROM meals').fetchall()]
+                overrides_map = self.store._load_meta_json(conn, 'transfer_guest_overrides', {}) or {}
                 for gid in gids:
                     if gid not in guests:
                         raise ValueError('人员不在当前有效名单中')
                     if gid not in scoped_ids:
                         raise PermissionError('该人员不在授权酒店范围')
                     g = guests[gid]
-                    counts = {t: conn.execute(f'SELECT COUNT(*) FROM {t} WHERE guest_id=?', (gid,)).fetchone()[0] for t in ('trips','room_stays')}
-                    diffs.append({'guest_id':gid,'name':g['name'],'changes':[{'field':'在册状态','before':'在册','after':'已移出'}], 'impact':counts})
-                    operations.append({'kind': kind, 'data': {'guest_id':gid}})
+                    before_hashes[str(gid)] = _guest_row_hash(dict(g))
+                    tr_cnt = sum(1 for v in all_transfers if any(s.get('guest_id') == gid for s in _normalize_slots(v.get('slots_json'))))
+                    tr_cnt += sum(1 for k in overrides_map if isinstance(k, str) and k.endswith('::' + gid))
+                    ml_cnt = sum(1 for m in all_meals if any(s.get('guest_id') == gid for s in _normalize_slots(m.get('slots_json'))))
+                    counts = {
+                        'trips': conn.execute('SELECT COUNT(*) FROM trips WHERE guest_id=?', (gid,)).fetchone()[0],
+                        'room_stays': conn.execute("SELECT COUNT(*) FROM room_stays WHERE guest_id=? AND status!='cancelled'", (gid,)).fetchone()[0],
+                        'transfers': tr_cnt,
+                        'meals': ml_cnt,
+                    }
+                    diffs.append({'guest_id':gid,'name':g['name'],'dept':g.get('dept',''),'changes':[{'field':'在册状态','before':'在册','after':'已移出'}], 'impact':counts})
+                    operations.append({'kind': kind, 'data': {'guest_id':gid, 'name':g['name']}})
                 reasons.append('移出人员并释放行程、住宿、接送及餐食')
             elif kind == 'room_assign':
                 operations, diffs, reasons, issues = self._plan_rooms(conn, {**data, '_project_id': project_id}, account, is_admin)
@@ -215,7 +227,7 @@ class BusinessService:
                 if not meal or not isinstance(gids, list) or not gids or any(g not in guests for g in gids):
                     raise ValueError('餐次或人员无效')
                 if any(guests[g].get('attendance_status') == 'cancelled' for g in gids):
-                    raise ValueError('已取消参会人员不可分配餐食')
+                    raise ValueError('未成行人员不可分配餐食')
                 if meal['meal_date']:
                     trips = [dict(r) for r in conn.execute('SELECT * FROM trips')]
                     windows, _ = self.store._compute_guest_trip_windows(list(guests.values()),trips,[])
@@ -230,6 +242,7 @@ class BusinessService:
                 merged = slots + [{'type':'guest','guest_id':g} for g in dict.fromkeys(gids) if not any(s.get('guest_id') == g for s in slots)]
                 if len(merged) > int(meal['capacity'] or 10):
                     raise ValueError('该桌容量不足')
+                before_hashes[str(mid)] = _guest_row_hash(dict(meal))
                 operations = [{'kind':kind, 'data':{'meal_id':mid,'slots':merged}}]
                 diffs = [{'name':str(meal['table_no'] or mid),'changes':[{'field':'增加席位','before':len(slots),'after':len(merged)}]}]
             if kind == 'master_upsert' and operations and all(not op['data'].get('guest_id') for op in operations):
@@ -238,12 +251,48 @@ class BusinessService:
                 reasons.append('总表负责人确认后生效')
             if issues:
                 reasons.extend(issues)
+            origin_mod = ''
+            if not is_admin:
+                perms_map = account.get('permissions') or {}
+                for cand_m in ('rooms', 'transfers', 'meals', 'trips'):
+                    if perms_map.get(cand_m) == 'edit' and perms_map.get('master') != 'edit':
+                        origin_mod = cand_m
+                        break
+            if kind == 'master_remove':
+                act_type = 'remove'
+                imp_tier = 'high'
+            elif kind == 'master_upsert':
+                if any((op.get('data') or {}).get('attendance_status') == 'cancelled' for op in operations):
+                    act_type = 'remove'
+                    imp_tier = 'high'
+                elif diffs and all(isinstance(df, dict) and df.get('is_new') for df in diffs):
+                    act_type = 'add'
+                    imp_tier = 'medium'
+                else:
+                    act_type = 'update'
+                    trip_or_sched_keys = {'arr_date','arr_flight','arr_time','arr_route','dep_date','dep_flight','dep_time','dep_route','diet_note','attendance_status'}
+                    has_sched_change = any(
+                        c.get('field') in trip_or_sched_keys
+                        for df in diffs if isinstance(df, dict)
+                        for c in (df.get('changes') or [])
+                    )
+                    imp_tier = 'medium' if has_sched_change else 'fyi'
+            elif kind == 'room_assign':
+                act_type = 'room'
+                imp_tier = 'medium'
+            elif kind == 'transfer_action':
+                act_type = 'transfer'
+                imp_tier = 'medium'
+            else:
+                act_type = 'meal'
+                imp_tier = 'medium'
             plan = {'id': 'bp_'+secrets.token_hex(10), 'project_id':project_id,
                     'owner':str(account.get('id') or 'local_admin'), 'proposer_name':str(account.get('display_name') or account.get('username') or '本机管理员'),
-                    'kind':kind,'module':mod,'action':action,'status':'pending','requires_review':bool(reasons),
+                    'kind':kind,'module':mod,'action':action,'action_type':act_type,'impact_tier':imp_tier,'origin_module':origin_mod,
+                    'status':'pending','requires_review':bool(reasons),
                     'review_reasons':reasons,'issues':issues,'diffs':diffs,'operations':operations,
                     'revision':self._revision(conn),'before_hashes':before_hashes,'notification_mode':notification_mode,'origin':origin,
-                    'overwrite_count': sum(1 for df in diffs if isinstance(df, dict) and df.get('has_overwrite')), 'expires_at': int(time.time()) + 1800, 'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
+                    'overwrite_count': sum(1 for df in diffs if isinstance(df, dict) and df.get('has_overwrite')), 'expires_at': 0, 'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
             self._save(conn, plan)
         return self._public(plan)
 
@@ -371,11 +420,9 @@ class BusinessService:
                     raise ValueError('存在未解决问题，请修改条件后重新规划：'+'；'.join(plan['issues'][:4]))
                 if plan['requires_review'] and not human_review:
                     return {**self._public(plan), 'needs_review':True}
-                if plan.get('expires_at') and int(time.time()) > int(plan['expires_at']):
-                    raise ValueError('该预览计划已超过 30 分钟有效期，请重新生成')
                 if self._revision(conn) != plan['revision']:
+                    expected_hashes = plan.get('before_hashes') or {}
                     if plan['kind'] == 'master_upsert':
-                        expected_hashes = plan.get('before_hashes') or {}
                         if not expected_hashes and any(op['data'].get('guest_id') for op in plan['operations']):
                             raise ValueError('业务数据已变化，此计划已过期，请重新预检')
                         for op in plan['operations']:
@@ -385,7 +432,26 @@ class BusinessService:
                                 cur_hash = _guest_row_hash(dict(cur_row) if cur_row is not None else None)
                                 if expected_hashes.get(gid_chk) != cur_hash:
                                     gname = str(op['data'].get('name') or (dict(cur_row).get('name') if cur_row else gid_chk))
-                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，为防脏写已拦截，请重新预览')
+                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，此计划已过期，请重新预览')
+                    elif plan['kind'] == 'master_remove':
+                        for op in plan['operations']:
+                            gid_chk = str(op['data'].get('guest_id') or '')
+                            if gid_chk:
+                                cur_row = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid_chk,)).fetchone()
+                                gname = str(op['data'].get('name') or (dict(cur_row).get('name') if cur_row else gid_chk))
+                                if cur_row is None or cur_row['status'] != 'active':
+                                    raise ValueError(f'人员「{gname}」已被移出，此计划已过期')
+                                if expected_hashes.get(gid_chk) and expected_hashes.get(gid_chk) != _guest_row_hash(dict(cur_row)):
+                                    raise ValueError(f'人员「{gname}」在预览后已被他人修改，此计划已过期，请重新预览')
+                    elif plan['kind'] == 'meal_update':
+                        for op in plan['operations']:
+                            mid_chk = str(op['data'].get('meal_id') or '')
+                            if mid_chk and expected_hashes.get(mid_chk):
+                                cur_m = conn.execute('SELECT * FROM meals WHERE meal_id=?', (mid_chk,)).fetchone()
+                                if cur_m is None or expected_hashes.get(mid_chk) != _guest_row_hash(dict(cur_m)):
+                                    raise ValueError('该餐桌安排在预览后已被他人修改，此计划已过期，请重新预览')
+                    elif plan['kind'] == 'transfer_action':
+                        pass
                     else:
                         raise ValueError('业务数据已变化，此计划已过期，请重新预检')
                 results=[]
@@ -426,11 +492,12 @@ class BusinessService:
                         authority[gid]='archived'
                         self.store._save_meta_json(conn,'online_master_authority',authority)
                         # Preserve protected historical stays, clear current allocations.
+                        trip_cnt_before = conn.execute("SELECT COUNT(*) FROM trips WHERE guest_id=? AND status!='cancelled'", (gid,)).fetchone()[0]
                         released=self.store._release_guest_unsealed_assignments_conn(conn,gid,_now_iso())
-                        self._clear_meal_slots(conn, gid)
+                        cleared_meals = self._clear_meal_slots(conn, gid)
                         conn.execute("UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
                         conn.execute("UPDATE trips SET status='cancelled', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
-                        r={'guest_id':gid,'archived':True,'released_transfers':released[0],'released_rooms':released[1]}
+                        r={'guest_id':gid,'archived':True,'released_transfers':released[0],'released_rooms':released[1],'released_meals':cleared_meals,'cancelled_trips':trip_cnt_before}
                     elif op['kind']=='room_assign':
                         require(account,project_id,'rooms.assign',is_admin=is_admin)
                         if account.get('allowed_hotels') and d['hotel_id'] not in account['allowed_hotels']:
@@ -468,16 +535,31 @@ class BusinessService:
                 plan['status']='applied'
             plan['reviewed_by']=str(account.get('id') or 'local_admin') if human_review else ''
             plan['updated_at']=int(time.time())
-            plan['followups']={m:'pending' for m in ('trips','transfers','rooms','meals')} if plan['notification_mode']=='notify' and plan['status']=='applied' else {}
+            if plan['notification_mode'] == 'notify' and plan['status'] == 'applied':
+                fups, m_modes, m_details, calc_tier = self._compute_plan_followups(plan)
+                plan['followups'] = fups
+                plan['module_modes'] = m_modes
+                plan['module_details'] = m_details
+                if calc_tier:
+                    plan['impact_tier'] = calc_tier
+            else:
+                plan['followups'] = {}
+                plan['module_modes'] = {}
+                plan['module_details'] = {}
             self._save(conn,plan)
             return self._public(plan)
 
     @staticmethod
     def _clear_meal_slots(conn, gid):
+        cleared = 0
         for meal in conn.execute('SELECT meal_id,slots_json FROM meals').fetchall():
-            slots = [s for s in _normalize_slots(meal['slots_json']) if s.get('guest_id') != gid]
-            conn.execute('UPDATE meals SET slots_json=?,updated_at=? WHERE meal_id=?',
-                         (json.dumps(slots), _now_iso(), meal['meal_id']))
+            orig = _normalize_slots(meal['slots_json'])
+            slots = [s for s in orig if s.get('guest_id') != gid]
+            if len(slots) != len(orig):
+                cleared += (len(orig) - len(slots))
+                conn.execute('UPDATE meals SET slots_json=?,updated_at=? WHERE meal_id=?',
+                             (json.dumps(slots), _now_iso(), meal['meal_id']))
+        return cleared
 
     def _sync_trip_effects(self,conn,pid,gid,old_trips,patch):
         effects=[]
@@ -527,11 +609,144 @@ class BusinessService:
             effects.append('已清理旧接送安排及行程外餐位；新增餐次和具体车次仍需安排')
         return effects
 
+    @staticmethod
+    def _compute_plan_followups(plan: dict) -> tuple[dict, dict, dict, str]:
+        kind = plan.get('kind') or ''
+        diffs = plan.get('diffs') or []
+        results = plan.get('results') or []
+        origin_mod = str(plan.get('origin_module') or '')
+        modes: dict[str, str] = {}
+        details: dict[str, str] = {}
+        tier = str(plan.get('impact_tier') or 'medium')
+
+        if kind == 'master_remove':
+            rel_rooms = sum(int(r.get('released_rooms') or 0) for r in results if isinstance(r, dict))
+            rel_tr = sum(int(r.get('released_transfers') or 0) for r in results if isinstance(r, dict))
+            rel_meals = sum(int(r.get('released_meals') or 0) for r in results if isinstance(r, dict))
+            cn_trips = sum(int(r.get('cancelled_trips') or 0) for r in results if isinstance(r, dict))
+            if cn_trips > 0:
+                modes['trips'] = 'fyi'
+                details['trips'] = f'已自动取消 {cn_trips} 条行程记录'
+            if rel_tr > 0:
+                modes['transfers'] = 'execute'
+                details['transfers'] = f'已释放 {rel_tr} 趟接送席位，请核对空座/派车'
+            elif cn_trips > 0:
+                modes['transfers'] = 'fyi'
+                details['transfers'] = '人员已移出，原行程未绑固定车辆'
+            if rel_rooms > 0:
+                modes['rooms'] = 'execute'
+                details['rooms'] = f'已释放 {rel_rooms} 间未封账住宿，请核对空房'
+            if rel_meals > 0:
+                modes['meals'] = 'execute'
+                details['meals'] = f'已释放 {rel_meals} 个餐食席位，请核对桌次'
+            if not modes:
+                modes['trips'] = 'fyi'
+                details['trips'] = '人员已移出名单（无已排期住宿/接送/餐食）'
+            tier = 'high' if (rel_rooms or rel_tr or rel_meals) else 'medium'
+        elif kind == 'master_upsert':
+            all_fields = {
+                str(c.get('field') or '')
+                for df in diffs if isinstance(df, dict)
+                for c in (df.get('changes') or [])
+            }
+            all_effects = [
+                str(e) for r in results if isinstance(r, dict)
+                for e in (r.get('effects') or [])
+            ]
+            is_cancel = any(
+                (op.get('data') or {}).get('attendance_status') == 'cancelled'
+                for op in (plan.get('operations') or [])
+            )
+            is_all_new = bool(diffs) and all(isinstance(df, dict) and df.get('is_new') for df in diffs)
+            has_room_conflict = any('住宿需处理' in e or '特殊住宿期保持' in e for e in all_effects)
+            trip_fields = {'arr_date','arr_flight','arr_time','arr_route','dep_date','dep_flight','dep_time','dep_route'}
+            if is_cancel:
+                tier = 'high'
+                modes['trips'] = 'fyi'
+                details['trips'] = '人员已标记未成行'
+                modes['transfers'] = 'execute'
+                details['transfers'] = '未成行，请核对接送安排并取消派车'
+                modes['rooms'] = 'execute'
+                details['rooms'] = '未成行，请核对并释放未封账排房'
+                modes['meals'] = 'execute'
+                details['meals'] = '已自动清理餐位，请核对桌次'
+            elif is_all_new:
+                has_trip = bool(all_fields & trip_fields)
+                tier = 'medium' if has_trip else 'fyi'
+                modes['trips'] = 'fyi' if has_trip else 'fyi'
+                details['trips'] = f'新增 {len(diffs)} 位人员' + ('（含行程信息）' if has_trip else '（暂未填行程）')
+                if has_trip:
+                    modes['transfers'] = 'execute'
+                    details['transfers'] = f'新增 {len(diffs)} 人行程，请安排接送机'
+                    modes['rooms'] = 'execute'
+                    details['rooms'] = f'新增 {len(diffs)} 人，请安排住宿房间'
+                    modes['meals'] = 'execute'
+                    details['meals'] = f'新增 {len(diffs)} 人，请安排餐食桌次'
+            elif all_fields & trip_fields:
+                tier = 'high' if has_room_conflict else 'medium'
+                modes['trips'] = 'fyi'
+                details['trips'] = '行程时刻/日期已同步更新'
+                modes['transfers'] = 'execute'
+                details['transfers'] = '旧接送安排已清理，请按新行程重新派车'
+                if any(f in all_fields for f in ('arr_date', 'dep_date')) or has_room_conflict:
+                    modes['rooms'] = 'execute'
+                    details['rooms'] = next((e for e in all_effects if '住宿' in e), '入住/退房日期变动，请核对房间排期')
+                if any(f in all_fields for f in ('arr_date', 'dep_date')):
+                    modes['meals'] = 'execute'
+                    details['meals'] = '行程日期变动，已清理超期餐位，请核对新增餐次'
+            elif 'diet_note' in all_fields:
+                tier = 'medium'
+                modes['meals'] = 'execute'
+                details['meals'] = '饮食忌口备注已更新，请核对餐食安排'
+            else:
+                tier = 'fyi'
+                modes['trips'] = 'fyi'
+                details['trips'] = '基础档案字段已更新，无需调整排期'
+        elif kind == 'room_assign':
+            tier = 'medium'
+            modes['rooms'] = 'fyi'
+            details['rooms'] = f'已完成 {len(diffs)} 项排房同步'
+        elif kind == 'transfer_action':
+            tier = 'medium'
+            modes['transfers'] = 'fyi'
+            details['transfers'] = '派车方案已更新'
+        elif kind == 'meal_update':
+            tier = 'medium'
+            modes['meals'] = 'fyi'
+            details['meals'] = '餐食桌次已更新'
+
+        if origin_mod and origin_mod in modes:
+            modes.pop(origin_mod, None)
+            details.pop(origin_mod, None)
+
+        followups = {m: 'pending' for m in modes}
+        return followups, modes, details, tier
+
+    def _assigned_modules(self, project_id: str) -> list[str]:
+        assigned: set[str] = set()
+        if hasattr(self.storage, 'get_lan_access_config'):
+            try:
+                cfg = self.storage.get_lan_access_config() or {}
+                for acc in (cfg.get('accounts') or []):
+                    if not acc.get('enabled', True) or str(acc.get('role') or '') == 'admin':
+                        continue
+                    allowed = acc.get('allowed_projects') or []
+                    if allowed and project_id not in allowed:
+                        continue
+                    perms = acc.get('permissions') or {}
+                    for m in ('trips', 'transfers', 'rooms', 'meals'):
+                        if perms.get(m) == 'edit':
+                            assigned.add(m)
+            except Exception:
+                pass
+        return sorted(assigned)
+
     def feed(self, project_id, *, account, is_admin=False):
         account,is_admin=self._actor(account,is_admin)
         if not (is_admin and not account.get('system_only')) and project_id not in (account.get('allowed_projects') or []):
             raise PermissionError('无权访问此项目')
         caps=set(capabilities(account,is_admin=is_admin)['actions'])
+        assigned_mods = self._assigned_modules(project_id)
         with self.store._connect(project_id) as conn:
             self._tables(conn)
             plans=[json.loads(r[0]) for r in conn.execute('SELECT payload FROM business_plans ORDER BY created_at DESC LIMIT 200')]
@@ -550,10 +765,56 @@ class BusinessService:
             if p['owner']!=str(account.get('id') or 'local_admin') and not can_review and p['module']+'.read' not in caps and not (p['status']=='applied' and p['module']=='master' and any(m+'.read' in caps for m in ('trips','rooms','transfers','meals'))):
                 continue
             q=self._public(p)
-            q.update({'req_id':p['id'],'impact_level':'PLAN','target_entity':f"{len(p['diffs'])} 项业务变更",'summary':'；'.join(p['review_reasons']) or '数据已同步',
-                      'can_review':can_review, 'can_execute':not p['issues'],'approvals':[{'module':m,'status':'approved' if s=='completed' else s,'approver':''} for m,s in p.get('followups',{}).items()]})
+            m_modes = p.get('module_modes') or {}
+            m_details = p.get('module_details') or {}
+            act_type = p.get('action_type') or ('remove' if p.get('kind')=='master_remove' else ('add' if p.get('diffs') and all(isinstance(d,dict) and d.get('is_new') for d in p['diffs']) else 'update'))
+            imp_tier = p.get('impact_tier') or ('high' if act_type=='remove' else 'medium')
+            q.update({
+                'req_id': p['id'],
+                'impact_level': 'PLAN',
+                'action_type': act_type,
+                'impact_tier': imp_tier,
+                'module_modes': m_modes,
+                'module_details': m_details,
+                'assigned_modules': assigned_mods,
+                'target_entity': f"{len(p['diffs'])} 项业务变更",
+                'summary': '；'.join(p['review_reasons']) or '数据已同步',
+                'can_review': can_review,
+                'can_execute': not p['issues'],
+                'approvals': [
+                    {
+                        'module': m,
+                        'status': 'approved' if s == 'completed' else s,
+                        'mode': m_modes.get(m, 'execute'),
+                        'detail': m_details.get(m, ''),
+                        'approver': '',
+                    }
+                    for m, s in p.get('followups', {}).items()
+                ],
+            })
             out.append(q)
         return out
+
+    def force_close(self, project_id: str, plan_id: str, *, account: dict, is_admin: bool = False) -> dict:
+        account, is_admin = self._actor(account, is_admin)
+        if not is_admin:
+            require(account, project_id, 'master.approve', is_admin=is_admin)
+        with self.store.transaction(project_id) as conn:
+            p = self._read_plan(conn, plan_id)
+            if p.get('status') != 'applied':
+                raise ValueError('仅已生效的变更支持代结归档')
+            fups = p.get('followups') or {}
+            now_ts = int(time.time())
+            actors = p.setdefault('followup_actors', {})
+            for m, st in list(fups.items()):
+                if st not in {'completed', 'acknowledged'}:
+                    fups[m] = 'completed'
+                    actors[m] = {'id': account.get('id', 'local_admin'), 'at': now_ts, 'state': 'completed', 'force_closed': True}
+            p['followups'] = fups
+            p['force_closed_by'] = str(account.get('display_name') or account.get('username') or '系统管理员')
+            p['updated_at'] = now_ts
+            self._save(conn, p)
+            return self._public(p)
 
     def followup(self,project_id,plan_id,module,state,*,account,is_admin=False):
         account,is_admin=self._actor(account,is_admin)

@@ -1570,34 +1570,273 @@ export function renderSheetImportModal() {
     </div>
   `;
 }
+const COLLAB_FIELD_LABELS = {
+  name: '姓名',
+  dept: '部门',
+  gender: '性别',
+  mobile: '手机号',
+  id_card: '身份证号',
+  is_staff: '人员类型',
+  vip_level: '身份/VIP',
+  diet_note: '饮食忌口',
+  inviter: '邀请人',
+  inviter_phone: '邀请人电话',
+  attendance_status: '参会状态',
+  source_note: '备注',
+  arr_date: '去程日期',
+  arr_flight: '去程班次',
+  arr_time: '去程时刻',
+  arr_route: '去程航线',
+  arr_remark: '去程备注',
+  dep_date: '返程日期',
+  dep_flight: '返程班次',
+  dep_time: '返程时刻',
+  dep_route: '返程航线',
+  dep_remark: '返程备注',
+};
+
+const COLLAB_ACTION_LABELS = {
+  remove: '移出',
+  add: '新增',
+  update: '变更',
+  room: '排房',
+  transfer: '接送',
+  meal: '餐食',
+};
+
+export function renderMasterRemoveModal() {
+  const rm = state.masterRemoveModal;
+  if (!rm || !rm.open) return '';
+  const board = state.logisticsBoards?.[rm.projectId] || {};
+  const guest = (board.guests || []).find((g) => g.guest_id === rm.guestId) || {};
+  const name = rm.guestName || guest.name || rm.guestId;
+  const dept = rm.dept || guest.dept || '';
+  const tripsCnt = (board.trips || []).filter((t) => t.guest_id === rm.guestId && t.status !== 'cancelled').length;
+  const staysCnt = (board.room_stays || []).filter((s) => s.guest_id === rm.guestId && s.status !== 'cancelled').length;
+  const transfersCnt = (board.transfers || []).reduce((acc, v) => {
+    const slots = Array.isArray(v.slots) ? v.slots : [];
+    return acc + (slots.some((s) => s && s.guest_id === rm.guestId) ? 1 : 0);
+  }, 0);
+  const mealsCnt = (board.meals || []).reduce((acc, m) => {
+    const slots = Array.isArray(m.slots) ? m.slots : [];
+    return acc + (slots.some((s) => s && s.guest_id === rm.guestId) ? 1 : 0);
+  }, 0);
+  const hasSchedule = staysCnt > 0 || transfersCnt > 0 || mealsCnt > 0;
+
+  return `
+    <div class="modal-backdrop" data-action="close-master-remove-modal"></div>
+    <div class="modal-card rm-confirm-modal" role="dialog" aria-modal="true" aria-label="移出人员确认">
+      <div class="modal-head">
+        <h3>移出人员 · ${esc(name)}</h3>
+        <button type="button" class="icon-btn-sm" data-action="close-master-remove-modal" aria-label="关闭">${icon('close')}</button>
+      </div>
+      <div class="modal-body rm-confirm-body">
+        <div class="rm-confirm-person">
+          <strong class="rm-confirm-name">${esc(name)}</strong>
+          ${dept ? `<span class="rm-confirm-dept">${esc(dept)}</span>` : ''}
+          ${Number(guest.is_staff) === 1 ? '<span class="rm-confirm-tag">内部员工</span>' : '<span class="rm-confirm-tag">客户/嘉宾</span>'}
+        </div>
+        <div class="rm-confirm-impacts">
+          <div class="rm-impact-chip ${tripsCnt ? 'has-val' : ''}"><span>行程</span><strong>${tripsCnt} 条</strong></div>
+          <div class="rm-impact-chip ${staysCnt ? 'has-val is-warn' : ''}"><span>住宿</span><strong>${staysCnt} 间</strong></div>
+          <div class="rm-impact-chip ${transfersCnt ? 'has-val is-warn' : ''}"><span>接送</span><strong>${transfersCnt} 趟</strong></div>
+          <div class="rm-impact-chip ${mealsCnt ? 'has-val is-warn' : ''}"><span>餐食</span><strong>${mealsCnt} 席</strong></div>
+        </div>
+        <p class="rm-confirm-note">
+          ${hasSchedule
+            ? '移出后将立即归档该人员并自动释放上述未封账住宿、接送与餐食席位（已封账历史保留）。建议选择「移出并通知」同步下游模块负责人。'
+            : '该人员当前无已排期住宿、接送或餐食安排。可直接「静默移出」（仅记日志，不建协同卡片）或「移出并通知」。'}
+        </p>
+        ${rm.error ? `<div class="lan-login-err">${icon('alert')} <span>${esc(rm.error)}</span></div>` : ''}
+      </div>
+      <div class="modal-foot rm-confirm-foot">
+        <button type="button" class="btn-ghost-xs" data-action="close-master-remove-modal" ${rm.busy ? 'disabled' : ''}>取消</button>
+        <div class="rm-confirm-actions">
+          <button type="button" class="btn-secondary btn-xs" data-action="confirm-master-remove" data-mode="silent" ${rm.busy ? 'disabled' : ''}>${rm.busy ? '处理中…' : '静默移出'}</button>
+          <button type="button" class="btn-danger btn-xs" data-action="confirm-master-remove" data-mode="notify" ${rm.busy ? 'disabled' : ''}>${rm.busy ? '处理中…' : '移出并通知'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 export function renderCollabSubView(project) {
   const pid = project.id;
-  const reqs = state.collab.requestsByProject?.[pid] || [];
+  const allReqs = state.collab.requestsByProject?.[pid] || [];
   const lanGuest = isLanGuest();
+  const isAdminView = !lanGuest || getSubTabPerm('master') === 'edit';
+  const myEditMods = ['trips', 'transfers', 'rooms', 'meals'].filter((m) => getSubTabPerm(m) === 'edit');
+  const activeTab = state.collab.activeTab === 'done' ? 'done' : 'todo';
+  const justResolved = state.collab.justResolved || {};
+  const openMenuId = state.collab.openMenuId || '';
   const defaultLvl = lanGuest ? 'L1' : 'NOTIFY';
   const form = state.collab.form || { target_entity: '', summary: '', impact_level: defaultLvl, affected_modules: ['trips', 'transfers', 'rooms', 'meals'] };
   const formLvl = form.impact_level || defaultLvl;
 
-  const statusBadge = (r) => {
-    const labels = r.impact_level === 'PLAN'
-      ? { applied: '数据已生效', pending: r.issues?.length ? '需补充条件' : '待人工审核', rejected: '已驳回' }
-      : { approved: '跟进已结束', auto_applied: '历史文字记录', rejected: '已忽略', pending: '文字知会 · 未绑定执行' };
-    return `<span class="collab-badge ${r.status === 'applied' ? 'is-ok' : 'is-pending'}">${labels[r.status] || r.status}</span>`;
+  const isModDone = (ap) => ap.status === 'approved' || ap.status === 'acknowledged' || ap.status === 'completed';
+
+  const visibleReqs = allReqs.filter((r) => {
+    if (isAdminView) return true;
+    const aps = r.approvals || [];
+    if (aps.some((a) => myEditMods.includes(a.module))) return true;
+    if (r.status === 'pending' && r.owner && String(r.owner) === String(state.lanSession?.account?.id || '')) return true;
+    return false;
+  });
+
+  const isCardDone = (r) => {
+    if (r.status === 'rejected' || r.status === 'rolled_back') return true;
+    if (r.status === 'pending') return false;
+    const aps = r.approvals || [];
+    if (isAdminView) {
+      return aps.length === 0 || aps.every(isModDone);
+    }
+    const mine = aps.filter((a) => myEditMods.includes(a.module));
+    return mine.length === 0 || mine.every(isModDone);
+  };
+
+  const todoList = [];
+  const doneList = [];
+  for (const r of visibleReqs) {
+    const pinned = Boolean(justResolved[r.req_id]);
+    const done = isCardDone(r);
+    if (!done || pinned) {
+      todoList.push(r);
+    } else {
+      doneList.push(r);
+    }
+  }
+  const shownList = activeTab === 'todo' ? todoList : doneList;
+
+  const fmtVal = (field, val) => {
+    if (val === null || val === undefined || val === '') return '空';
+    if (field === 'attendance_status') return val === 'cancelled' ? '未成行' : (val === 'confirmed' ? '已确认' : String(val));
+    if (field === 'is_staff') return Number(val) === 1 ? '员工' : '客户';
+    if (typeof val === 'object') {
+      if (val.hotel || val.room) return `${val.hotel || ''} ${val.room || ''} (${val.check_in || ''}~${val.check_out || ''})`.trim();
+      return JSON.stringify(val);
+    }
+    return String(val);
+  };
+
+  const getToneInfo = (r, myAps) => {
+    const done = isCardDone(r);
+    if (done && activeTab === 'done') {
+      return {
+        cls: 'is-tone-done',
+        badge: r.status === 'rejected' ? '已驳回' : '已完结',
+        actionTag: COLLAB_ACTION_LABELS[r.action_type] || '',
+      };
+    }
+    if (r.status === 'pending') {
+      return {
+        cls: 'is-tone-approval',
+        badge: '待审批',
+        actionTag: COLLAB_ACTION_LABELS[r.action_type] || '提案',
+      };
+    }
+    if (!isAdminView && myAps.length > 0 && myAps.every((a) => a.mode === 'fyi')) {
+      return {
+        cls: 'is-tone-fyi',
+        badge: '仅知悉',
+        actionTag: COLLAB_ACTION_LABELS[r.action_type] || '通知',
+      };
+    }
+    const tier = r.impact_tier || (r.action_type === 'remove' ? 'high' : 'medium');
+    if (tier === 'high') {
+      return {
+        cls: 'is-tone-high',
+        badge: '高影响',
+        actionTag: COLLAB_ACTION_LABELS[r.action_type] || '变更',
+      };
+    }
+    if (tier === 'fyi') {
+      return {
+        cls: 'is-tone-fyi',
+        badge: '仅知悉',
+        actionTag: COLLAB_ACTION_LABELS[r.action_type] || '同步',
+      };
+    }
+    return {
+      cls: 'is-tone-medium',
+      badge: '需跟进',
+      actionTag: COLLAB_ACTION_LABELS[r.action_type] || '变更',
+    };
+  };
+
+  const buildTitle = (r) => {
+    const isPlan = r.impact_level === 'PLAN';
+    if (!isPlan) return r.target_entity || '项目知会';
+    const diffs = r.diffs || [];
+    const names = diffs.map((d) => d.name).filter(Boolean);
+    const actLbl = COLLAB_ACTION_LABELS[r.action_type] || '变更';
+    if (names.length === 1) {
+      const dept = diffs[0]?.dept ? `（${diffs[0].dept}）` : '';
+      return `${actLbl} · ${names[0]}${dept}`;
+    }
+    if (names.length > 1) {
+      return `${actLbl} ${names.length} 人 · ${names.slice(0, 2).join('、')}${names.length > 2 ? ' 等' : ''}`;
+    }
+    return `${actLbl} · ${MODULE_LABELS[r.module] || '业务变更'}`;
+  };
+
+  const buildImpactPills = (r) => {
+    const pills = [];
+    const results = r.results || [];
+    let relR = 0; let relT = 0; let relM = 0; let cnTr = 0;
+    for (const res of results) {
+      if (!res || typeof res !== 'object') continue;
+      relR += Number(res.released_rooms || 0);
+      relT += Number(res.released_transfers || 0);
+      relM += Number(res.released_meals || 0);
+      cnTr += Number(res.cancelled_trips || 0);
+    }
+    if (relR > 0) pills.push(`释放住宿 ${relR} 间`);
+    if (relT > 0) pills.push(`释放接送 ${relT} 趟`);
+    if (relM > 0) pills.push(`清理餐位 ${relM} 席`);
+    if (cnTr > 0) pills.push(`取消行程 ${cnTr} 条`);
+    if (pills.length === 0 && r.status === 'pending' && r.action_type === 'remove') {
+      const diffs = r.diffs || [];
+      let estR = 0; let estT = 0; let estM = 0;
+      for (const d of diffs) {
+        if (d?.impact) {
+          estR += Number(d.impact.room_stays || 0);
+          estT += Number(d.impact.transfers || 0);
+          estM += Number(d.impact.meals || 0);
+        }
+      }
+      if (estR > 0) pills.push(`涉及住宿 ${estR} 间`);
+      if (estT > 0) pills.push(`涉及接送 ${estT} 趟`);
+      if (estM > 0) pills.push(`涉及餐位 ${estM} 席`);
+    }
+    return pills;
   };
 
   return `
     <div class="collab-view">
       <div class="collab-head">
-        <div>
-          <h2 class="collab-title">变更协同流</h2>
-          <p class="collab-sub">总表变更始终同步各模块；静默更新不显示知会。高危计划先审核，日常操作由 Agent 执行，知悉与完成分别记录。</p>
+        <div class="collab-tabs-bar" role="tablist">
+          <button type="button" role="tab" aria-selected="${activeTab === 'todo'}" class="collab-tab-btn ${activeTab === 'todo' ? 'is-active' : ''}" data-action="collab-switch-tab" data-tab="todo">
+            <span>待跟进</span>
+            <span class="collab-tab-cnt">${todoList.length}</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${activeTab === 'done'}" class="collab-tab-btn ${activeTab === 'done' ? 'is-active' : ''}" data-action="collab-switch-tab" data-tab="done">
+            <span>已完成</span>
+            <span class="collab-tab-cnt">${doneList.length}</span>
+          </button>
         </div>
         <div class="collab-head-actions">
           <button type="button" class="btn-ghost-xs" data-action="collab-refresh" data-id="${esc(pid)}">刷新</button>
           <button type="button" class="btn-primary btn-xs" data-action="collab-toggle-composer">
-            ${icon('plus')} <span>${lanGuest ? '提交协同建议' : '发布变更知会'}</span>
+            ${icon('plus')} <span>${lanGuest ? '提交协同' : '发布知会'}</span>
           </button>
         </div>
+      </div>
+
+      <div class="collab-legend-strip">
+        <span class="collab-legend-dot is-approval">待审批</span>
+        <span class="collab-legend-dot is-high">高影响</span>
+        <span class="collab-legend-dot is-medium">需执行</span>
+        <span class="collab-legend-dot is-fyi">仅知悉</span>
       </div>
 
       ${state.collab.composerOpen ? `
@@ -1642,40 +1881,141 @@ export function renderCollabSubView(project) {
       ` : ''}
 
       <div class="collab-list">
-        ${reqs.length === 0 ? `
+        ${shownList.length === 0 ? `
           <div class="collab-empty">
-            <p>当前项目暂无变更协同动态。</p>
-            <p class="collab-empty-sub">在汇总表新增或调整人员信息，或通过 AI 对话更新总表后，变动知会自动汇集于此供各模块跟进。</p>
+            <p>${activeTab === 'todo' ? '当前没有待跟进的变更协同事项。' : '暂无已完成的协同记录。'}</p>
+            <p class="collab-empty-sub">${activeTab === 'todo' ? '汇总表变动或跨模块提案会自动汇集于此，按影响等级分色展示。' : '各模块完成跟进或审批通过归档后将自动归入此处。'}</p>
           </div>
-        ` : reqs.map((r) => {
+        ` : shownList.map((r) => {
           const isPlan = r.impact_level === 'PLAN';
           const diffs = r.diffs || [];
-          const title = isPlan ? `${diffs.length} 项${MODULE_LABELS[r.module] || ''}变更${diffs[0]?.name ? ` · ${diffs[0].name}` : ''}` : r.target_entity;
-          const value = (x) => typeof x === 'object' && x !== null ? JSON.stringify(x) : String(x ?? '空');
+          const aps = r.approvals || [];
+          const myAps = isAdminView ? aps : aps.filter((a) => myEditMods.includes(a.module));
+          const assignedMods = new Set(r.assigned_modules || []);
+          const tone = getToneInfo(r, myAps);
+          const title = buildTitle(r);
+          const impactPills = buildImpactPills(r);
+          const resolvedInfo = justResolved[r.req_id];
+          const allDone = isCardDone(r);
+          const showForceClose = isPlan && isAdminView && r.status === 'applied' && !allDone;
+
+          const compactChanges = [];
+          for (const d of diffs.slice(0, 3)) {
+            for (const c of (d.changes || []).slice(0, 3)) {
+              const flbl = COLLAB_FIELD_LABELS[c.field] || c.field;
+              compactChanges.push({
+                who: diffs.length > 1 ? (d.name || '') : '',
+                field: flbl,
+                before: fmtVal(c.field, c.before),
+                after: fmtVal(c.field, c.after),
+              });
+            }
+          }
+
+          const agentPromptText = (() => {
+            const modNames = myAps.filter((a) => !isModDone(a)).map((a) => MODULE_LABELS[a.module] || a.module).join('、');
+            const detailLines = myAps.filter((a) => !isModDone(a) && a.detail).map((a) => `${MODULE_LABELS[a.module] || a.module}：${a.detail}`).join('；');
+            return `请协助处理变更协同卡片「${title}」（涉及模块：${modNames || '当前模块'}）。${detailLines ? `影响说明：${detailLines}。` : ''}请检查当前排期并给出调整方案。`;
+          })();
+
           return `
-            <article class="collab-card business-feed-row">
-              <details>
-                <summary class="business-feed-summary">
-                  <div class="collab-card-title-row"><strong class="collab-entity">${esc(title || '项目知会')}</strong>${statusBadge(r)}</div>
-          <span class="collab-meta tabular">${esc(r.proposer_name || '系统')} · ${fmtTs(r.created_at)}${r.notification_mode === 'silent' ? ' · 静默同步' : ''}</span>
-                  <span class="business-feed-preview">${esc(r.summary || '')}</span>
-                  <span class="business-module-strip">${(r.approvals || []).map((a) => `<span>${esc(MODULE_LABELS[a.module] || a.module)} · ${{approved:'完成',acknowledged:'已知悉',pending:'待跟进'}[a.status] || a.status}</span>`).join('')}</span>
-                </summary>
-                <div class="business-feed-detail">
-                  ${!isPlan ? '<p class="meta-caption">此记录为文字知会，不会执行删除或改表。实际变更请在业务界面操作，或让 Agent 提交结构化计划。</p>' : ''}
-                  ${diffs.map((d) => `<div class="business-diff"><strong>${esc(d.name || d.guest_id || '业务变更')}</strong>${(d.changes || []).map((c) => `<div class="business-diff-line"><span>${esc(c.field)}</span><del>${esc(value(c.before))}</del><span>→</span><ins>${esc(value(c.after))}</ins></div>`).join('')}${d.impact ? `<p class="meta-caption">关联记录：${esc(value(d.impact))}</p>` : ''}</div>`).join('')}
-                  ${(r.results || []).map((result) => (result.effects || []).map((x) => `<p class="meta-caption">${esc(x)}</p>`).join('')).join('')}
-                  ${r.status === 'pending' && isPlan ? `<p class="meta-caption">${esc((r.review_reasons || []).join('；'))}</p>${r.can_review ? `<div class="business-review-actions"><button class="btn-primary btn-xs" ${r.can_execute === false ? 'disabled title="请先解决计划中的问题并重新预检"' : ''} data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="approved">确认差异并执行</button><button class="btn-ghost-xs" data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="rejected">驳回</button></div>` : '<p class="meta-caption">等待有权负责人审核；存在资源缺口时需重新规划。</p>'}` : ''}
-                  <div class="business-followups">
-                    ${(r.approvals || []).map((ap) => {
-                      const mod = ap.module;
-                      const can = ap.status !== 'approved' && (!lanGuest || getSubTabPerm(mod) === 'edit' || getSubTabPerm('master') === 'edit');
-                      return `<div class="business-followup"><span>${esc(MODULE_LABELS[mod] || mod)} · ${{approved:'已完成',acknowledged:'已知悉',rejected:'已忽略',pending:'待处理'}[ap.status] || ap.status}</span>${can ? `<span><button class="btn-ghost-xs" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="acknowledged">知悉</button><button class="btn-ghost-xs" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(mod)}" data-decision="${isPlan ? 'completed' : 'approved'}">完成跟进</button></span>` : ''}</div>`;
-                    }).join('')}
-                  </div>
+            <article class="cc-card ${tone.cls} ${resolvedInfo ? 'is-just-resolved' : ''}">
+              <div class="cc-card-head">
+                <div class="cc-head-left">
+                  <span class="cc-pill">${esc(tone.badge)}${tone.actionTag ? ` · ${esc(tone.actionTag)}` : ''}</span>
+                  <strong class="cc-title">${esc(title)}</strong>
                 </div>
-              </details>
-            </article>`;
+                <div class="cc-head-right">
+                  <span class="cc-time tabular">${fmtTs(r.created_at)}</span>
+                  ${showForceClose ? `
+                    <div class="cc-menu-wrap">
+                      <button type="button" class="cc-more-btn" data-action="collab-toggle-menu" data-id="${esc(r.req_id)}" aria-label="更多操作">···</button>
+                      ${openMenuId === r.req_id ? `
+                        <div class="cc-popover">
+                          <button type="button" class="cc-pop-item" data-action="business-force-close" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}">管理员代结归档</button>
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+
+              <div class="cc-meta-line">
+                <span>发起：${esc(r.proposer_name || '系统')}</span>
+                ${r.origin_module ? `<span>来源模块：${esc(MODULE_LABELS[r.origin_module] || r.origin_module)}</span>` : ''}
+                ${r.force_closed_by ? `<span>由 ${esc(r.force_closed_by)} 代结</span>` : ''}
+              </div>
+
+              ${impactPills.length > 0 ? `
+                <div class="cc-impact-pills">
+                  ${impactPills.map((pl) => `<span class="cc-imp-tag">${esc(pl)}</span>`).join('')}
+                </div>
+              ` : ''}
+
+              ${compactChanges.length > 0 ? `
+                <div class="cc-diffs">
+                  ${compactChanges.slice(0, 4).map((c) => `
+                    <div class="cc-diff-row">
+                      <span class="cc-diff-k">${c.who ? `${esc(c.who)} · ` : ''}${esc(c.field)}</span>
+                      <span class="cc-diff-v"><del>${esc(c.before)}</del><em>→</em><ins>${esc(c.after)}</ins></span>
+                    </div>
+                  `).join('')}
+                  ${diffs.length > 3 ? `<div class="cc-diff-more">其余 ${diffs.length - 3} 位人员变动已折叠</div>` : ''}
+                </div>
+              ` : (!isPlan && r.summary ? `<p class="cc-summary-txt">${esc(r.summary)}</p>` : '')}
+
+              ${!isAdminView && myAps.some((a) => a.detail) ? `
+                <div class="cc-mod-notice">
+                  ${myAps.filter((a) => a.detail).map((a) => `<span><strong>${esc(MODULE_LABELS[a.module] || a.module)}：</strong>${esc(a.detail)}</span>`).join('')}
+                </div>
+              ` : ''}
+
+              ${resolvedInfo ? `
+                <div class="cc-resolved-banner">✓ ${esc(resolvedInfo.label)} · 切换页签后归档</div>
+              ` : ''}
+
+              <div class="cc-card-foot">
+                ${r.status === 'pending' && isPlan ? `
+                  ${r.can_review ? `
+                    <div class="cc-btn-row">
+                      <button type="button" class="btn-ghost-xs" data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="rejected">驳回</button>
+                      <button type="button" class="btn-primary btn-xs" ${r.can_execute === false ? 'disabled title="存在未解决约束"' : ''} data-action="business-review" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-decision="approved">同意并执行</button>
+                    </div>
+                  ` : `<span class="cc-wait-hint">等待系统管理员审批</span>`}
+                ` : isAdminView ? `
+                  <div class="cc-circles-row">
+                    <span class="cc-circles-lbl">涉及模块</span>
+                    <div class="cc-circles">
+                      ${aps.length === 0 ? '<span class="cc-wait-hint">无下游跟进</span>' : aps.map((ap) => {
+                        const doneMod = isModDone(ap);
+                        const isAssigned = assignedMods.has(ap.module);
+                        const canClick = !doneMod && !isAssigned;
+                        const tip = `${MODULE_LABELS[ap.module] || ap.module}${ap.detail ? '：' + ap.detail : ''}${doneMod ? '（已完成）' : (isAssigned ? '（等待负责人处理）' : '（未指派负责人，点击可直接勾销）')}`;
+                        if (canClick) {
+                          return `<button type="button" class="cc-circle is-clickable" title="${esc(tip)}" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(ap.module)}" data-decision="${isPlan ? 'completed' : 'approved'}"><span class="cc-dot">○</span><span>${esc(MODULE_LABELS[ap.module] || ap.module)}</span></button>`;
+                        }
+                        return `<span class="cc-circle ${doneMod ? 'is-done' : 'is-readonly'}" title="${esc(tip)}"><span class="cc-dot">${doneMod ? '✓' : '○'}</span><span>${esc(MODULE_LABELS[ap.module] || ap.module)}</span></span>`;
+                      }).join('')}
+                    </div>
+                  </div>
+                ` : `
+                  <div class="cc-sub-actions">
+                    ${myAps.filter((a) => !isModDone(a)).map((ap) => {
+                      const isFyi = ap.mode === 'fyi';
+                      return `
+                        <div class="cc-btn-row">
+                          ${!isFyi ? `<button type="button" class="btn-agent-xs" data-action="collab-handoff-agent" data-id="${esc(pid)}" data-prompt="${esc(agentPromptText)}">✦ 交给 Agent</button>` : ''}
+                          <button type="button" class="${isFyi ? 'btn-teal-xs' : 'btn-primary btn-xs'}" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(ap.module)}" data-decision="${isFyi ? 'acknowledged' : (isPlan ? 'completed' : 'approved')}">
+                            ✓ ${isFyi ? '已知悉' : '已完成'}${myAps.length > 1 ? ` (${esc(MODULE_LABELS[ap.module] || ap.module)})` : ''}
+                          </button>
+                        </div>
+                      `;
+                    }).join('') || '<span class="cc-done-hint">✓ 本模块已处理</span>'}
+                  </div>
+                `}
+              </div>
+            </article>
+          `;
         }).join('')}
       </div>
     </div>
@@ -1781,7 +2121,7 @@ export function renderCollabDrawer() {
         <div class="slide-drawer-head">
           <div>
             <h3>${esc(project.title)} · 变更协同流</h3>
-            <span class="meta-caption">汇总表变动自动同步知会 · 各模块负责人一键标记已跟进</span>
+            <span class="meta-caption">按影响等级整卡分色 · 待跟进与已完成清晰分流</span>
           </div>
           <button type="button" class="icon-btn" data-action="close-collab-drawer" aria-label="关闭">${icon('close')}</button>
         </div>

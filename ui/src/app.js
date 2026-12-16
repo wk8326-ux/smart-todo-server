@@ -1588,7 +1588,41 @@ document.addEventListener('click', async (ev) => {
 
     case 'collab-refresh': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      state.collab.justResolved = {};
+      state.collab.openMenuId = '';
       if (pid) loadCollabRequests(pid);
+      break;
+    }
+
+    case 'collab-switch-tab': {
+      const tab = target.getAttribute('data-tab') === 'done' ? 'done' : 'todo';
+      state.collab.activeTab = tab;
+      state.collab.justResolved = {};
+      state.collab.openMenuId = '';
+      render();
+      break;
+    }
+
+    case 'collab-toggle-menu': {
+      const rid = target.getAttribute('data-id') || '';
+      state.collab.openMenuId = state.collab.openMenuId === rid ? '' : rid;
+      render();
+      break;
+    }
+
+    case 'collab-handoff-agent': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      const promptText = target.getAttribute('data-prompt') || '';
+      state.collabDrawer.open = false;
+      state.collab.openMenuId = '';
+      if (pid) state.activeProjectId = pid;
+      state.activeView = 'chat';
+      state.chat.draftText = promptText;
+      render();
+      setTimeout(() => {
+        const ta = document.querySelector('#chat-input, textarea[data-field="chat-input"], .chat-input');
+        if (ta) { ta.focus(); }
+      }, 60);
       break;
     }
 
@@ -1607,36 +1641,122 @@ document.addEventListener('click', async (ev) => {
     case 'master-remove': {
       const pid = target.getAttribute('data-id') || state.activeProjectId;
       const gid = target.getAttribute('data-gid');
-      const notify = window.confirm('移出将同步核减该人员的有效住宿、接送和餐食安排，并保留历史记录。\n确定：同步并通知；取消：选择静默方式。');
-      const mode = notify ? 'notify' : (window.confirm('是否静默移出？数据仍同步，但不创建完成知会。取消则放弃。') ? 'silent' : null);
-      if (!mode) break;
-      try {
-        const resp = await fetch('/api/master/guest/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,guest_id:gid,notification_mode:mode})});
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || '无法生成移出计划');
-        showToast('已生成移出计划，请展开协同记录核对影响并执行', 'check');
-        state.collabDrawer = {open:true,projectId:pid};
-        await loadCollabRequests(pid);
-        render();
-      } catch(err) { showToast(err.message, 'alert'); }
+      if (!pid || !gid) break;
+      const board = state.logisticsBoards?.[pid] || {};
+      const guest = (board.guests || []).find((g) => g.guest_id === gid) || {};
+      state.masterRemoveModal = {
+        open: true,
+        projectId: pid,
+        guestId: gid,
+        guestName: guest.name || '',
+        dept: guest.dept || '',
+        busy: false,
+        error: '',
+      };
+      render();
       break;
     }
+
+    case 'close-master-remove-modal': {
+      if (state.masterRemoveModal?.busy) break;
+      state.masterRemoveModal = null;
+      render();
+      break;
+    }
+
+    case 'confirm-master-remove': {
+      const rm = state.masterRemoveModal;
+      if (!rm || !rm.open || rm.busy) break;
+      const mode = target.getAttribute('data-mode') === 'silent' ? 'silent' : 'notify';
+      rm.busy = true;
+      rm.error = '';
+      render();
+      try {
+        const resp = await fetch('/api/master/guest/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: rm.projectId,
+            guest_id: rm.guestId,
+            notification_mode: mode,
+            confirmed: true,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '移出失败');
+        if (data.logistics_board) state.logisticsBoards[rm.projectId] = data.logistics_board;
+        const pid = rm.projectId;
+        state.masterRemoveModal = null;
+        if (data.needs_review) {
+          showToast('已提交移出提案，等待管理员审批', 'check');
+          state.collabDrawer = { open: true, projectId: pid };
+        } else {
+          showToast(mode === 'silent' ? '已静默移出并同步释放排期' : '已移出并推送至受影响模块', 'check');
+        }
+        await loadCollabRequests(pid);
+        loadProjectDashboard(pid);
+        render();
+      } catch (err) {
+        rm.busy = false;
+        rm.error = err.message || '移出失败';
+        render();
+      }
+      break;
+    }
+
+    case 'business-force-close': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      const plan = target.getAttribute('data-plan');
+      state.collab.openMenuId = '';
+      try {
+        const resp = await fetch('/api/business/force_close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: pid, plan_id: plan }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '代结归档失败');
+        state.collab.justResolved = { ...(state.collab.justResolved || {}), [plan]: { label: '管理员已代结归档', ts: Date.now() } };
+        showToast('已代结归档该变更', 'check');
+        await loadCollabRequests(pid);
+        loadProjectDashboard(pid);
+      } catch (err) {
+        showToast(err.message, 'alert');
+      }
+      break;
+    }
+
     case 'business-review':
     case 'business-followup': {
       const pid = target.getAttribute('data-id') || state.activeProjectId;
       const plan = target.getAttribute('data-plan');
       const decision = target.getAttribute('data-decision');
       const review = action === 'business-review';
-      if (review && decision === 'approved' && !window.confirm('确认执行当前展示的具体变更及关联影响？系统将再次校验权限、数据版本和资源约束。')) break;
       try {
-        const resp = await fetch(review ? '/api/business/review' : '/api/business/followup', {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify({project_id:pid,plan_id:plan,decision,module:target.getAttribute('data-mod'),state:decision})});
+        const resp = await fetch(review ? '/api/business/review' : '/api/business/followup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: pid,
+            plan_id: plan,
+            decision,
+            module: target.getAttribute('data-mod'),
+            state: decision,
+          }),
+        });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || '操作失败');
         if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
-        showToast(review ? (decision === 'rejected' ? '已驳回，业务数据未修改' : '已执行并同步各模块') : (decision === 'acknowledged' ? '已知悉，尚未标记完成' : '已记录完成跟进'), 'check');
+        const lbl = review
+          ? (decision === 'rejected' ? '已驳回提案' : '已审批执行并下发受影响模块')
+          : (decision === 'acknowledged' ? '已标记知悉' : '已完成跟进');
+        state.collab.justResolved = { ...(state.collab.justResolved || {}), [plan]: { label: lbl, ts: Date.now() } };
+        showToast(lbl, 'check');
         await loadCollabRequests(pid);
         loadProjectDashboard(pid);
-      } catch(err) { showToast(err.message, 'alert'); }
+      } catch (err) {
+        showToast(err.message, 'alert');
+      }
       break;
     }
 
@@ -1703,6 +1823,8 @@ document.addEventListener('click', async (ev) => {
     case 'close-collab-drawer': {
       if (ev.target !== target && target.classList.contains('slide-drawer-backdrop')) break;
       state.collabDrawer.open = false;
+      state.collab.justResolved = {};
+      state.collab.openMenuId = '';
       render();
       break;
     }

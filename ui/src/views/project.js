@@ -1,5 +1,5 @@
 import { renderFieldReportsModal, renderLogisticsSubView, renderReconcileModal } from './logistics.js';
-import { MODULE_LABELS, renderCollabSubView, renderMasterEditModal, renderMasterSubView, renderSheetImportModal } from './chat.js';
+import { MODULE_LABELS, renderCollabSubView, renderMasterEditModal, renderMasterRemoveModal, renderMasterSubView, renderSheetImportModal } from './chat.js';
 import { renderDashboardSubView } from './dashboard.js';
 
 const STAGE_INFO = {
@@ -307,6 +307,7 @@ export function renderProjectView() {
       ${renderFieldReportsModal(project, board)}
       ${renderReconcileModal(project, board)}
       ${renderMasterEditModal()}
+      ${renderMasterRemoveModal()}
       ${renderSheetImportModal()}
     </div>
   `;
