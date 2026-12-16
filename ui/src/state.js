@@ -178,6 +178,16 @@ export const state = {
   masterColFilters: {},
   masterColFilterOpen: null,
   masterGroupConfigOpen: null,
+  masterColOrders: (() => {
+    try {
+      const raw = localStorage.getItem('zywoo_master_col_orders_v1');
+      if (raw) {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+      }
+    } catch {}
+    return {};
+  })(),
   masterColGroupConfigs: (() => {
     try {
       const raw = JSON.parse(localStorage.getItem('zywoo_master_col_group_configs_v1') || '{}');
@@ -1098,6 +1108,33 @@ export function saveMasterColGroupConfig(pid, cfg) {
   state.masterColGroupConfigs[key] = cfg;
   try {
     localStorage.setItem('zywoo_master_col_group_configs_v1', JSON.stringify(state.masterColGroupConfigs));
+  } catch {}
+}
+
+export function getMasterColOrder(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  const arr = state.masterColOrders?.[key];
+  return Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean) : [];
+}
+
+export function saveMasterColOrder(pid, order) {
+  const key = getMasterGroupScopeKey(pid);
+  if (!state.masterColOrders || typeof state.masterColOrders !== 'object') {
+    state.masterColOrders = {};
+  }
+  state.masterColOrders[key] = Array.isArray(order) ? order.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  try {
+    localStorage.setItem('zywoo_master_col_orders_v1', JSON.stringify(state.masterColOrders));
+  } catch {}
+}
+
+export function resetMasterColOrder(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  if (state.masterColOrders && key in state.masterColOrders) {
+    delete state.masterColOrders[key];
+  }
+  try {
+    localStorage.setItem('zywoo_master_col_orders_v1', JSON.stringify(state.masterColOrders || {}));
   } catch {}
 }
 
