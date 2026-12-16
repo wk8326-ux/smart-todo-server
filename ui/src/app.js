@@ -15,6 +15,7 @@ import { defaultDashboardLayout } from './views/dashboard.js';
 import {chartType} from './views/dashboard_charts.js';
 
 let navigationReady = false;
+let chatPendingScrollBottom = false;
 let dashboardSaveChain = Promise.resolve();
 let dashboardSaveRevision = 0;
 
@@ -236,10 +237,11 @@ function render() {
     mainHtml = renderQuickView();
   }
 
+  const isChatView = state.activeView === 'chat';
   root.innerHTML = `
-    <div class="workbench-shell ${state.drawerOpen && state.drawerPinned ? 'has-pinned-drawer' : ''}">
+    <div class="workbench-shell ${isChatView ? 'is-chat-shell' : ''} ${state.drawerOpen && state.drawerPinned ? 'has-pinned-drawer' : ''}">
       ${renderSidebar()}
-      <main class="main-canvas">
+      <main class="main-canvas ${isChatView ? 'is-chat-canvas' : ''}">
         ${mainHtml}
       </main>
       ${renderDrawer()}
@@ -291,7 +293,17 @@ function render() {
     chatBox.addEventListener('scroll', syncChatScrollBottomBtn, { passive: true });
   }
   if (chatBox) {
-    requestAnimationFrame(syncChatScrollBottomBtn);
+    if (chatPendingScrollBottom) {
+      chatPendingScrollBottom = false;
+      chatBox.scrollTop = chatBox.scrollHeight;
+      requestAnimationFrame(() => {
+        const cur = document.getElementById('chatStream');
+        if (cur) cur.scrollTop = cur.scrollHeight;
+        syncChatScrollBottomBtn();
+      });
+    } else {
+      requestAnimationFrame(syncChatScrollBottomBtn);
+    }
   }
 }
 
@@ -1651,8 +1663,8 @@ document.addEventListener('click', async (ev) => {
       state.chat.plusMenuOpen = false;
       state.chat.error = '';
       state.mobileNavOpen = false;
+      chatPendingScrollBottom = true;
       render();
-      requestAnimationFrame(() => scrollChatToBottom(false));
       loadChatMessages(thid);
       break;
     }
@@ -9203,17 +9215,18 @@ async function loadChatMessages(threadId) {
     if (!resp.ok) return;
     const data = await resp.json();
     state.chat.messagesByThread[threadId] = Array.isArray(data.messages) ? data.messages : [];
-    if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
+    const isActiveChat = state.chat.activeThreadId === threadId && state.activeView === 'chat';
+    if (isActiveChat) {
       clearChatThreadUnread(threadId);
+      chatPendingScrollBottom = true;
     }
     render();
-    if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
-      requestAnimationFrame(() => scrollChatToBottom(false));
+    if (isActiveChat) {
       setTimeout(() => {
         if (state.chat.activeThreadId === threadId && state.activeView === 'chat') {
           scrollChatToBottom(false);
         }
-      }, 60);
+      }, 80);
     }
   } catch (_) {}
 }
