@@ -2369,6 +2369,36 @@ class LocalWebBridge:
                         self._send_json({"ok": True}, status=200)
                         return
 
+                    if parsed.path == "/api/chat/messages/retry_rewind":
+                        sess_rw = self._resolve_session()
+                        if not sess_rw["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if bridge._chat_store is None:
+                            self._send_json({"error": "会话存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                            return
+                        req_rw = self._read_json_body() or {}
+                        owner_id, _ = bridge._session_owner(sess_rw)
+                        rw_res = bridge._chat_store.rewind_for_retry(
+                            str(req_rw.get("thread_id") or ""),
+                            str(req_rw.get("message_id") or ""),
+                            owner_account_id=owner_id,
+                        )
+                        if not rw_res:
+                            self._send_json({"error": "消息不存在或无权操作"}, status=HTTPStatus.NOT_FOUND)
+                            return
+                        if rw_res.get("error"):
+                            self._send_json({"error": rw_res["error"]}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        um = rw_res.get("user_message") or {}
+                        self._send_json({
+                            "ok": True,
+                            "deleted_count": rw_res.get("deleted_count", 0),
+                            "content": str(um.get("content") or ""),
+                            "attachments": um.get("attachments") or [],
+                        }, status=200)
+                        return
+
                     if parsed.path in {"/api/chat/send", "/api/chat/send_stream"}:
                         is_stream = parsed.path == "/api/chat/send_stream"
                         sess_cs = self._resolve_session()

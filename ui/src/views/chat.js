@@ -49,7 +49,14 @@ export function renderChatView() {
     ? (c.runningThreads?.[activeThread.thread_id] || null)
     : (c.pendingRunKey ? (c.runningThreads?.[c.pendingRunKey] || null) : null);
   const isThreadSending = Boolean(activeRun);
-  const canSend = (Boolean((c.draftText || '').trim()) || attachments.length > 0) && !isThreadSending;
+  const hasUploadingAtts = attachments.some((a) => a && a.status === 'uploading');
+  const hasErrorAtts = attachments.some((a) => a && a.status === 'error');
+  const readyAttsCount = attachments.filter((a) => a && a.status !== 'uploading' && a.status !== 'error').length;
+  const canSend = (Boolean((c.draftText || '').trim()) || readyAttsCount > 0) && !isThreadSending && !hasUploadingAtts && !hasErrorAtts;
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') { lastUserIdx = i; break; }
+  }
   const pendingCollab = project
     ? (state.collab?.requestsByProject?.[project.id] || []).filter((r) => r.status === 'pending').length
     : 0;
@@ -196,7 +203,7 @@ export function renderChatView() {
             </div>
           ` : `
             <div class="chat-msg-list">
-              ${messages.map((m) => {
+              ${messages.map((m, msgIdx) => {
                 const isUser = m.role === 'user';
                 const atts = Array.isArray(m.attachments) ? m.attachments : [];
                 const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : [];
@@ -231,6 +238,8 @@ export function renderChatView() {
                             list_logistics_exceptions: '异常与冲突排查',
                             search_project_rules: '项目规则检索',
                             propose_change_request: '发布变更协同',
+                            get_project_change_log: '项目变更审计日志',
+                            lookup_transport_schedule: '航班/车次时刻查询',
                           };
                           const foldedTools = [];
                           let totalToolCalls = 0;
@@ -426,6 +435,16 @@ export function renderChatView() {
                         ${!isUser && m.model ? `<span>${esc(m.model)}</span>` : ''}
                         ${!isUser && m.effort ? `<span>${esc(EFFORT_OPTIONS.find((e) => e.id === m.effort)?.label || m.effort)}</span>` : ''}
                         ${m.created_at ? `<span class="tabular">${fmtTs(m.created_at)}</span>` : ''}
+                        ${!isUser ? `
+                          <button type="button" class="chat-msg-action-btn" data-action="chat-copy-msg" data-msg-idx="${msgIdx}" title="复制回复内容" aria-label="复制回复内容">
+                            ${icon('copy')}<span>复制</span>
+                          </button>
+                        ` : ''}
+                        ${isUser && msgIdx === lastUserIdx && !isThreadSending && m.msg_id ? `
+                          <button type="button" class="chat-msg-action-btn" data-action="chat-retry-msg" data-msg-id="${esc(m.msg_id)}" title="重新生成本轮回复" aria-label="重试本条提问">
+                            ${icon('rotateCcw')}<span>重试</span>
+                          </button>
+                        ` : ''}
                       </div>
                     </div>
                   </article>
@@ -497,17 +516,23 @@ export function renderChatView() {
       </div>
 
       <div class="chat-composer-dock">
-        <div class="chat-composer-card">
+        <div class="chat-composer-card" id="chatComposerCard">
           ${c.error ? `<div class="chat-composer-err">${esc(c.error)}</div>` : ''}
           ${attachments.length > 0 ? `
             <div class="chat-staged-atts">
-              ${attachments.map((a, idx) => `
-                <span class="chat-att-chip">
-                  ${icon('fileText')}
-                  <span>${esc(a.name || '附件')}</span>
+              ${attachments.map((a, idx) => {
+                const isUp = a.status === 'uploading';
+                const isErr = a.status === 'error';
+                return `
+                <span class="chat-att-chip ${isUp ? 'is-uploading' : ''} ${isErr ? 'is-error' : ''}" title="${esc(isErr ? (a.error || '上传失败') : (a.name || '附件'))}">
+                  ${isUp ? '<span class="chat-att-spinner" aria-hidden="true"></span>' : (isErr ? icon('alert') : icon('fileText'))}
+                  <span class="chat-att-name">${esc(a.name || '附件')}</span>
+                  ${isUp ? '<span class="chat-att-state">上传中…</span>' : ''}
+                  ${isErr ? '<span class="chat-att-state">失败</span>' : ''}
                   <button type="button" class="chat-att-rm" data-action="chat-remove-attachment" data-idx="${idx}" aria-label="移除附件">×</button>
                 </span>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           ` : ''}
 
@@ -549,6 +574,15 @@ export function renderChatView() {
                   </div>
                 ` : ''}
               </div>
+              <button
+                type="button"
+                class="chat-plus-btn chat-attach-direct-btn"
+                data-action="chat-trigger-upload"
+                data-tip="添加本地文件（支持拖拽）"
+                aria-label="添加本地文件"
+              >
+                ${icon('paperclip')}
+              </button>
               <input type="file" id="chatAttachInput" class="sr-only-input" multiple />
             </div>
 
@@ -563,16 +597,28 @@ export function renderChatView() {
                   ${EFFORT_OPTIONS.map((opt) => `<option value="${opt.id}" ${opt.id === curEffort ? 'selected' : ''}>${opt.label}</option>`).join('')}
                 </select>
               </label>
-              <button
-                type="button"
-                class="chat-send-btn ${canSend ? 'is-ready' : ''}"
-                data-action="chat-send"
-                ${canSend ? '' : 'disabled'}
-                aria-label="发送消息"
-                title="发送 (Enter)"
-              >
-                ${isThreadSending ? '<span class="chat-send-spinner" aria-hidden="true"></span>' : icon('send')}
-              </button>
+              ${isThreadSending ? `
+                <button
+                  type="button"
+                  class="chat-send-btn is-stop"
+                  data-action="chat-stop"
+                  aria-label="停止生成"
+                  title="停止当前生成"
+                >
+                  ${icon('stop')}
+                </button>
+              ` : `
+                <button
+                  type="button"
+                  class="chat-send-btn ${canSend ? 'is-ready' : ''}"
+                  data-action="chat-send"
+                  ${canSend ? '' : 'disabled'}
+                  aria-label="发送消息"
+                  title="${hasUploadingAtts ? '附件上传中…' : '发送 (Enter)'}"
+                >
+                  ${icon('send')}
+                </button>
+              `}
             </div>
           </div>
         </div>

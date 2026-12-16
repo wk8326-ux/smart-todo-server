@@ -498,6 +498,54 @@ class ChatStore:
                 row = conn.execute("SELECT * FROM chat_messages WHERE msg_id = ?", (mid,)).fetchone()
                 return self._msg_row(row)
 
+    def rewind_for_retry(
+        self,
+        thread_id: str,
+        message_id: str,
+        *,
+        owner_account_id: str,
+    ) -> dict[str, Any] | None:
+        """Remove the latest user turn (that user message + any trailing assistant/error reply)
+        so the caller can cleanly re-run the prompt from scratch without duplicate history."""
+        tid = str(thread_id or "").strip()
+        mid = str(message_id or "").strip()
+        if not tid or not mid:
+            return None
+        with self._connect() as conn:
+            thr = conn.execute(
+                "SELECT thread_id FROM chat_threads WHERE thread_id = ? AND owner_account_id = ?",
+                (tid, owner_account_id),
+            ).fetchone()
+            if not thr:
+                return None
+            target = conn.execute(
+                "SELECT rowid, * FROM chat_messages WHERE thread_id = ? AND msg_id = ? AND role = 'user'",
+                (tid, mid),
+            ).fetchone()
+            if not target:
+                return None
+            target_rowid = int(target["rowid"])
+            newer_user = conn.execute(
+                "SELECT 1 FROM chat_messages WHERE thread_id = ? AND role = 'user' AND rowid > ? LIMIT 1",
+                (tid, target_rowid),
+            ).fetchone()
+            if newer_user:
+                return {"error": "仅支持重试最近一条用户消息"}
+            user_msg = self._msg_row(target)
+            cur = conn.execute(
+                "DELETE FROM chat_messages WHERE thread_id = ? AND rowid >= ?",
+                (tid, target_rowid),
+            )
+            deleted = int(cur.rowcount or 0)
+            conn.execute(
+                "UPDATE chat_threads SET updated_at = ? WHERE thread_id = ?",
+                (int(time.time()), tid),
+            )
+            return {
+                "user_message": user_msg,
+                "deleted_count": deleted,
+            }
+
     def list_messages(self, thread_id: str, *, owner_account_id: str, limit: int = 200) -> list[dict[str, Any]] | None:
         tid = str(thread_id or "").strip()
         oid = str(owner_account_id or "").strip()

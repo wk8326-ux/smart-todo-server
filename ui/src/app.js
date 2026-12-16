@@ -1747,6 +1747,27 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'chat-stop': {
+      stopChatMessage();
+      break;
+    }
+
+    case 'chat-copy-msg': {
+      const idx = Number(target.getAttribute('data-msg-idx'));
+      if (!Number.isNaN(idx) && idx >= 0) {
+        copyChatMessage(idx, target);
+      }
+      break;
+    }
+
+    case 'chat-retry-msg': {
+      const mid = target.getAttribute('data-msg-id') || '';
+      if (mid) {
+        retryLastUserMessage(mid);
+      }
+      break;
+    }
+
     case 'collab-refresh': {
       const pid = target.getAttribute('data-id') || state.activeProjectId || '';
       state.collab.justResolved = {};
@@ -7493,6 +7514,84 @@ document.addEventListener('input', (ev) => {
   }
 });
 
+async function uploadChatFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  if (!Array.isArray(state.chat.attachments)) state.chat.attachments = [];
+  const tid = state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '';
+  const placeholders = files.map((file) => {
+    const item = {
+      _tempId: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name || '未命名文件',
+      size: file.size || 0,
+      status: 'uploading',
+      error: '',
+    };
+    state.chat.attachments.push(item);
+    return { file, item };
+  });
+  // Immediately show files with spinning loader before network upload completes
+  render();
+  await Promise.all(placeholders.map(async ({ file, item }) => {
+    try {
+      const res = await uploadBrowserFile(file, 'stage', { task_id: tid });
+      const staged = res.staged_file || {};
+      const target = state.chat.attachments.find((a) => a && a._tempId === item._tempId);
+      if (target) {
+        target.stage_id = staged.stage_id || res.stage_id || '';
+        target.path = staged.stage_path || res.path || '';
+        target.ext = staged.ext || '';
+        target.status = 'ready';
+        target.error = '';
+      }
+    } catch (err) {
+      const target = state.chat.attachments.find((a) => a && a._tempId === item._tempId);
+      if (target) {
+        target.status = 'error';
+        target.error = err?.message || '上传失败';
+      }
+      showToast(`附件「${file.name}」上传失败：${err?.message || '网络异常'}`, 'alert');
+    }
+    render();
+  }));
+}
+
+if (typeof document !== 'undefined' && !window.__zywooChatDropBound) {
+  window.__zywooChatDropBound = true;
+  let chatDragDepth = 0;
+  const setChatDragUI = (active) => {
+    const card = document.getElementById('chatComposerCard');
+    if (card) card.classList.toggle('is-dragover', Boolean(active));
+  };
+  document.addEventListener('dragenter', (ev) => {
+    if (state.activeView !== 'chat') return;
+    if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
+    ev.preventDefault();
+    chatDragDepth += 1;
+    setChatDragUI(true);
+  });
+  document.addEventListener('dragover', (ev) => {
+    if (state.activeView !== 'chat') return;
+    if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types || []).includes('Files')) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+  });
+  document.addEventListener('dragleave', (ev) => {
+    if (state.activeView !== 'chat') return;
+    chatDragDepth = Math.max(0, chatDragDepth - 1);
+    if (chatDragDepth === 0) setChatDragUI(false);
+  });
+  document.addEventListener('drop', (ev) => {
+    if (state.activeView !== 'chat') return;
+    const files = ev.dataTransfer?.files;
+    if (!files || !files.length) return;
+    ev.preventDefault();
+    chatDragDepth = 0;
+    setChatDragUI(false);
+    uploadChatFiles(files);
+  });
+}
+
 document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (el.id === 'hiddenFilePicker' && el.files?.length) {
@@ -9282,14 +9381,121 @@ async function deleteChatThread(threadId) {
   }
 }
 
-async function sendChatMessage() {
+function stopChatMessage() {
+  const tid = state.chat.activeThreadId || '';
+  const key = tid || state.chat.pendingRunKey || '';
+  const runObj = (tid && state.chat.runningThreads?.[tid]) || (key && state.chat.runningThreads?.[key]) || null;
+  if (!runObj) return;
+  runObj.userStopped = true;
+  try {
+    runObj.abortController?.abort();
+  } catch (_) {}
+}
+
+async function copyChatMessage(msgIdx, btnEl) {
+  const tid = state.chat.activeThreadId || '';
+  const list = tid ? (state.chat.messagesByThread?.[tid] || []) : [];
+  const msg = list[msgIdx];
+  const raw = String(msg?.content || '');
+  if (!raw) return;
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(raw);
+      ok = true;
+    }
+  } catch (_) {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = raw;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch (_) {}
+  }
+  if (ok) {
+    if (btnEl) {
+      const origHtml = btnEl.innerHTML;
+      btnEl.classList.add('is-copied');
+      btnEl.innerHTML = `${icon('check')}<span>已复制</span>`;
+      setTimeout(() => {
+        if (btnEl.isConnected) {
+          btnEl.classList.remove('is-copied');
+          btnEl.innerHTML = origHtml;
+        }
+      }, 1800);
+    } else {
+      showToast('已复制到剪贴板', 'check');
+    }
+  } else {
+    showToast('复制失败，请手动长按选择', 'alert');
+  }
+}
+
+async function retryLastUserMessage(msgId) {
+  const tid = state.chat.activeThreadId || '';
+  if (!tid || !msgId) return;
+  if (state.chat.runningThreads?.[tid]) return;
+  try {
+    const resp = await fetch('/api/chat/messages/retry_rewind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ thread_id: tid, message_id: msgId }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      showToast(data.error || '重试准备失败', 'alert');
+      return;
+    }
+    const list = state.chat.messagesByThread[tid] || [];
+    const cutIdx = list.findIndex((m) => m && m.msg_id === msgId);
+    if (cutIdx >= 0) {
+      state.chat.messagesByThread[tid] = list.slice(0, cutIdx);
+    }
+    state.chat.error = '';
+    render();
+    await sendChatMessage({
+      overrideContent: String(data.content || ''),
+      overrideAttachments: Array.isArray(data.attachments) ? data.attachments : [],
+    });
+  } catch (err) {
+    showToast(err?.message || '重试失败，请稍后再试', 'alert');
+  }
+}
+
+async function sendChatMessage(opts = {}) {
   if (!state.chat.runningThreads) state.chat.runningThreads = {};
   const initThreadId = state.chat.activeThreadId || '';
   if (initThreadId && state.chat.runningThreads[initThreadId]) return;
   if (!initThreadId && state.chat.pendingRunKey && state.chat.runningThreads[state.chat.pendingRunKey]) return;
 
-  const content = String(state.chat.draftText || '').trim();
-  const attachments = Array.isArray(state.chat.attachments) ? [...state.chat.attachments] : [];
+  const isOverride = opts && (Object.prototype.hasOwnProperty.call(opts, 'overrideContent') || Object.prototype.hasOwnProperty.call(opts, 'overrideAttachments'));
+  const content = String(isOverride ? (opts.overrideContent ?? '') : (state.chat.draftText || '')).trim();
+  const rawAtts = isOverride
+    ? (Array.isArray(opts.overrideAttachments) ? opts.overrideAttachments : [])
+    : (Array.isArray(state.chat.attachments) ? state.chat.attachments : []);
+  if (!isOverride && rawAtts.some((a) => a && a.status === 'uploading')) {
+    showToast('附件正在上传中，请稍候…', 'paperclip');
+    return;
+  }
+  if (!isOverride && rawAtts.some((a) => a && a.status === 'error')) {
+    showToast('请先移除上传失败的附件', 'alert');
+    return;
+  }
+  const attachments = rawAtts
+    .filter((a) => a && a.status !== 'uploading' && a.status !== 'error')
+    .map((a) => ({
+      name: a.name || '附件',
+      stage_id: a.stage_id || '',
+      path: a.path || '',
+      ext: a.ext || '',
+      size: a.size || 0,
+    }));
   if (!content && attachments.length === 0) return;
 
   const toolLabels = {
@@ -9309,12 +9515,15 @@ async function sendChatMessage() {
     list_logistics_exceptions: '异常与冲突排查',
     search_project_rules: '项目规则检索',
     propose_change_request: '发布变更协同',
+    get_project_change_log: '项目变更审计日志',
+    lookup_transport_schedule: '航班/车次时刻查询',
   };
 
   const startedAt = Date.now();
   let streamTid = initThreadId;
   let runKey = initThreadId || `_pending_${startedAt}`;
-  const runObj = { startedAt, streamText: '', streamTools: [] };
+  const abortController = new AbortController();
+  const runObj = { startedAt, streamText: '', streamTools: [], abortController, userStopped: false };
   state.chat.runningThreads[runKey] = runObj;
   if (!initThreadId) state.chat.pendingRunKey = runKey;
 
@@ -9406,6 +9615,7 @@ async function sendChatMessage() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       credentials: 'same-origin',
+      signal: abortController.signal,
       body: JSON.stringify({
         thread_id: initThreadId,
         scope: state.chat.activeScope || 'ephemeral',
@@ -9541,7 +9751,13 @@ async function sendChatMessage() {
     }
   } catch (err) {
     const tid = streamTid || '';
-    if (tid && !finalApplied) {
+    if (runObj.userStopped || err?.name === 'AbortError') {
+      state.chat.error = '';
+      showToast('已停止生成', 'stop');
+      if (tid) {
+        setTimeout(() => { loadChatMessages(tid).then(() => render()).catch(() => {}); }, 350);
+      }
+    } else if (tid && !finalApplied) {
       const recovered = await recoverChatReply(tid);
       if (recovered) {
         if (state.activeView !== 'chat' || state.chat.activeThreadId !== tid) {
@@ -9735,26 +9951,9 @@ document.addEventListener('change', async (ev) => {
   const el = ev.target;
   if (el?.id === 'chatAttachInput') {
     const files = Array.from(el.files || []);
-    if (!files.length) return;
-    const tid = state.chat.activeScope === 'project' ? (state.chat.activeProjectId || '') : '';
-    for (const file of files) {
-      try {
-        showToast('正在上传附件「' + file.name + '」…', 'paperclip');
-        const res = await uploadBrowserFile(file, 'stage', { task_id: tid });
-        const staged = res.staged_file || {};
-        state.chat.attachments.push({
-          name: file.name,
-          stage_id: staged.stage_id || res.stage_id || '',
-          path: staged.stage_path || res.path || '',
-          ext: staged.ext || '',
-          size: file.size || 0,
-        });
-      } catch (err) {
-        showToast(err?.message || '附件上传失败', 'alert');
-      }
-    }
     el.value = '';
-    render();
+    if (!files.length) return;
+    uploadChatFiles(files);
     return;
   }
   const field = el?.getAttribute?.('data-field');

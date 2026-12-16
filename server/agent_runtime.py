@@ -2815,8 +2815,29 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                     g_lbl = str(d.get("name") or d.get("guest_id") or d.get("target") or "").strip()
                     ch_list = d.get("changes") or d.get("fields") or []
                     if isinstance(ch_list, list) and ch_list:
-                        f_names = [str(c.get("label") or c.get("field") or c) if isinstance(c, dict) else str(c) for c in ch_list[:4]]
-                        diff_briefs.append(f"{g_lbl}({','.join(f_names)})" if g_lbl else ",".join(f_names))
+                        def _fmt_val(v: Any) -> str:
+                            if v is None or v == "":
+                                return "空"
+                            if isinstance(v, (dict, list)):
+                                s_v = json.dumps(v, ensure_ascii=False)
+                            else:
+                                s_v = str(v)
+                            return s_v[:48] + ("…" if len(s_v) > 48 else "")
+
+                        f_parts: list[str] = []
+                        for c in ch_list[:5]:
+                            if isinstance(c, dict):
+                                fn = str(c.get("label") or c.get("field") or "").strip()
+                                if "before" in c or "after" in c:
+                                    b_s = _fmt_val(c.get("before"))
+                                    a_s = _fmt_val(c.get("after"))
+                                    f_parts.append(f"{fn}:{b_s}→{a_s}" if fn else f"{b_s}→{a_s}")
+                                elif fn:
+                                    f_parts.append(fn)
+                            else:
+                                f_parts.append(str(c)[:40])
+                        joined = "; ".join(f_parts)
+                        diff_briefs.append(f"{g_lbl}[{joined}]" if g_lbl else joined)
                     elif g_lbl:
                         diff_briefs.append(g_lbl)
                 ts_val = int(p_item.get("executed_at") or p_item.get("created_at") or 0)
@@ -2877,6 +2898,184 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "showing": len(cleaned),
             "changes": cleaned,
         }
+
+    @agent.tool
+    def lookup_transport_schedule(
+        ctx: RunContext[WorkdeskAgentDeps],
+        transport_no: str,
+        trip_date: str = "",
+        nocache: bool = False,
+    ) -> dict[str, Any]:
+        """只读查询指定航班号或火车车次在某日的起降/发到时刻与站点信息（复用系统航班 Worker 与 12306 接口，绝不修改任何业务表）。
+        - transport_no: 航班号或车次号（如 'CZ6257'、'CA1234'、'G123'、'D25'）
+        - trip_date: 日期 'YYYY-MM-DD'，留空默认今天（北京时间）
+        - 注意：当前仅支持按具体航班号/车次号查询，不支持按起终点城市搜索全天航线。"""
+        deps = ctx.deps
+        code = str(transport_no or "").strip().upper()
+        if not code:
+            return {"error": "请提供具体的航班号或车次号（例如 CZ6257、G123）"}
+        dt = str(trip_date or "").strip()
+        if not dt:
+            dt = _now_as_of()[:10]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+            return {"error": f"日期格式需为 YYYY-MM-DD，收到：{dt}"}
+
+        dedup_hit = _check_read_dedup(deps, "lookup_transport_schedule", {
+            "transport_no": code, "trip_date": dt, "nocache": bool(nocache),
+        })
+        if dedup_hit is not None:
+            return dedup_hit
+
+        try:
+            from domains.logistics import (
+                _call_flight_worker_batch,
+                _call_train_worker_lookup,
+                _lookup_train_12306,
+                _split_transport_codes,
+            )
+        except Exception as exc:
+            return {"error": f"行程查询模块暂不可用：{exc}", "as_of": _now_as_of()}
+
+        if not nocache and hasattr(deps.storage, "_get_schedule_cache_map"):
+            try:
+                cmap = deps.storage._get_schedule_cache_map({(dt, code)})
+                cached = cmap.get((dt, code))
+                if cached and (cached.get("dep_time") or cached.get("arr_time") or cached.get("route")):
+                    segs: list[Any] = []
+                    if cached.get("segments_json"):
+                        try:
+                            segs = json.loads(str(cached.get("segments_json")))
+                        except Exception:
+                            segs = []
+                    return {
+                        "as_of": _now_as_of(),
+                        "ok": True,
+                        "from_cache": True,
+                        "transport_no": code,
+                        "trip_date": dt,
+                        "transport_type": str(cached.get("transport_type") or ""),
+                        "airline": str(cached.get("airline") or ""),
+                        "dep_time": str(cached.get("dep_time") or ""),
+                        "arr_time": str(cached.get("arr_time") or ""),
+                        "dep_station": str(cached.get("dep_station") or ""),
+                        "arr_station": str(cached.get("arr_station") or ""),
+                        "route": str(cached.get("route") or ""),
+                        "trip_time": str(cached.get("trip_time") or ""),
+                        "segments": segs,
+                        "source": str(cached.get("source") or "cache"),
+                    }
+            except Exception:
+                pass
+
+        cfg = deps.storage.get_worker_config(include_secret=True) if hasattr(deps.storage, "get_worker_config") else {}
+        legs_parsed = _split_transport_codes(code)
+        kind = legs_parsed[0][0] if legs_parsed else ("train" if re.match(r"^[GDZTKCLYS]\d+", code) else "flight")
+
+        try:
+            if kind == "train":
+                train_w_url = str(cfg.get("train_worker_url") or "").strip()
+                train_w_tok = str(cfg.get("train_worker_token") or "").strip()
+                r_t = None
+                if train_w_url:
+                    r_t = _call_train_worker_lookup(
+                        train_w_url,
+                        train_w_tok,
+                        code,
+                        dt,
+                        proxy_url=str(cfg.get("proxy_url") or ""),
+                        insecure_ssl=bool(cfg.get("insecure_ssl", True)),
+                    )
+                if not (r_t and r_t.get("ok")):
+                    r_t = _lookup_train_12306(code, dt)
+                if not (r_t and (r_t.get("ok") or r_t.get("dep_time") or r_t.get("arr_time"))):
+                    return {
+                        "as_of": _now_as_of(),
+                        "ok": False,
+                        "transport_no": code,
+                        "trip_date": dt,
+                        "transport_type": "train",
+                        "error": f"12306 未查询到车次 {code}（{dt}）",
+                    }
+                dep_st = str(r_t.get("dep_station") or "").strip()
+                arr_st = str(r_t.get("arr_station") or "").strip()
+                dep_tm = str(r_t.get("dep_time") or "").strip()
+                arr_tm = str(r_t.get("arr_time") or "").strip()
+                return {
+                    "as_of": _now_as_of(),
+                    "ok": True,
+                    "from_cache": False,
+                    "transport_no": code,
+                    "trip_date": dt,
+                    "transport_type": "train",
+                    "airline": "铁路12306",
+                    "dep_time": dep_tm,
+                    "arr_time": arr_tm,
+                    "dep_station": dep_st,
+                    "arr_station": arr_st,
+                    "route": f"{dep_st}-{arr_st}" if dep_st and arr_st else (dep_st or arr_st),
+                    "trip_time": f"{dep_tm}-{arr_tm}" if dep_tm and arr_tm else dep_tm,
+                    "source": "12306_worker" if train_w_url else "12306_direct",
+                }
+            else:
+                worker_url = str(cfg.get("worker_url") or "").strip()
+                if not worker_url:
+                    return {
+                        "as_of": _now_as_of(),
+                        "ok": False,
+                        "transport_no": code,
+                        "trip_date": dt,
+                        "transport_type": "flight",
+                        "error": "系统尚未配置航班查询 Worker 地址，请联系管理员在设置中配置。",
+                    }
+                batch_res = _call_flight_worker_batch(
+                    worker_url,
+                    str(cfg.get("worker_token") or ""),
+                    [{"date": dt, "code": code}],
+                    proxy_url=str(cfg.get("proxy_url") or ""),
+                    nocache=bool(nocache),
+                    insecure_ssl=bool(cfg.get("insecure_ssl", True)),
+                )
+                r = next((x for x in (batch_res or []) if isinstance(x, dict) and x.get("ok")), None)
+                if not r:
+                    err_msg = str(batch_res[0].get("error") if batch_res and isinstance(batch_res[0], dict) else "") or f"未查到航班 {code}（{dt}）"
+                    return {
+                        "as_of": _now_as_of(),
+                        "ok": False,
+                        "transport_no": code,
+                        "trip_date": dt,
+                        "transport_type": "flight",
+                        "error": err_msg,
+                    }
+                dep_st = str(r.get("dep_station") or "").strip()
+                arr_st = str(r.get("arr_station") or "").strip()
+                dep_tm = str(r.get("dep_time") or "").strip()
+                arr_tm = str(r.get("arr_time") or "").strip()
+                return {
+                    "as_of": _now_as_of(),
+                    "ok": True,
+                    "from_cache": False,
+                    "transport_no": code,
+                    "trip_date": dt,
+                    "transport_type": "flight",
+                    "airline": str(r.get("airline") or ""),
+                    "dep_time": dep_tm,
+                    "arr_time": arr_tm,
+                    "dep_station": dep_st,
+                    "arr_station": arr_st,
+                    "route": f"{dep_st}-{arr_st}" if dep_st and arr_st else (dep_st or arr_st),
+                    "trip_time": f"{dep_tm}-{arr_tm}" if dep_tm and arr_tm else dep_tm,
+                    "segments": r.get("segments") if isinstance(r.get("segments"), list) else [],
+                    "is_estimated": bool(r.get("is_estimated")),
+                    "source": f"worker:{r.get('source') or 'flight'}",
+                }
+        except Exception as exc:
+            return {
+                "as_of": _now_as_of(),
+                "ok": False,
+                "transport_no": code,
+                "trip_date": dt,
+                "error": f"查询异常：{exc}",
+            }
 
     @agent.tool
     def read_chat_attachment(
@@ -3004,12 +3203,17 @@ def _build_runtime_instructions(
     project_context: str,
 ) -> str:
     raw_caps = capabilities(deps.account, is_admin=deps.is_admin)
+    agent_actions = [
+        a for a in (raw_caps.get("actions") or [])
+        if not str(a).endswith(".approve")
+    ]
     cap_view = {
-        "actions": raw_caps.get("actions") or [],
+        "actions": agent_actions,
         "projects_scope": raw_caps.get("projects") or "all（不限项目，当前会话绑定本项目）",
         "hotels_scope": raw_caps.get("hotels") or "all（不限酒店）",
         "readonly_boundaries": [
             "酒店主档配置（新建/改名/删除酒店及修改地址）仅限管理员在前端页面维护，Agent 只读；如遇此类需求请通过 propose_change_request 发送协同建议",
+            "审批待审计划（master.approve 等）仅限人工在前端审批卡片点击操作，Agent 无审批工具且严禁代批",
             "不读取其他会话的聊天原文（如需核查项目近期谁改了什么，请调用只读工具 get_project_change_log）",
             "严格绑定当前项目，不跨项目读写",
         ],
