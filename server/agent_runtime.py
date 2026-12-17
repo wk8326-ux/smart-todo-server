@@ -1884,6 +1884,47 @@ def _get_module_summary_impl(
         guests = b.get("guests") or []
         rooms = b.get("rooms") or []
         stays = b.get("room_stays") or []
+        # Build pre-bound room preferences summary (paired / solo / room_type_pref)
+        paired_by_gid: dict[str, dict[str, Any]] = {}
+        solo_list: list[dict[str, Any]] = []
+        rt_only_list: list[dict[str, Any]] = []
+        for g in guests:
+            if str(g.get("attendance_status") or "") == "cancelled":
+                continue
+            rpm = str(g.get("room_pref_mode") or "").strip()
+            rgid = str(g.get("room_group_id") or "").strip()
+            rtp = str(g.get("room_type_pref") or "").strip()
+            if rgid:
+                grp = paired_by_gid.setdefault(rgid, {"group_id": rgid, "members": [], "room_type_pref": ""})
+                grp["members"].append(str(g.get("name") or g.get("guest_id") or ""))
+                if rtp and not grp["room_type_pref"]:
+                    grp["room_type_pref"] = rtp
+            elif rpm == "solo":
+                solo_list.append({
+                    "name": str(g.get("name") or ""),
+                    "gender": str(g.get("gender") or ""),
+                    "dept": str(g.get("dept") or ""),
+                    "room_type_pref": rtp,
+                })
+            elif rtp:
+                rt_only_list.append({
+                    "name": str(g.get("name") or ""),
+                    "gender": str(g.get("gender") or ""),
+                    "dept": str(g.get("dept") or ""),
+                    "room_type_pref": rtp,
+                })
+        paired_groups = [v for v in paired_by_gid.values() if len(v["members"]) >= 2]
+        room_prefs_summary = {
+            "counts": {
+                "paired_groups": len(paired_groups),
+                "paired_guests": sum(len(v["members"]) for v in paired_groups),
+                "solo_guests": len(solo_list),
+                "room_type_only_guests": len(rt_only_list),
+            },
+            "paired_groups": paired_groups,
+            "solo_guests": solo_list,
+            "room_type_only_guests": rt_only_list,
+        }
         if include_details:
             windows, _ = deps.storage.logistics._compute_guest_trip_windows(guests, b.get("trips") or [], stays)
             return {
@@ -1898,9 +1939,10 @@ def _get_module_summary_impl(
                     for s in stays
                 ],
                 "guests": [
-                    {k: g.get(k) for k in ("guest_id", "name", "dept", "gender", "is_staff", "attendance_status", "assigned_hotel_id")}
+                    {k: g.get(k) for k in ("guest_id", "name", "dept", "gender", "is_staff", "attendance_status", "assigned_hotel_id", "room_pref_mode", "room_group_id", "room_type_pref")}
                     for g in guests
                 ],
+                "room_preferences": room_prefs_summary,
                 "windows": windows,
                 "closed_days": b.get("closed_days") or [],
                 "closed_days_by_hotel": b.get("closed_days_by_hotel") or {},
@@ -1920,6 +1962,7 @@ def _get_module_summary_impl(
             "assigned_guests": len(assigned_gids),
             "unassigned_guests": max(0, len(guests) - len(assigned_gids)),
             "hotels": list(by_hotel.values())[:20],
+            "room_preferences": room_prefs_summary,
             "closed_days": b.get("closed_days") or [],
             "hint": "如需排房细节（完整房间列表、住宿段与行程窗），请传 include_details=True",
         }
@@ -2574,7 +2617,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 if rtp:
                     item["room_type_pref"] = rtp
                 if rgid:
-                    mates = [str(og.get("name") or "") for og in guests_all if str(og.get("room_group_id") or "").strip() == rgid and str(og.get("guest_id") or og.get("id") or "") != gid]
+                    mates = [str(og.get("name") or "") for og in guests if str(og.get("room_group_id") or "").strip() == rgid and str(og.get("guest_id") or og.get("id") or "") != gid]
                     if mates:
                         item["roommates"] = mates
             if can_meals and str(g.get("diet_note") or "").strip():
