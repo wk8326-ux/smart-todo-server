@@ -101,6 +101,7 @@ def _mask_guest_dict(
     *,
     window: dict[str, Any] | None = None,
     trips_by_dir: dict[str, list[dict[str, Any]]] | None = None,
+    hotel_name_map: dict[str, str] | None = None,
     can_rooms: bool = True,
     can_meals: bool = True,
 ) -> dict[str, Any]:
@@ -124,8 +125,10 @@ def _mask_guest_dict(
         "extra_fields": safe_extra,
     }
     if can_rooms:
+        hid = str(g.get("assigned_hotel_id") or "")
         item.update({
-            "assigned_hotel_id": str(g.get("assigned_hotel_id") or ""),
+            "assigned_hotel_id": hid,
+            "assigned_hotel_name": (hotel_name_map or {}).get(hid, ""),
             "room_pref_mode": str(g.get("room_pref_mode") or ""),
             "room_group_id": str(g.get("room_group_id") or ""),
             "room_type_pref": str(g.get("room_type_pref") or ""),
@@ -140,22 +143,33 @@ def _mask_guest_dict(
             "has_trip_dates": bool(window.get("has_trip_dates")),
         })
     if trips_by_dir:
-        arr = (trips_by_dir.get("arrival") or [None])[0]
-        dep = (trips_by_dir.get("departure") or [None])[0]
-        if arr:
-            item.update({
-                "arr_date": str(arr.get("trip_date") or ""),
-                "arr_flight": str(arr.get("transport_no") or ""),
-                "arr_time": str(arr.get("eta_time") or arr.get("time_text") or ""),
-                "arr_route": str(arr.get("route_text") or arr.get("station_or_airport") or ""),
-            })
-        if dep:
-            item.update({
-                "dep_date": str(dep.get("trip_date") or ""),
-                "dep_flight": str(dep.get("transport_no") or ""),
-                "dep_time": str(dep.get("eta_time") or dep.get("time_text") or ""),
-                "dep_route": str(dep.get("route_text") or dep.get("station_or_airport") or ""),
-            })
+        def _fmt_legs(legs: list[dict[str, Any]]) -> tuple[str, str, str, str]:
+            dates = [str(x.get("trip_date") or "").strip() for x in legs if str(x.get("trip_date") or "").strip()]
+            nos = [str(x.get("transport_no") or "").strip() for x in legs if str(x.get("transport_no") or "").strip()]
+            times = [str(x.get("trip_time") or x.get("eta") or "").strip() for x in legs if str(x.get("trip_time") or x.get("eta") or "").strip()]
+            routes = [str(x.get("route") or x.get("terminal") or "").strip() for x in legs if str(x.get("route") or x.get("terminal") or "").strip()]
+            return (dates[-1] if dates else ""), " / ".join(nos), " / ".join(times), " / ".join(routes)
+
+        arr_legs = [x for x in (trips_by_dir.get("arrival") or []) if str(x.get("status") or "active") != "cancelled"]
+        dep_legs = [x for x in (trips_by_dir.get("departure") or []) if str(x.get("status") or "active") != "cancelled"]
+        if arr_legs:
+            ad, af, at, ar = _fmt_legs(arr_legs)
+            item.update({"arr_date": ad, "arr_flight": af, "arr_time": at, "arr_route": ar})
+        if dep_legs:
+            dd, df, dt_s, dr = _fmt_legs(dep_legs)
+            item.update({"dep_date": dd, "dep_flight": df, "dep_time": dt_s, "dep_route": dr})
+        all_legs = []
+        for dir_lbl, legs in (("arrival", arr_legs), ("departure", dep_legs)):
+            for x in legs:
+                all_legs.append({
+                    "direction": dir_lbl,
+                    "date": str(x.get("trip_date") or "").strip(),
+                    "no": str(x.get("transport_no") or "").strip(),
+                    "time": str(x.get("trip_time") or x.get("eta") or "").strip(),
+                    "route": str(x.get("route") or x.get("terminal") or "").strip(),
+                })
+        if all_legs:
+            item["trips"] = all_legs
     return item
 
 
@@ -305,6 +319,7 @@ def execute_sandbox_data_script(
     project_id: str,
     code: str,
     collect_attachments_fn: Any,
+    list_ref_tables_fn: Any = None,
     now_as_of_fn: Any,
 ) -> dict[str, Any]:
     """Run LLM-authored Python script inside pydantic-monty with RBAC-scoped host functions."""
@@ -344,9 +359,27 @@ def execute_sandbox_data_script(
             board_cache["windows"] = (w, days)
         return board_cache["windows"]
 
+    def _hotel_name_map(b: dict[str, Any]) -> dict[str, str]:
+        hmap: dict[str, str] = {}
+        for h in (b.get("hotels_config") or b.get("hotels") or []):
+            if not isinstance(h, dict):
+                continue
+            hid = str(h.get("id") or h.get("hotel_id") or "").strip()
+            hname = str(h.get("name") or h.get("hotel_name") or "").strip()
+            if hid and hname:
+                hmap[hid] = hname
+        for r in (b.get("rooms") or []):
+            if isinstance(r, dict):
+                hid = str(r.get("hotel_id") or "").strip()
+                hname = str(r.get("hotel_name") or "").strip()
+                if hid and hname and hid not in hmap:
+                    hmap[hid] = hname
+        return hmap
+
     def get_guests(include_cancelled: bool = False) -> list[dict[str, Any]]:
         b = _get_board()
         windows, _ = _get_windows()
+        hmap = _hotel_name_map(b)
         trips_map: dict[str, dict[str, list[dict[str, Any]]]] = {}
         for tr in (b.get("trips") or []):
             gid = str(tr.get("guest_id") or "").strip()
@@ -366,6 +399,7 @@ def execute_sandbox_data_script(
                     g,
                     window=windows.get(gid),
                     trips_by_dir=trips_map.get(gid),
+                    hotel_name_map=hmap,
                     can_rooms=can_rooms,
                     can_meals=can_meals,
                 )
@@ -377,15 +411,22 @@ def execute_sandbox_data_script(
             raise PermissionError("当前账号无权读取住宿数据（缺少 rooms.read）")
         b = _get_board()
         windows, timeline_days = _get_windows()
+        raw_hotels = b.get("hotels_config") or b.get("hotels") or []
         return {
             "hotels": [
-                {"id": h.get("id") or h.get("hotel_id"), "name": h.get("name"), "address": h.get("address")}
-                for h in (b.get("hotels") or [])
+                {
+                    "id": h.get("id") or h.get("hotel_id"),
+                    "name": h.get("name") or h.get("hotel_name"),
+                    "address": h.get("address") or "",
+                }
+                for h in raw_hotels
+                if isinstance(h, dict)
             ],
             "rooms": [
                 {
                     "room_id": r.get("room_id"),
                     "hotel_id": r.get("hotel_id"),
+                    "hotel_name": r.get("hotel_name"),
                     "room_no": r.get("room_no"),
                     "room_type": r.get("room_type"),
                     "capacity": r.get("capacity"),
@@ -415,6 +456,33 @@ def execute_sandbox_data_script(
             res["meals"] = b.get("meals") or []
         return res
 
+    def _read_tabular_safe(fpath: Path, display_name: str, sheet: str = "", limit: int = 2000) -> dict[str, Any]:
+        cap = max(1, min(int(limit or 2000), 5000))
+        headers, records = read_tables(fpath, filename=display_name, max_rows=cap)
+        all_sheets = list(dict.fromkeys(str(r.get("__sheet__") or "") for r in records if r.get("__sheet__")))
+        want_sheet = str(sheet or "").strip()
+        if want_sheet:
+            filtered = [r for r in records if str(r.get("__sheet__") or "") == want_sheet]
+            active_sheet = want_sheet
+        else:
+            active_sheet = all_sheets[0] if all_sheets else ""
+            filtered = [r for r in records if not active_sheet or str(r.get("__sheet__") or "") == active_sheet]
+        active_headers = [h for h in headers if any(h in r for r in filtered)] or list(headers)
+        safe_records = [
+            {h: _mask_pii_str(r.get(h, "")) for h in active_headers}
+            for r in filtered[:cap]
+        ]
+        safe_rows = [[rec.get(h, "") for h in active_headers] for rec in safe_records]
+        return {
+            "filename": display_name,
+            "sheet": active_sheet,
+            "sheets": all_sheets,
+            "total_rows": len(filtered),
+            "headers": active_headers,
+            "rows": safe_rows,
+            "records": safe_records,
+        }
+
     def read_attachment_table(filename: str = "", sheet: str = "", limit: int = 2000) -> dict[str, Any]:
         atts = collect_attachments_fn(deps)
         if not atts:
@@ -432,32 +500,30 @@ def execute_sandbox_data_script(
         fpath = raw_p if isinstance(raw_p, Path) else (Path(str(raw_p)) if raw_p else None)
         if fpath is None or not fpath.is_file():
             raise ValueError(f"附件文件不存在或已清理：{target.get('name') or filename}")
-        cap = max(1, min(int(limit or 2000), 5000))
-        headers, records = read_tables(fpath, filename=str(target.get("name") or fpath.name), max_rows=cap)
-        all_sheets = list(dict.fromkeys(str(r.get("__sheet__") or "") for r in records if r.get("__sheet__")))
-        want_sheet = str(sheet or "").strip()
-        if want_sheet:
-            filtered = [r for r in records if str(r.get("__sheet__") or "") == want_sheet]
-            active_sheet = want_sheet
-        else:
-            active_sheet = all_sheets[0] if all_sheets else ""
-            filtered = [r for r in records if not active_sheet or str(r.get("__sheet__") or "") == active_sheet]
-        # Keep only columns present in active sheet (preserve header order)
-        active_headers = [h for h in headers if any(h in r for r in filtered)] or list(headers)
-        safe_records = [
-            {h: _mask_pii_str(r.get(h, "")) for h in active_headers}
-            for r in filtered[:cap]
-        ]
-        safe_rows = [[rec.get(h, "") for h in active_headers] for rec in safe_records]
-        return {
-            "filename": str(target.get("name") or fpath.name),
-            "sheet": active_sheet,
-            "sheets": all_sheets,
-            "total_rows": len(filtered),
-            "headers": active_headers,
-            "rows": safe_rows,
-            "records": safe_records,
-        }
+        return _read_tabular_safe(fpath, str(target.get("name") or fpath.name), sheet=sheet, limit=limit)
+
+    def read_reference_table(table_name: str = "", sheet: str = "", limit: int = 2000) -> dict[str, Any]:
+        if list_ref_tables_fn is None or not project_id:
+            raise ValueError("当前项目暂无可用的参考表")
+        ref_tables = list_ref_tables_fn(deps.storage, project_id) or []
+        if not ref_tables:
+            raise ValueError("当前项目尚未关联任何参考表")
+        tq = str(table_name or "").strip().lower()
+        target = None
+        if tq:
+            for t in ref_tables:
+                if tq in str(t.get("name") or "").lower() or tq in str(t.get("usage") or "").lower():
+                    target = t
+                    break
+        if target is None:
+            target = ref_tables[0]
+        raw_p = target.get("path")
+        fpath = raw_p if isinstance(raw_p, Path) else (Path(str(raw_p)) if raw_p else None)
+        if fpath is None or not fpath.is_file():
+            raise ValueError(f"参考表文件不可用：{target.get('name') or table_name}")
+        res = _read_tabular_safe(fpath, str(target.get("name") or fpath.name), sheet=sheet, limit=limit)
+        res["available_tables"] = [str(t.get("name") or "") for t in ref_tables]
+        return res
 
     def _register_export(
         *,
@@ -562,6 +628,7 @@ def execute_sandbox_data_script(
         "get_rooms_data": get_rooms_data,
         "get_transfers_and_meals": get_transfers_and_meals,
         "read_attachment_table": read_attachment_table,
+        "read_reference_table": read_reference_table,
         "save_excel": save_excel,
         "save_text": save_text,
     }

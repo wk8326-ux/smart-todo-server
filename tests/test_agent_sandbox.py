@@ -181,3 +181,110 @@ def test_monty_sandbox_blocks_os_access_and_enforces_rbac():
         out_rbac = run_fn(ctx, code="get_rooms_data()")
         assert out_rbac["ok"] is False
         assert "rooms.read" in str(out_rbac.get("error") or "")
+
+
+def test_trip_fields_worker_config_compact_plan_and_id_gender():
+    if not (HAS_MONTY and HAS_PYDANTIC_AI):
+        return
+    from server.agent_runtime import _compact_business_plan_for_llm, _get_module_summary_impl
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_sandbox_project(st)
+
+        # Seed a hotel & assign to 胡世武, plus two-leg arrival trip with trip_time & route
+        st.save_logistics_hotels_config(pid, [{"id": "h_test_1", "name": "黑河国际大酒店", "address": "中央街1号"}])
+        board = st.get_logistics_board(pid)
+        hu = next(g for g in board["guests"] if g["name"] == "胡世武")
+        st.logistics_room_action(pid, "assign_guests_hotel", {"guest_ids": [hu["guest_id"]], "hotel_id": "h_test_1"})
+        st.logistics.upsert_master_guest(
+            pid,
+            {
+                "guest_id": hu["guest_id"],
+                "arr_date": "2026-12-21",
+                "arr_flight": "CN7139 / MU5613",
+                "arr_time": "07:55-09:50 / 12:20-13:50",
+                "arr_route": "北京首都-哈尔滨 / 哈尔滨-黑河",
+            },
+        )
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            ai_access="propose",
+        )
+        ctx = SimpleNamespace(deps=deps)
+
+        # 1. Sandbox get_guests & get_rooms_data expose full trip_time/route/hotel_name
+        run_fn = _WORKDESK_AGENT._function_toolset.tools["run_data_script"].function
+        out = run_fn(
+            ctx,
+            code="""
+gs = get_guests()
+hu = [g for g in gs if g["name"] == "胡世武"][0]
+rd = get_rooms_data()
+{"arr_flight": hu.get("arr_flight"), "arr_time": hu.get("arr_time"), "arr_route": hu.get("arr_route"), "hotel": hu.get("assigned_hotel_name"), "hotels": rd.get("hotels")}
+""",
+        )
+        assert out["ok"] is True, out
+        res = out["result"]
+        assert "CN7139" in res["arr_flight"] and "MU5613" in res["arr_flight"]
+        assert "07:55-09:50" in res["arr_time"]
+        assert "哈尔滨" in res["arr_route"]
+        assert res["hotel"] == "黑河国际大酒店"
+        assert any(h.get("name") == "黑河国际大酒店" for h in res["hotels"])
+
+        # 2. search_guests(detailed) exposes time, route and assigned_hotel_name
+        sg_fn = _WORKDESK_AGENT._function_toolset.tools["search_guests"].function
+        sg_out = sg_fn(ctx, names=["胡世武"], response_format="detailed")
+        hu_sg = sg_out["guests"][0]
+        assert hu_sg.get("assigned_hotel_name") == "黑河国际大酒店"
+        assert any("07:55" in (t.get("time") or "") for t in (hu_sg.get("trips") or []))
+
+        # 3. _compact_business_plan_for_llm shrinks large diffs payload
+        big_plan = {
+            "id": "bp_1",
+            "status": "pending_review",
+            "diffs": [{"guest": f"嘉宾{i}", "detail": "x" * 120} for i in range(120)],
+        }
+        compact = _compact_business_plan_for_llm(big_plan)
+        assert compact["diffs_total"] == 120
+        assert len(compact["diffs"]) == 15
+        assert compact["diffs_truncated"] is True
+
+        # 4. get_module_summary(rooms, include_details=True) respects limit
+        rm_sum = _get_module_summary_impl(deps, module="rooms", include_details=True, limit=10)
+        assert rm_sum["guests_showing"] <= 10
+        assert "windows" not in rm_sum
+
+        # 5. lookup_transport_schedule reads worker config from deps.storage.logistics
+        st.save_logistics_worker_config(worker_url="https://example-worker.invalid", worker_token="tok123")
+        # Seed a cached flight directly in logistics transport cache and verify cache hit works
+        st.logistics._upsert_schedule_cache(
+            [
+                {
+                    "trip_date": "2026-12-24",
+                    "transport_no": "CZ6657",
+                    "transport_type": "flight",
+                    "airline": "南方航空",
+                    "dep_time": "07:00",
+                    "arr_time": "11:35",
+                    "dep_station": "北京大兴",
+                    "arr_station": "黑河瑷珲",
+                    "route": "北京大兴-黑河瑷珲",
+                    "trip_time": "07:00-11:35",
+                    "source": "worker:flightstats",
+                }
+            ]
+        )
+        lk_fn = _WORKDESK_AGENT._function_toolset.tools["lookup_transport_schedule"].function
+        lk_res = lk_fn(ctx, transport_no="CZ6657", trip_date="2026-12-24")
+        assert lk_res.get("ok") is True, lk_res
+        assert lk_res.get("from_cache") is True
+        assert lk_res.get("trip_time") == "07:00-11:35"

@@ -1930,27 +1930,46 @@ def _get_module_summary_impl(
             "room_type_only_guests": rt_only_list,
         }
         if include_details:
+            lim_d = max(10, min(int(limit or 40), 120))
             windows, _ = deps.storage.logistics._compute_guest_trip_windows(guests, b.get("trips") or [], stays)
+            h_map: dict[str, str] = {}
+            for h in (b.get("hotels_config") or []):
+                if isinstance(h, dict):
+                    hid = str(h.get("id") or h.get("hotel_id") or "").strip()
+                    hn = str(h.get("name") or h.get("hotel_name") or "").strip()
+                    if hid and hn:
+                        h_map[hid] = hn
+            shown_guests = guests[:lim_d]
+            shown_gids = {str(g.get("guest_id") or "") for g in shown_guests}
             return {
                 "module": "rooms",
                 "hotels": b.get("hotels_config") or [],
+                "rooms_total": len(rooms),
                 "rooms": [
                     {k: r.get(k) for k in ("room_id", "hotel_id", "hotel_name", "room_type", "room_type_id", "room_no", "capacity", "extra_cap", "locked")}
-                    for r in rooms
+                    for r in rooms[:lim_d]
                 ],
+                "stays_total": len(stays),
                 "stays": [
                     {k: s.get(k) for k in ("stay_id", "guest_id", "room_id", "check_in", "check_out", "status")}
-                    for s in stays
+                    for s in stays[:lim_d]
                 ],
+                "guests_total": len(guests),
+                "guests_showing": len(shown_guests),
                 "guests": [
-                    {k: g.get(k) for k in ("guest_id", "name", "dept", "gender", "is_staff", "attendance_status", "assigned_hotel_id", "room_pref_mode", "room_group_id", "room_type_pref")}
-                    for g in guests
+                    {
+                        **{k: g.get(k) for k in ("guest_id", "name", "dept", "gender", "is_staff", "attendance_status", "assigned_hotel_id", "room_pref_mode", "room_group_id", "room_type_pref")},
+                        "assigned_hotel_name": h_map.get(str(g.get("assigned_hotel_id") or ""), ""),
+                        "check_in": (windows.get(str(g.get("guest_id") or "")) or {}).get("check_in", ""),
+                        "check_out": (windows.get(str(g.get("guest_id") or "")) or {}).get("check_out", ""),
+                    }
+                    for g in shown_guests
                 ],
                 "room_preferences": room_prefs_summary,
-                "windows": windows,
                 "closed_days": b.get("closed_days") or [],
                 "closed_days_by_hotel": b.get("closed_days_by_hotel") or {},
                 "count": len(guests),
+                "truncated_hint": (f"明细已按 limit={lim_d} 截断（总人数 {len(guests)}，总房间 {len(rooms)}）；如需全量计算请用 run_data_script。" if (len(guests) > lim_d or len(rooms) > lim_d or len(stays) > lim_d) else ""),
             }
         assigned_gids = {str(s.get("guest_id") or "") for s in stays if str(s.get("status") or "") != "cancelled" and s.get("guest_id")}
         by_hotel: dict[str, dict[str, Any]] = {}
@@ -2355,6 +2374,34 @@ async def _prep_sandbox_tool(
     return tool_def
 
 
+def _compact_business_plan_for_llm(plan: dict[str, Any]) -> dict[str, Any]:
+    """Keep business plan tool return compact for LLM context while preserving full server-side plan."""
+    if not isinstance(plan, dict):
+        return plan
+    try:
+        if len(json.dumps(plan, ensure_ascii=False, default=str)) <= 6000:
+            return plan
+    except Exception:
+        pass
+    out = dict(plan)
+    for list_key in ("diffs", "operations", "items", "assignments"):
+        val = out.get(list_key)
+        if isinstance(val, list) and len(val) > 15:
+            out[f"{list_key}_total"] = len(val)
+            out[list_key] = val[:15]
+            out[f"{list_key}_truncated"] = True
+    if isinstance(out.get("preview"), dict):
+        pv = dict(out["preview"])
+        for k, v in list(pv.items()):
+            if isinstance(v, list) and len(v) > 15:
+                pv[f"{k}_total"] = len(v)
+                pv[k] = v[:15]
+                pv[f"{k}_truncated"] = True
+        out["preview"] = pv
+    out["compact_note"] = "明细条目较多已自动采样前 15 条返回给对话；完整预检计划已落库并附在待审卡片中。"
+    return out
+
+
 def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
@@ -2372,7 +2419,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             _ensure_active(d)
             p=BusinessService(d.storage).prepare(pid,kind,data,account=d.account,is_admin=d.is_admin,notification_mode=notification_mode,origin='agent')
             d.tool_events.append({'kind':'business_plan','plan_id':p['id'],'status':p['status']})
-            return p
+            return _compact_business_plan_for_llm(p)
         except PermissionError as exc:
             return {'error': str(exc)}
         except (ValueError, TypeError) as exc:
@@ -2671,11 +2718,30 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                         item["trips"] = t_sum
                 else:
                     item["trips"] = [
-                        {"direction": t.get("direction"), "no": t.get("transport_no"), "date": t.get("trip_date"), "eta": t.get("eta"), "terminal": t.get("terminal")}
+                        {
+                            "direction": t.get("direction"),
+                            "no": t.get("transport_no"),
+                            "date": t.get("trip_date"),
+                            "time": str(t.get("trip_time") or t.get("eta") or "").strip(),
+                            "route": str(t.get("route") or t.get("terminal") or "").strip(),
+                            "eta": t.get("eta"),
+                            "terminal": t.get("terminal"),
+                        }
                         for t in tlist
                     ]
             if can_rooms and (not compact_mode or room_by_gid.get(gid)):
                 item["room"] = room_by_gid.get(gid) or "待分房"
+                hid_cur = str(g.get("assigned_hotel_id") or "").strip()
+                if hid_cur:
+                    item["assigned_hotel_id"] = hid_cur
+                    h_name = hotel_by_gid.get(gid) or ""
+                    if not h_name:
+                        for h_cfg in (board.get("hotels_config") or []):
+                            if isinstance(h_cfg, dict) and str(h_cfg.get("id") or h_cfg.get("hotel_id") or "") == hid_cur:
+                                h_name = str(h_cfg.get("name") or h_cfg.get("hotel_name") or "")
+                                break
+                    if h_name:
+                        item["assigned_hotel_name"] = h_name
             if can_rooms:
                 rpm = str(g.get("room_pref_mode") or "").strip()
                 rtp = str(g.get("room_type_pref") or "").strip()
@@ -3068,8 +3134,11 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             autofilled_fields.append("部门")
 
         final_gender = str(gender or "").strip() or str(ex.get("gender") or "").strip()
-        if not final_gender and ref_fields.get("gender"):
-            final_gender = str(ref_fields["gender"]).strip()
+        ref_gender = str(ref_fields.get("gender") or "").strip()
+        if ref_gender.startswith("[未计算公式") or ref_gender.startswith("="):
+            ref_gender = ""
+        if not final_gender and ref_gender in ("男", "女"):
+            final_gender = ref_gender
             autofilled_fields.append("性别")
 
         final_mobile = str(ex.get("mobile") or ex.get("phone") or "").strip()
@@ -3081,6 +3150,16 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         if not final_id_card and ref_fields.get("id_card"):
             final_id_card = str(ref_fields["id_card"]).strip()
             autofilled_fields.append("身份证号")
+
+        # Derive gender from 18-digit / 15-digit Chinese ID card when gender is still empty
+        if not final_gender and final_id_card:
+            clean_id = re.sub(r"\s+", "", final_id_card)
+            if len(clean_id) == 18 and clean_id[16].isdigit():
+                final_gender = "男" if int(clean_id[16]) % 2 == 1 else "女"
+                autofilled_fields.append("性别(身份证推算)")
+            elif len(clean_id) == 15 and clean_id[14].isdigit():
+                final_gender = "男" if int(clean_id[14]) % 2 == 1 else "女"
+                autofilled_fields.append("性别(身份证推算)")
 
         if is_staff is not None:
             final_is_staff = 1 if bool(is_staff) else 0
@@ -3555,9 +3634,10 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         except Exception as exc:
             return {"error": f"行程查询模块暂不可用：{exc}", "as_of": _now_as_of()}
 
-        if not nocache and hasattr(deps.storage, "_get_schedule_cache_map"):
+        lg_store = getattr(deps.storage, "logistics", None)
+        if not nocache and lg_store is not None and hasattr(lg_store, "_get_schedule_cache_map"):
             try:
-                cmap = deps.storage._get_schedule_cache_map({(dt, code)})
+                cmap = lg_store._get_schedule_cache_map({(dt, code)})
                 cached = cmap.get((dt, code))
                 if cached and (cached.get("dep_time") or cached.get("arr_time") or cached.get("route")):
                     segs: list[Any] = []
@@ -3586,7 +3666,11 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             except Exception:
                 pass
 
-        cfg = deps.storage.get_worker_config(include_secret=True) if hasattr(deps.storage, "get_worker_config") else {}
+        cfg = (
+            lg_store.get_worker_config(include_secret=True)
+            if (lg_store is not None and hasattr(lg_store, "get_worker_config"))
+            else {}
+        )
         legs_parsed = _split_transport_codes(code)
         kind = legs_parsed[0][0] if legs_parsed else ("train" if re.match(r"^[GDZTKCLYS]\d+", code) else "flight")
 
@@ -3923,7 +4007,8 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         - get_guests(include_cancelled=False) -> list[dict]（含姓名/部门/性别/属性/住宿偏好/行程日期与航班/入住离店窗）
         - get_rooms_data() -> dict（hotels/rooms/room_stays/windows/timeline_days）
         - get_transfers_and_meals() -> dict（transfers/meals）
-        - read_attachment_table(filename="", sheet="", limit=2000) -> dict（读取本对话含历史消息上传的表格附件：headers/rows/sheets）
+        - read_attachment_table(filename="", sheet="", limit=2000) -> dict（读取本对话含历史消息上传的表格附件：headers/rows/records/sheets）
+        - read_reference_table(table_name="", sheet="", limit=2000) -> dict（读取项目已关联的参考表，自动脱敏 PII：headers/rows/records/available_tables）
         - save_excel(filename, sheets) -> dict（生成带样式的 .xlsx 并自动推送前端下载卡片！sheets 元素为 {"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}）
         - save_text(filename, content, fmt="md") -> dict（导出 md/txt/csv 并推送下载卡片）
         脚本最后一个表达式的值将作为 result 返回（请返回精简统计摘要与 download_url，勿把几百行原始明细直接作为 result 返回）。"""
@@ -3936,6 +4021,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             project_id=pid or "",
             code=code,
             collect_attachments_fn=_collect_thread_attachments,
+            list_ref_tables_fn=_list_project_reference_tables,
             now_as_of_fn=_now_as_of,
         )
         if not out.get("ok") and out.get("error_type") == "syntax_error":
