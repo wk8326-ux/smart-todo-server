@@ -36,7 +36,7 @@ def request(bridge, path, body=None, cookie="", headers=None, method="POST"):
         h["Cookie"] = cookie
     conn.request(method, path, json.dumps(body or {}).encode(), h)
     response = conn.getresponse()
-    result = (response.status, dict(response.getheaders()), response.read())
+    result = (response.status, response.headers, response.read())
     conn.close()
     return result
 

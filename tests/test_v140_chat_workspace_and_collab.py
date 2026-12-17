@@ -86,7 +86,7 @@ def _http_req(port: int, method: str, path: str, *, cookie: str = "", body: dict
     conn.request(method, path, body=raw if body is not None else None, headers=headers)
     resp = conn.getresponse()
     txt = resp.read().decode("utf-8", errors="replace")
-    hdrs = dict(resp.getheaders())
+    hdrs = resp.headers
     conn.close()
     return resp.status, hdrs, json.loads(txt) if txt.strip().startswith("{") else txt
 

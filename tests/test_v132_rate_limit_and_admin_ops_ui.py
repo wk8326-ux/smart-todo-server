@@ -21,7 +21,7 @@ def _req(port: int, path: str, body=None, headers=None, method: str = "POST"):
     h = {"Content-Type": "application/json", **(headers or {})}
     conn.request(method, path, json.dumps(body or {}).encode() if method != "GET" else None, h)
     resp = conn.getresponse()
-    result = (resp.status, dict(resp.getheaders()), resp.read())
+    result = (resp.status, resp.headers, resp.read())
     conn.close()
     return result
 

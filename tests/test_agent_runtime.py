@@ -298,7 +298,7 @@ def test_http_sse_stream_and_ai_usage_endpoint_and_ai_access_none():
                     conn.request(method, path, json.dumps(body).encode() if body is not None else None, h)
                     resp = conn.getresponse()
                     raw = resp.read()
-                    hdrs = dict(resp.getheaders())
+                    hdrs = resp.headers
                     conn.close()
                     return resp.status, hdrs, raw
 

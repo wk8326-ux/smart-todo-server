@@ -23,7 +23,7 @@ def _req(port: int, path: str, body=None, cookie: str = "", method: str = "POST"
     raw = json.dumps(body).encode() if body is not None else b""
     conn.request(method, path, raw if method != "GET" else None, headers)
     resp = conn.getresponse()
-    result = (resp.status, dict(resp.getheaders()), resp.read())
+    result = (resp.status, resp.headers, resp.read())
     conn.close()
     return result
 

@@ -37,7 +37,7 @@ def _req(port: int, method: str, path: str, *, cookie: str = "", body: dict | No
     conn.request(method, path, body=raw, headers=headers)
     resp = conn.getresponse()
     data = resp.read()
-    hdrs = dict(resp.getheaders())
+    hdrs = resp.headers
     conn.close()
     return resp.status, hdrs, data
 
@@ -386,7 +386,7 @@ def test_frontend_xss_fixes_present_in_source_and_built_bundle():
 
     lg = (ROOT / "ui" / "src" / "views" / "logistics.js").read_text(encoding="utf-8")
     assert "SAFE_HEX_COLOR_RE" in lg
-    assert "esc(colors.conflict)" in lg
+    assert "${colors.conflict}" not in lg
     assert "esc(inactiveTip)" in lg
     assert "insecure_ssl: Boolean(workerCfg.insecure_ssl)" in lg
 

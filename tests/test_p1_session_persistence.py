@@ -22,7 +22,7 @@ def _req(port: int, path: str, body=None, cookie: str = "", method: str = "POST"
         headers["Cookie"] = cookie
     conn.request(method, path, json.dumps(body or {}).encode(), headers)
     resp = conn.getresponse()
-    result = (resp.status, dict(resp.getheaders()), resp.read())
+    result = (resp.status, resp.headers, resp.read())
     conn.close()
     return result
 

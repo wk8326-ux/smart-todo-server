@@ -17,7 +17,7 @@ def raw_request(bridge, route, data=b'', cookie='', method='POST'):
     conn = http.client.HTTPConnection('127.0.0.1', bridge.port, timeout=10)
     conn.request(method, route, data, {'Content-Type': 'application/octet-stream', 'Cookie': cookie})
     response = conn.getresponse()
-    result = response.status, dict(response.getheaders()), response.read()
+    result = response.status, response.headers, response.read()
     conn.close()
     return result
 

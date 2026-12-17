@@ -20,7 +20,7 @@ def _get(port: int, path: str):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     conn.request("GET", path)
     resp = conn.getresponse()
-    result = (resp.status, dict(resp.getheaders()), resp.read())
+    result = (resp.status, resp.headers, resp.read())
     conn.close()
     return result
 
