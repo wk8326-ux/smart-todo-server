@@ -69,8 +69,8 @@ COMPACT_TRIGGER_CHARS = 80000
 
 _STATIC_SYSTEM_PROMPT = (
     "你是活动履约业务 Agent，使用简体中文回答，实时数据以工具返回为准，严禁编造人员、房间、时刻或执行结果。\n"
-    "【渐进式读表（Schema-First）】读 Excel/CSV 附件时，先调 read_chat_attachment(mode='schema') 看表头、行数和低基数列统计（几百 Token 即掌握全表结构），需要看明细时只传 columns=[所需列] 精准投影，严禁无脑翻页拉全表。\n"
-    "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表并批量标记或回填列时：第1步直接调 reconcile_table_with_master 冻结快照拿到 reconcile_job_id（已自动按人去重）；若有同名冲突（ambiguous）先向用户确认，无冲突后第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性落库，严禁手抄大批量 JSON。\n"
+    "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
+    "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
     "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；住宿/接送机/餐食写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
@@ -81,7 +81,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【输出结构化规范（强制）】严禁输出大段无分层纯文本！回复必须结构清晰、易扫读：(1) 首句先给核心结论或执行结果；(2) 超过 2 个要点或步骤时，使用 Markdown 小标题（###）与短项目符号（-）分段，每段不超过 2–3 句；(3) 涉及多人/多航班/对照数据时优先用紧凑 Markdown 表格呈现；(4) 关键数字、人名、航班号、状态结论用 **加粗** 突出；(5) 若需用户确认或下一步行动，末尾单独一行给明确指引。\n"
     "【典型范例】\n"
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
-    "2. 分析附件结构：read_chat_attachment(mode='schema') -> 从 column_distinct_summary 直接读出航段/部门分布 -> 仅对异常行用 columns=[...] 抽查。\n"
+    "2. 核对出票/行程差异：直接调 reconcile_table_with_master(source='attachment', sheet=...) -> 直接读取 ticket_and_trip_audit 中的四类差异清单呈现给用户，无需手动翻页拼接。\n"
     "3. 断点续传：若上一轮有【已保留本轮中断前进度】，用户回复「继续」时直接承接未完成步骤，不重复已落库批次。"
 )
 
@@ -103,17 +103,12 @@ class WorkdeskAgentDeps:
 
 
 def _check_read_dedup(deps: WorkdeskAgentDeps, tool_name: str, args_obj: dict[str, Any]) -> dict[str, Any] | None:
+    """Observability-only read call tracker (never blocks legitimate model re-reads)."""
     try:
         sig = f"{tool_name}:{json.dumps(args_obj, ensure_ascii=False, sort_keys=True)}"
+        deps.tool_dedup_cache[sig] = deps.tool_dedup_cache.get(sig, 0) + 1
     except Exception:
-        return None
-    prev = deps.tool_dedup_cache.get(sig)
-    if prev is not None:
-        return {
-            "deduplicated": True,
-            "note": f"本轮第 {prev} 步已使用完全相同参数调用过 {tool_name}，请直接复用上文返回结果，严禁重复读取。",
-        }
-    deps.tool_dedup_cache[sig] = len(deps.tool_dedup_cache) + 1
+        pass
     return None
 
 
@@ -123,7 +118,8 @@ def _now_as_of() -> str:
 
 _TOOL_CLEAR_KEEP_RECENT = 2
 _TOOL_CLEAR_THRESHOLD_CHARS = 600
-_TOOL_PAYLOAD_CAP_CHARS = 24_000
+_TOOL_TURN_HIGH_WATER_CHARS = 120_000
+_TOOL_PAYLOAD_CAP_CHARS = 80_000
 _PRESERVE_SUMMARY_KEYS = (
     "status", "module", "group_by", "reconcile_job_id", "plan_id", "plan_status",
     "requires_review", "total_matched", "total_active_guests", "staff_count",
@@ -169,19 +165,50 @@ def _summarize_tool_return_content(content: Any) -> Any:
 
 
 def _prune_stale_tool_returns(messages: list[Any]) -> list[Any]:
-    """PydanticAI history_processor: Tool Result Clearing for older tool returns in long turns."""
+    """PydanticAI history_processor: Keep all same-turn tool returns intact (KV-cache friendly);
+    only compress oldest bulky tool returns when cumulative tool payload exceeds high-water safety valve."""
     from dataclasses import is_dataclass, replace as dc_replace
 
-    tool_msg_indices: list[int] = []
+    def _part_char_len(content: Any) -> int:
+        if content is None:
+            return 0
+        if isinstance(content, str):
+            return len(content)
+        try:
+            return len(json.dumps(content, ensure_ascii=False))
+        except Exception:
+            return len(str(content))
+
+    tool_msg_sizes: list[tuple[int, int]] = []
+    total_tool_chars = 0
     for idx, msg in enumerate(messages):
         parts = getattr(msg, "parts", None) or []
-        if any(getattr(p, "part_kind", "") == "tool-return" for p in parts):
-            tool_msg_indices.append(idx)
+        msg_tool_chars = 0
+        has_tool = False
+        for p in parts:
+            if getattr(p, "part_kind", "") == "tool-return":
+                has_tool = True
+                msg_tool_chars += _part_char_len(getattr(p, "content", None))
+        if has_tool:
+            tool_msg_sizes.append((idx, msg_tool_chars))
+            total_tool_chars += msg_tool_chars
 
-    if len(tool_msg_indices) <= _TOOL_CLEAR_KEEP_RECENT:
+    if total_tool_chars <= _TOOL_TURN_HIGH_WATER_CHARS or len(tool_msg_sizes) <= _TOOL_CLEAR_KEEP_RECENT:
         return messages
 
-    prune_set = set(tool_msg_indices[:-_TOOL_CLEAR_KEEP_RECENT])
+    # Prune only the oldest tool-return messages until under high-water mark (never touch most recent turns)
+    prune_set: set[int] = set()
+    remaining_chars = total_tool_chars
+    for idx, sz in tool_msg_sizes[:-_TOOL_CLEAR_KEEP_RECENT]:
+        if remaining_chars <= _TOOL_TURN_HIGH_WATER_CHARS:
+            break
+        if sz > _TOOL_CLEAR_THRESHOLD_CHARS:
+            prune_set.add(idx)
+            remaining_chars -= max(0, sz - 320)
+
+    if not prune_set:
+        return messages
+
     out: list[Any] = []
     for idx, msg in enumerate(messages):
         if idx not in prune_set:
@@ -300,9 +327,20 @@ def _resolve_project_id(deps: WorkdeskAgentDeps, requested_pid: str) -> tuple[st
             deps.ai_access = str(deps.account.get('ai_access') or 'read')
     except PermissionError as exc:
         return '', str(exc)
-    pid = str(requested_pid or deps.project_id or "").strip()
+    req_pid = str(requested_pid or "").strip()
+    bound_pid = str(deps.project_id or "").strip()
+    pid = req_pid or bound_pid
     if not pid:
         return "", "未指定项目 ID（请在项目对话中提问，或说明具体项目）"
+    if hasattr(deps.storage, "get_task"):
+        try:
+            if deps.storage.get_task(pid) is None:
+                if bound_pid and bound_pid != pid and deps.storage.get_task(bound_pid) is not None:
+                    pid = bound_pid
+                else:
+                    return "", f"未找到项目 ID：{pid}（请检查项目 ID 是否正确）"
+        except Exception:
+            pass
     if not (deps.is_admin and not deps.account.get('system_only')):
         allowed = {str(x).strip() for x in (deps.account.get("allowed_projects") or []) if str(x).strip()}
         if pid not in allowed:
@@ -518,7 +556,7 @@ def _read_chat_attachment_content(
         return {"name": display_name, "error": "附件为空或超过 15MB 限制"}
     ext = (Path(display_name).suffix or file_path.suffix).lower()
     off = max(0, int(offset or 0))
-    lim = max(1, min(int(limit or 30), 100))
+    lim = max(1, min(int(limit or 30), 500))
 
     if ext in _CHAT_TABLE_EXTS:
         from tabular_reader import read_tables
@@ -645,7 +683,7 @@ def _read_chat_attachment_content(
             "matched_lines": len(lines),
             "offset": off,
             "has_more": (off + len(sliced_lines)) < len(lines),
-            "content": "\n".join(sliced_lines)[:6000],
+            "content": "\n".join(sliced_lines)[:30000],
         }
     char_limit = min(max(lim * 200, 2000), 10000)
     chunk = masked_txt[off : off + char_limit]
@@ -901,7 +939,7 @@ def _search_reference_table_rows(
     q = str(query or "").strip().lower()
     name_set = {str(n or "").strip().lower() for n in (names or []) if str(n or "").strip()}
     off = max(0, int(offset or 0))
-    lim = max(1, min(int(limit or 30), 100))
+    lim = max(1, min(int(limit or 30), 500))
 
     table_summaries: list[dict[str, Any]] = []
     matches: list[dict[str, Any]] = []
@@ -1028,7 +1066,7 @@ def _detect_name_value(rec: dict[str, str]) -> tuple[str, str, str]:
         kl = str(k or "").strip()
         if not name and (
             _REF_NAME_RE.match(kl)
-            or any(tok in kl for tok in ("姓名", "旅客", "乘机人", "乘车人", "持票人", "人员名称"))
+            or any(tok in kl for tok in ("姓名", "乘客", "旅客", "乘机人", "乘车人", "持票人", "人员名称", "嘉宾"))
         ):
             name = re.sub(r"\s+", "", val)
         elif not dept and _REF_DEPT_RE.search(kl):
@@ -1051,6 +1089,275 @@ def _compact_table_fields(fields: dict[str, Any], *, drop_name: str = "", drop_d
             continue
         out[ks] = vs[:60] + ("…" if len(vs) > 60 else "")
     return out
+
+
+
+_TICKET_CODE_COL_RE = re.compile(r"(航班号?|车次|班次|flight|train)", re.I)
+_TICKET_DATE_COL_RE = re.compile(r"(出发日期|起飞日期|乘车日期|起飞时间|出发时间|乘车时间|日期|date)", re.I)
+_TICKET_ROUTE_COL_RE = re.compile(r"(行程|航程|路线|区段|route)", re.I)
+_TICKET_ORDER_TYPE_COL_RE = re.compile(r"(订单类型|票务状态|出票状态|状态|order_type)", re.I)
+_TICKET_REFUND_FEE_COL_RE = re.compile(r"(退票费|退票金额|refund)", re.I)
+_TRANSPORT_CODE_TOKEN_RE = re.compile(r"\b([A-Z0-9]{2}\d{2,4}|[GDCZTKYL]\d{1,4})\b", re.I)
+_DATE_MMDD_RE = re.compile(r"(?:20\d{2}[-/.])?(\d{1,2})[-/.](\d{1,2})")
+
+
+def _norm_mmdd(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = _DATE_MMDD_RE.search(s)
+    if not m:
+        return ""
+    return f"{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+
+
+def _extract_transport_codes(raw: Any) -> list[str]:
+    s = str(raw or "").upper().strip()
+    if not s:
+        return []
+    out: list[str] = []
+    for m in _TRANSPORT_CODE_TOKEN_RE.findall(s):
+        tok = m.upper()
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _is_marked_ticketed(extra: dict[str, Any], direction: str) -> tuple[bool, str]:
+    if not isinstance(extra, dict) or not extra:
+        return False, ""
+    dir_keys = ("去程出票", "来程出票", "到达出票") if direction == "arrival" else ("返程出票", "离开出票")
+    for dk in dir_keys:
+        v = str(extra.get(dk) or "").strip()
+        if v:
+            return ("已出票" in v or v in {"是", "已出", "Y", "y", "true", "1"}), f"{dk}={v}"
+    for gk in ("出票状态", "机票状态"):
+        v = str(extra.get(gk) or "").strip()
+        if v:
+            if direction == "arrival" and ("去程" in v or ("返程" not in v and "已出票" in v)):
+                return ("已出票" in v), f"{gk}={v}"
+            if direction == "departure" and ("返程" in v or ("去程" not in v and "已出票" in v)):
+                return ("已出票" in v), f"{gk}={v}"
+    return False, ""
+
+
+def _build_reconcile_ticket_and_trip_audit(
+    *,
+    headers: list[str],
+    matched_row_records: dict[str, list[dict[str, Any]]],
+    master_guests: list[dict[str, Any]],
+    trips: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Deterministically compare table ticket/flight rows against Master Table trips & ticketed flags."""
+    has_code_col = any(_TICKET_CODE_COL_RE.search(str(h or "")) for h in headers)
+    has_route_col = any(_TICKET_ROUTE_COL_RE.search(str(h or "")) for h in headers)
+    if not (has_code_col or has_route_col):
+        return None
+
+    trips_by_gid: dict[str, dict[str, dict[str, Any]]] = {}
+    for tr in trips or []:
+        if str(tr.get("status") or "active") == "cancelled":
+            continue
+        gid = str(tr.get("guest_id") or "").strip()
+        if not gid:
+            continue
+        d = "departure" if str(tr.get("direction") or "arrival") == "departure" else "arrival"
+        trips_by_gid.setdefault(gid, {})[d] = tr
+
+    guest_by_gid = {str(g.get("guest_id") or ""): g for g in master_guests}
+
+    in_table_not_marked: list[dict[str, Any]] = []
+    marked_not_in_table: list[dict[str, Any]] = []
+    trip_mismatches: list[dict[str, Any]] = []
+    refund_rows: list[dict[str, Any]] = []
+
+    active_table_legs: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    for gid, raw_rows in matched_row_records.items():
+        g = guest_by_gid.get(gid) or {}
+        g_name = str(g.get("name") or "")
+        g_dept = str(g.get("dept") or "")
+        g_trips = trips_by_gid.get(gid) or {}
+        arr_tr = g_trips.get("arrival") or {}
+        dep_tr = g_trips.get("departure") or {}
+        arr_codes = set(_extract_transport_codes(arr_tr.get("transport_no")))
+        dep_codes = set(_extract_transport_codes(dep_tr.get("transport_no")))
+        arr_mmdd = _norm_mmdd(arr_tr.get("trip_date"))
+        dep_mmdd = _norm_mmdd(dep_tr.get("trip_date"))
+
+        for rec_info in raw_rows:
+            fields = rec_info.get("fields") or {}
+            row_no = rec_info.get("table_row") or ""
+            codes: list[str] = []
+            date_mmdd = ""
+            date_raw = ""
+            route_val = ""
+            order_type = ""
+            refund_fee = ""
+            for k, v in fields.items():
+                ks = str(k or "").strip()
+                vs = str(v or "").strip()
+                if not vs:
+                    continue
+                if _TICKET_CODE_COL_RE.search(ks):
+                    for c in _extract_transport_codes(vs):
+                        if c not in codes:
+                            codes.append(c)
+                if not date_mmdd and _TICKET_DATE_COL_RE.search(ks):
+                    mm = _norm_mmdd(vs)
+                    if mm:
+                        date_mmdd = mm
+                        date_raw = vs[:16]
+                if not route_val and _TICKET_ROUTE_COL_RE.search(ks):
+                    route_val = vs[:40]
+                if not order_type and _TICKET_ORDER_TYPE_COL_RE.search(ks):
+                    order_type = vs[:24]
+                if not refund_fee and _TICKET_REFUND_FEE_COL_RE.search(ks):
+                    refund_fee = vs[:20]
+
+            is_refund = bool(
+                re.search(r"退票|退订|作废|已取消|废票", order_type)
+                or (refund_fee and re.search(r"[1-9]", refund_fee))
+            )
+            if is_refund:
+                refund_rows.append({
+                    "guest_id": gid,
+                    "name": g_name,
+                    "dept": g_dept,
+                    "table_row": row_no,
+                    "codes": codes,
+                    "date": date_mmdd or date_raw,
+                    "route": route_val,
+                    "order_type": order_type,
+                    "refund_fee": refund_fee,
+                })
+                continue
+
+            leg = ""
+            code_set = set(codes)
+            if code_set and (code_set & arr_codes) and not (code_set & dep_codes):
+                leg = "arrival"
+            elif code_set and (code_set & dep_codes) and not (code_set & arr_codes):
+                leg = "departure"
+            elif date_mmdd and arr_mmdd and dep_mmdd and arr_mmdd != dep_mmdd:
+                if date_mmdd == arr_mmdd:
+                    leg = "arrival"
+                elif date_mmdd == dep_mmdd:
+                    leg = "departure"
+                else:
+                    leg = "arrival" if abs(int(date_mmdd.replace("-", "")) - int(arr_mmdd.replace("-", ""))) <= abs(int(date_mmdd.replace("-", "")) - int(dep_mmdd.replace("-", ""))) else "departure"
+            elif date_mmdd and arr_mmdd and not dep_mmdd:
+                leg = "arrival"
+            elif date_mmdd and dep_mmdd and not arr_mmdd:
+                leg = "departure"
+            elif route_val:
+                arr_r = str(arr_tr.get("route") or "")
+                dep_r = str(dep_tr.get("route") or "")
+                if arr_r and route_val in arr_r:
+                    leg = "arrival"
+                elif dep_r and route_val in dep_r:
+                    leg = "departure"
+            if not leg:
+                leg = "unknown"
+
+            active_table_legs.setdefault((gid, leg), []).append({
+                "table_row": row_no,
+                "codes": codes,
+                "date": date_mmdd or date_raw,
+                "route": route_val,
+                "order_type": order_type,
+            })
+
+    for (gid, leg), leg_rows in active_table_legs.items():
+        if leg not in {"arrival", "departure"}:
+            continue
+        g = guest_by_gid.get(gid) or {}
+        g_name = str(g.get("name") or "")
+        g_dept = str(g.get("dept") or "")
+        ex_extra = _parse_extra_fields(g.get("extra_fields"))
+        leg_cn = "去程" if leg == "arrival" else "返程"
+        table_codes: list[str] = []
+        table_dates: list[str] = []
+        table_routes: list[str] = []
+        for lr in leg_rows:
+            for c in lr["codes"]:
+                if c not in table_codes:
+                    table_codes.append(c)
+            if lr["date"] and lr["date"] not in table_dates:
+                table_dates.append(lr["date"])
+            if lr["route"] and lr["route"] not in table_routes:
+                table_routes.append(lr["route"])
+
+        marked, marked_val = _is_marked_ticketed(ex_extra, leg)
+        if not marked:
+            in_table_not_marked.append({
+                "guest_id": gid,
+                "name": g_name,
+                "dept": g_dept,
+                "leg": leg_cn,
+                "table_codes": table_codes,
+                "table_dates": table_dates,
+                "master_ticket_status": marked_val or "未标记",
+            })
+
+        m_tr = (trips_by_gid.get(gid) or {}).get(leg) or {}
+        m_codes = _extract_transport_codes(m_tr.get("transport_no"))
+        m_mmdd = _norm_mmdd(m_tr.get("trip_date"))
+        code_diff = bool(table_codes and m_codes and not set(table_codes).issubset(set(m_codes)))
+        missing_master_trip = bool(table_codes and not m_codes)
+        date_diff = bool(table_dates and m_mmdd and m_mmdd not in table_dates)
+        if code_diff or missing_master_trip or date_diff:
+            reasons: list[str] = []
+            if missing_master_trip:
+                reasons.append("总表无航班/车次")
+            elif code_diff:
+                reasons.append("航班/车次不一致")
+            if date_diff:
+                reasons.append("日期不一致")
+            trip_mismatches.append({
+                "guest_id": gid,
+                "name": g_name,
+                "dept": g_dept,
+                "leg": leg_cn,
+                "reasons": reasons,
+                "master_flight": str(m_tr.get("transport_no") or ""),
+                "master_date": str(m_tr.get("trip_date") or ""),
+                "table_codes": table_codes,
+                "table_dates": table_dates,
+                "table_routes": table_routes,
+            })
+
+    for g in master_guests:
+        gid = str(g.get("guest_id") or "")
+        ex_extra = _parse_extra_fields(g.get("extra_fields"))
+        for leg in ("arrival", "departure"):
+            marked, marked_val = _is_marked_ticketed(ex_extra, leg)
+            if not marked:
+                continue
+            if (gid, leg) not in active_table_legs and (gid, "unknown") not in active_table_legs:
+                m_tr = (trips_by_gid.get(gid) or {}).get(leg) or {}
+                marked_not_in_table.append({
+                    "guest_id": gid,
+                    "name": str(g.get("name") or ""),
+                    "dept": str(g.get("dept") or ""),
+                    "leg": "去程" if leg == "arrival" else "返程",
+                    "master_flight": str(m_tr.get("transport_no") or ""),
+                    "master_date": str(m_tr.get("trip_date") or ""),
+                    "master_ticket_status": marked_val,
+                })
+
+    return {
+        "audit_counts": {
+            "in_table_not_marked_ticketed": len(in_table_not_marked),
+            "marked_ticketed_not_in_table": len(marked_not_in_table),
+            "trip_mismatches": len(trip_mismatches),
+            "refund_or_abnormal_rows": len(refund_rows),
+        },
+        "in_table_not_marked_ticketed": in_table_not_marked,
+        "marked_ticketed_not_in_table": marked_not_in_table,
+        "trip_mismatches": trip_mismatches,
+        "refund_or_abnormal_rows": refund_rows,
+    }
 
 
 def _reconcile_table_with_master_impl(
@@ -1122,6 +1429,7 @@ def _reconcile_table_with_master_impl(
 
     matched_gids: set[str] = set()
     matched_by_gid: dict[str, dict[str, Any]] = {}
+    matched_row_records: dict[str, list[dict[str, Any]]] = {}
     matched_rows_count = 0
     ambiguous: list[dict[str, Any]] = []
     only_in_table: list[dict[str, Any]] = []
@@ -1170,6 +1478,7 @@ def _reconcile_table_with_master_impl(
             gid = str(chosen_g.get("guest_id") or "")
             matched_gids.add(gid)
             matched_rows_count += 1
+            matched_row_records.setdefault(gid, []).append({"table_row": row_no, "fields": masked_fields})
             ex_extra = _parse_extra_fields(chosen_g.get("extra_fields"))
             compact_tf = _compact_table_fields(masked_fields, drop_name=t_name, drop_dept=str(chosen_g.get("dept") or "")) if include_table_fields else {}
             existing_entry = matched_by_gid.get(gid)
@@ -1268,23 +1577,32 @@ def _reconcile_table_with_master_impl(
             "如需批量更新这些匹配人员，直接调用 apply_reconcile_job(reconcile_job_id=...) 即可由后端一次性落库，无需逐人手抄 JSON。"
         )
 
-    return {
+    ticket_trip_audit = _build_reconcile_ticket_and_trip_audit(
+        headers=headers,
+        matched_row_records=matched_row_records,
+        master_guests=master_guests,
+        trips=filtered_board.get("trips") or [],
+    )
+    out_reconcile: dict[str, Any] = {
         "reconcile_job_id": reconcile_job_id,
         "status": "staged",
         "source": src_kind,
         "filename": target_name,
         "headers": headers,
         "summary": summary,
-        "matched_sample": matched[:5],
-        "ambiguous": ambiguous[:20],
+        "matched_sample": matched[:10],
+        "ambiguous": ambiguous[:50],
         "only_in_table": [
             {"name": x.get("name", ""), "dept": x.get("dept", ""), "table_row": x.get("table_row", "")}
-            for x in only_in_table[:30]
+            for x in only_in_table[:200]
         ],
-        "only_in_table_truncated": len(only_in_table) > 30,
-        "only_in_master_sample": [x.get("name", "") for x in only_in_master[:15]],
+        "only_in_table_truncated": len(only_in_table) > 200,
+        "only_in_master_sample": [x.get("name", "") for x in only_in_master[:200]],
         "next_step_hint": next_hint,
     }
+    if ticket_trip_audit is not None:
+        out_reconcile["ticket_and_trip_audit"] = ticket_trip_audit
+    return _cap_tool_payload(out_reconcile, hint="如需进一步查看某人明细可用 search_guests 按姓名查询")
 
 
 def _apply_reconcile_job_impl(
@@ -1612,7 +1930,7 @@ def _get_module_summary_impl(
             return {"error": "未找到项目业务数据"}
         filtered = _filter_board_for_deps(board, deps)
         cat = str(category or "all").strip().lower()
-        lim = max(1, min(int(limit or 15), 30))
+        lim = max(1, min(int(limit or 15), 200))
         res: dict[str, Any] = {"module": "exceptions", "project_id": pid}
         if cat in {"all", "conflicts"}:
             cfs = filtered.get("conflicts") or []
@@ -1696,8 +2014,8 @@ def _get_module_summary_impl(
             "total_guests": len(guests),
             "arrival_ready": len(has_arr),
             "departure_ready": len(has_dep),
-            "arrival_flights": arr_sorted[:40],
-            "departure_flights": dep_sorted[:40],
+            "arrival_flights": arr_sorted[:150],
+            "departure_flights": dep_sorted[:150],
         }
 
     if mod == "transfers":
@@ -1736,7 +2054,7 @@ def _get_module_summary_impl(
             "date_filter": date_f,
             "total_batches": len(batches),
             "configured_plans_count": len(plan_map) if isinstance(plan_map, dict) else 0,
-            "batches": batches[:80],
+            "batches": batches[:150],
         }
 
     # meals
@@ -1769,7 +2087,7 @@ def _get_module_summary_impl(
         "calendar_days": len(cal),
         "calendar": cal[:30],
         "table_count": len(tables_out),
-        "tables": tables_out[:80],
+        "tables": tables_out[:150],
     }
 
 def _batch_upsert_master_guests_impl(
@@ -1976,17 +2294,22 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         group_by: str = "",
         response_format: str = "concise",
         fields: str = "",
+        status: str = "active",
         offset: int = 0,
         limit: int = 30,
         project_id: str = "",
     ) -> dict[str, Any]:
         """检索、统计或列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
+        - status 可选: 'active'（默认，仅查在册人员，绝不混入已移出人员）或 'archived'（只读查询系统自带的已移出归档表，保留原去程/返程出票标注、移出原因与历史行程，适合统计“已出票未成行”人员）。
         - filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。
         - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行）。
         - fields 可选: ''（默认）或 'trip'（仅返回身份+行程+出票状态字段，改航班/核票首选，体积省 65%）。
         - response_format 可选: concise（默认紧凑摘要）或 detailed（含完整行程对象）。
         - 按 names 批量检索时，未精确命中的姓名会自动返回 fuzzy_suggestions 同姓/近似候选，一步定位错别字。"""
         deps = ctx.deps
+        st_mode = str(status or "active").strip().lower()
+        if st_mode not in {"active", "archived"}:
+            st_mode = "active"
         dedup_hit = _check_read_dedup(deps, "search_guests", {
             "query": str(query or "").strip().lower(),
             "filter_issue": str(filter_issue or "all").strip().lower(),
@@ -1994,6 +2317,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "group_by": str(group_by or "").strip().lower(),
             "response_format": str(response_format or "concise").strip().lower(),
             "fields": str(fields or "").strip().lower(),
+            "status": st_mode,
             "offset": int(offset or 0),
             "limit": int(limit or 30),
             "project_id": str(project_id or deps.project_id or "").strip(),
@@ -2003,6 +2327,43 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         pid, err = _resolve_project_id(deps, project_id)
         if err:
             return {"error": err}
+
+        if st_mode == "archived":
+            try:
+                svc = BusinessService(deps.storage)
+                arch_rows = svc.list_archived_guests(pid, account=deps.account, is_admin=deps.is_admin)
+            except Exception as exc:
+                return {"error": f"无权或无法查询已移出归档表：{exc}", "as_of": _now_as_of()}
+            q_low = str(query or "").strip().lower()
+            name_set = {str(n or "").strip() for n in (names or []) if str(n or "").strip()}
+            matched_arch: list[dict[str, Any]] = []
+            for r in arch_rows:
+                nm = str(r.get("name") or "")
+                if name_set and nm not in name_set:
+                    continue
+                if q_low:
+                    hay = " ".join([
+                        nm,
+                        str(r.get("dept") or ""),
+                        str(r.get("removed_reason") or ""),
+                        json.dumps(r.get("extra_fields") or {}, ensure_ascii=False),
+                    ]).lower()
+                    if q_low not in hay:
+                        continue
+                matched_arch.append(r)
+            off = max(0, int(offset or 0))
+            lim = max(1, min(int(limit or 30), 500))
+            page = matched_arch[off : off + lim]
+            return {
+                "as_of": _now_as_of(),
+                "scope": "archived_only",
+                "note": "以下均为已从总表移出的归档人员（不计入在册总人数），保留其原有出票等自定义字段、历史行程与移出原因。",
+                "archived_total": len(arch_rows),
+                "matched": len(matched_arch),
+                "offset": off,
+                "showing": len(page),
+                "guests": page,
+            }
         if all(_perm_level(deps, m) == "none" for m in ("overview", "master", "trips", "rooms", "transfers", "meals")):
             return {"error": "权限不足：当前账号无权检索嘉宾名单"}
         board = deps.storage.get_logistics_board(pid)
@@ -2042,7 +2403,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         gb = str(group_by or "").strip().lower()
         rf = str(response_format or "concise").strip().lower()
         off = max(0, int(offset or 0))
-        lim = max(1, min(int(limit or 30), 100))
+        lim = max(1, min(int(limit or 30), 500))
         can_trips = _perm_level(deps, "trips") != "none" or _perm_level(deps, "overview") != "none"
         can_rooms = _perm_level(deps, "rooms") != "none" or _perm_level(deps, "overview") != "none"
         can_meals = _perm_level(deps, "meals") != "none" or _perm_level(deps, "overview") != "none"
@@ -2152,15 +2513,27 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             }
             if trip_only:
                 if extra:
-                    trip_extra = {k: v for k, v in extra.items() if any(w in str(k) for w in ("出票", "票号", "航班", "行程", "去程", "返程", "到达", "离开", "备注"))}
+                    trip_extra = {k: v for k, v in extra.items() if str(v or "").strip() and any(w in str(k) for w in ("出票", "票号", "航班", "行程", "去程", "返程", "到达", "离开", "备注"))}
                     if trip_extra:
                         item["extra_fields"] = trip_extra
+                if snote:
+                    item["source_note"] = snote
                 if can_trips:
                     tlist = trip_by_gid.get(gid) or []
-                    item["trips"] = [
-                        {"direction": t.get("direction"), "no": t.get("transport_no"), "date": t.get("trip_date"), "eta": t.get("eta"), "terminal": t.get("terminal")}
-                        for t in tlist[:2]
-                    ]
+                    t_out = []
+                    for t in tlist:
+                        td: dict[str, Any] = {
+                            "dir": "去" if t.get("direction") != "departure" else "返",
+                            "date": str(t.get("trip_date") or ""),
+                            "no": str(t.get("transport_no") or ""),
+                        }
+                        if str(t.get("trip_time") or t.get("eta") or "").strip():
+                            td["time"] = str(t.get("trip_time") or t.get("eta") or "").strip()
+                        if str(t.get("route") or "").strip():
+                            td["route"] = str(t.get("route") or "").strip()
+                        t_out.append(td)
+                    if t_out:
+                        item["trips"] = t_out
                 out_guests.append(item)
                 continue
             if str(g.get("gender") or "").strip():
@@ -2171,9 +2544,9 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 item["attendance_status"] = str(g.get("attendance_status"))
             if extra:
                 item["extra_fields"] = extra
-            if snote and (rf == "detailed" or len(sliced_raw) <= 10):
+            if snote:
                 item["source_note"] = snote
-            if phone_raw and (rf == "detailed" or len(sliced_raw) <= 30):
+            if phone_raw and (rf == "detailed" or len(sliced_raw) <= 100):
                 item["phone_masked"] = mask_phone(phone_raw)
             if rf == "detailed":
                 item["has_conflict"] = gid in conflict_gids
@@ -2182,13 +2555,13 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             if can_trips:
                 tlist = trip_by_gid.get(gid) or []
                 if compact_mode:
-                    t_sum = [f"{'来' if t.get('direction') != 'departure' else '去'}:{t.get('trip_date') or ''}/{t.get('transport_no') or ''}" for t in tlist[:2]]
+                    t_sum = [f"{'来' if t.get('direction') != 'departure' else '去'}:{t.get('trip_date') or ''}/{t.get('transport_no') or ''}" for t in tlist]
                     if t_sum:
                         item["trips"] = t_sum
                 else:
                     item["trips"] = [
                         {"direction": t.get("direction"), "no": t.get("transport_no"), "date": t.get("trip_date"), "eta": t.get("eta"), "terminal": t.get("terminal")}
-                        for t in tlist[:2]
+                        for t in tlist
                     ]
             if can_rooms and (not compact_mode or room_by_gid.get(gid)):
                 item["room"] = room_by_gid.get(gid) or "待分房"
@@ -2380,7 +2753,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         q = str(query or "").strip()
         if not q:
             return {"error": "检索关键词不能为空"}
-        lim = max(1, min(int(limit or 5), 10))
+        lim = max(1, min(int(limit or 5), 20))
         dedup_hit = _check_read_dedup(deps, "search_project_rules", {"query": q.lower(), "project_id": pid, "limit": lim})
         if dedup_hit is not None:
             return dedup_hit
@@ -2456,7 +2829,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             matches.append({
                 "kind": kind,
                 "title": title,
-                "content": body[:1800] if kind == "playbook" else body[:400],
+                "content": body[:8000] if kind == "playbook" else body[:2000],
             })
         if not matches:
             return {
@@ -2787,7 +3160,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             return {"error": err}
         mod_f = str(module or "").strip().lower()
         st_f = str(status or "").strip().lower()
-        lim = max(1, min(int(limit or 20), 50))
+        lim = max(1, min(int(limit or 20), 100))
         dedup_hit = _check_read_dedup(deps, "get_project_change_log", {
             "project_id": pid, "module": mod_f, "status": st_f, "limit": lim,
         })
@@ -2809,7 +3182,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                     continue
                 raw_diffs = p_item.get("diffs") or []
                 diff_briefs: list[str] = []
-                for d in raw_diffs[:6]:
+                for d in raw_diffs[:20]:
                     if not isinstance(d, dict):
                         continue
                     g_lbl = str(d.get("name") or d.get("guest_id") or d.get("target") or "").strip()
@@ -2822,10 +3195,10 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                                 s_v = json.dumps(v, ensure_ascii=False)
                             else:
                                 s_v = str(v)
-                            return s_v[:48] + ("…" if len(s_v) > 48 else "")
+                            return s_v[:120] + ("…" if len(s_v) > 120 else "")
 
                         f_parts: list[str] = []
-                        for c in ch_list[:5]:
+                        for c in ch_list[:15]:
                             if isinstance(c, dict):
                                 fn = str(c.get("label") or c.get("field") or "").strip()
                                 if "before" in c or "after" in c:
