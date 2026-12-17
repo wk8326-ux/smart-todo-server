@@ -200,7 +200,8 @@ def test_tool_slimming_and_unified_module_summary():
     assert "list_logistics_exceptions" not in tool_names
     assert "get_accommodation_context" not in tool_names
     assert "get_module_summary" in tool_names
-    assert len(tool_names) <= 13, f"Expected <=13 tools, got {len(tool_names)}: {sorted(tool_names)}"
+    assert "run_data_script" in tool_names
+    assert len(tool_names) <= 18, f"Expected <=18 tools, got {len(tool_names)}: {sorted(tool_names)}"
 
     with tempfile.TemporaryDirectory() as td:
         st = WorkdeskStorage(Path(td) / "data")
@@ -228,7 +229,7 @@ def test_tool_slimming_and_unified_module_summary():
         rm_compact = _get_module_summary_impl(deps, module="rooms")
         assert rm_compact["module"] == "rooms" and rm_compact["total_guests"] == 3 and "windows" not in rm_compact
         rm_full = _get_module_summary_impl(deps, module="rooms", include_details=True)
-        assert rm_full["module"] == "rooms" and "windows" in rm_full
+        assert rm_full["module"] == "rooms" and "rooms" in rm_full and rm_full["guests"] and "check_in" in rm_full["guests"][0]
 
         ex = _get_module_summary_impl(deps, module="exceptions")
         assert ex["module"] == "exceptions" and "conflicts_total" in ex

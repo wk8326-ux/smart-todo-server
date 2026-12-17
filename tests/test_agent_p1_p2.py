@@ -33,7 +33,7 @@ def test_tool_result_clearing_preserves_recent_and_handles():
         "status": "ready",
         "total_matched": 88,
         "board_counts": {"total_active": 122, "staff_count": 25, "guest_count": 97},
-        "guests": [{"name": f"嘉宾{i}", "dept": "测试部门" * 10} for i in range(40)],
+        "guests": [{"name": f"嘉宾{i}", "dept": "测试部门" * 60} for i in range(520)],
     }
     recent_1 = {"guests": [{"name": f"近期A{i}"} for i in range(30)]}
     recent_2 = {"guests": [{"name": f"近期B{i}"} for i in range(30)]}

@@ -1,0 +1,316 @@
+"""File export, Monty sandbox script execution & attachment reader tool registrations."""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+import re
+import secrets
+import time
+from typing import Any, Literal
+
+from agent.attachments import (
+    _collect_thread_attachments,
+    _list_project_reference_tables,
+    _prep_attachment_tool,
+    _read_chat_attachment_tool_impl,
+)
+from agent.shared import (
+    WorkdeskAgentDeps,
+    _check_read_dedup,
+    _now_as_of,
+    _prep_sandbox_tool,
+    _raise_recoverable_retry,
+    _resolve_project_id,
+)
+from agent_sandbox import execute_sandbox_data_script
+
+try:
+    from pydantic_ai import Agent, RunContext
+except ImportError:  # pragma: no cover
+    Agent = Any  # type: ignore[misc,assignment]
+    RunContext = Any  # type: ignore[misc,assignment]
+
+
+def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
+    @agent.tool
+    def generate_chat_file(
+        ctx: RunContext[WorkdeskAgentDeps],
+        filename: str,
+        fmt: str = "xlsx",
+        headers: list[str] | None = None,
+        rows: list[list[Any]] | None = None,
+        sheets: list[dict[str, Any]] | None = None,
+        content: str = "",
+        title: str = "",
+        preset: Literal["", "room_demand_nightly"] = "",
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """生成结构化文件并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
+        - filename: 文件名（如 '黑河活动_每日在住与房型需求.xlsx' 或 '通知话术.md'）
+        - preset: 可选后端直算模板！
+          * 'room_demand_nightly': 直接读取当前项目总表、行程窗与住宿偏好（同住/单住/套房/大床/标间），由后端瞬时精准生成双 Sheet Excel（Sheet1 每日在住汇总：套房/大床房/标间按夜统计与峰值；Sheet2 住宿需求明细：带 套房1/大床房1/标间1 虚拟房号，同住人自动合并单元格）。凡用户要求按夜统计房型需求或导出含同住合并单元格的住宿需求表，必须优先用此 preset，无需传 headers/rows/sheets！
+        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'（preset 非空时强制 xlsx）
+        - 常规表格导出（xlsx/csv）：传 headers 与 rows，或 xlsx 多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
+        - 文本导出（md/txt）：传 content
+        - 工具返回的 `download_url` 字段为真实路径（如 `/api/chat/download/xxxx`）；前端会自动渲染底部下载卡片，若在正文附上链接请务必使用返回的真实路径，切勿写字面量占位符。"""
+        deps = ctx.deps
+        preset_key = str(preset or "").strip().lower()
+        ext = "xlsx" if preset_key == "room_demand_nightly" else str(fmt or "").strip().lower().lstrip(".")
+        if not ext and "." in str(filename or ""):
+            ext = str(filename).rsplit(".", 1)[-1].lower()
+        if ext not in {"xlsx", "csv", "md", "txt"}:
+            return {"ok": False, "error": f"不支持的文件格式 '{ext}'，仅支持 xlsx / csv / md / txt", "as_of": _now_as_of()}
+
+        raw_name = str(filename or "").strip() or f"导出文件.{ext}"
+        # Sanitize filename strictly
+        safe_base = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", Path(raw_name).name).strip(" .")
+        if not safe_base:
+            safe_base = f"导出文件.{ext}"
+        if not safe_base.lower().endswith(f".{ext}"):
+            safe_base = f"{Path(safe_base).stem}.{ext}"
+
+        base_dir = Path(getattr(deps.storage, "data_dir", Path.cwd() / "data")) / "chat_exports"
+        base_dir.mkdir(parents=True, exist_ok=True)
+
+        # Opportunistic cleanup of exports older than 7 days
+        try:
+            cutoff = time.time() - 7 * 86400
+            for old_f in base_dir.iterdir():
+                if old_f.is_file() and old_f.stat().st_mtime < cutoff:
+                    old_f.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+        file_id = secrets.token_hex(12)
+        out_path = base_dir / f"{file_id}.{ext}"
+        row_count = 0
+        preset_extra: dict[str, Any] = {}
+
+        try:
+            if preset_key == "room_demand_nightly":
+                pid, err = _resolve_project_id(deps, project_id)
+                if err:
+                    return {"ok": False, "error": err, "as_of": _now_as_of()}
+                from domains.excel import build_room_demand_nightly_xlsx
+
+                board = deps.storage.get_logistics_board(pid)
+                windows, timeline_days = deps.storage.logistics._compute_guest_trip_windows(
+                    board.get("guests") or [],
+                    board.get("trips") or [],
+                    board.get("room_stays") or [],
+                )
+                preset_res = build_room_demand_nightly_xlsx(board, windows, timeline_days, out_path)
+                row_count = int(preset_res.get("row_count") or 0)
+                preset_extra = {
+                    "preset": "room_demand_nightly",
+                    "sheets": preset_res.get("sheets") or [],
+                    "summary": preset_res.get("summary") or {},
+                }
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            elif ext == "xlsx":
+                import openpyxl
+                from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+                from openpyxl.utils import get_column_letter
+
+                wb = openpyxl.Workbook()
+                sheet_specs: list[dict[str, Any]] = []
+                if isinstance(sheets, list) and sheets:
+                    for idx_s, sp in enumerate(sheets[:10], 1):
+                        if isinstance(sp, dict):
+                            sheet_specs.append({
+                                "name": str(sp.get("name") or f"Sheet{idx_s}")[:31],
+                                "headers": list(sp.get("headers") or []),
+                                "rows": list(sp.get("rows") or []),
+                            })
+                else:
+                    sheet_specs.append({
+                        "name": str(title or "数据表")[:31] or "数据表",
+                        "headers": list(headers or []),
+                        "rows": list(rows or []),
+                    })
+
+                header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+                header_font = Font(name="Microsoft YaHei", size=11, bold=True, color="FFFFFF")
+                body_font = Font(name="Microsoft YaHei", size=10, color="111827")
+                thin = Side(border_style="thin", color="CBD5E1")
+                cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+                for s_idx, spec in enumerate(sheet_specs):
+                    ws = wb.active if s_idx == 0 else wb.create_sheet()
+                    ws.title = re.sub(r"[\\/*?:\[\]]+", "_", spec["name"])[:31] or f"Sheet{s_idx + 1}"
+                    s_headers = [str(h) for h in spec["headers"]]
+                    s_rows = spec["rows"][:5000]
+                    col_widths: dict[int, int] = {}
+
+                    start_row = 1
+                    if s_headers:
+                        for c_idx, h_val in enumerate(s_headers, 1):
+                            cell = ws.cell(row=1, column=c_idx, value=h_val)
+                            cell.fill = header_fill
+                            cell.font = header_font
+                            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                            cell.border = cell_border
+                            col_widths[c_idx] = max(col_widths.get(c_idx, 10), min(38, len(h_val) * 2 + 4))
+                        ws.row_dimensions[1].height = 24
+                        ws.freeze_panes = "A2"
+                        start_row = 2
+
+                    for r_off, r_item in enumerate(s_rows):
+                        row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                        r_num = start_row + r_off
+                        for c_idx, val in enumerate(row_vals, 1):
+                            s_val = "" if val is None else (json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else val)
+                            cell = ws.cell(row=r_num, column=c_idx, value=s_val)
+                            cell.font = body_font
+                            cell.alignment = Alignment(vertical="center", wrap_text=True)
+                            cell.border = cell_border
+                            disp_len = len(str(s_val))
+                            col_widths[c_idx] = max(col_widths.get(c_idx, 10), min(42, disp_len + 4))
+                        row_count += 1
+
+                    for c_idx, w in col_widths.items():
+                        ws.column_dimensions[get_column_letter(c_idx)].width = max(10, min(42, w))
+
+                wb.save(out_path)
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            elif ext == "csv":
+                import io
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                if headers:
+                    writer.writerow([str(h) for h in headers])
+                for r_item in (rows or [])[:10000]:
+                    row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                    writer.writerow(["" if v is None else str(v) for v in row_vals])
+                    row_count += 1
+                out_path.write_text(buf.getvalue(), encoding="utf-8-sig")
+                mime = "text/csv; charset=utf-8"
+
+            else:
+                text_body = str(content or "")
+                if not text_body and (headers or rows):
+                    lines_md: list[str] = []
+                    if headers:
+                        lines_md.append("| " + " | ".join(str(h) for h in headers) + " |")
+                        lines_md.append("| " + " | ".join("---" for _ in headers) + " |")
+                    for r_item in (rows or [])[:2000]:
+                        row_vals = list(r_item) if isinstance(r_item, (list, tuple)) else [r_item]
+                        lines_md.append("| " + " | ".join(str(v if v is not None else "") for v in row_vals) + " |")
+                        row_count += 1
+                    text_body = "\n".join(lines_md)
+                if len(text_body.encode("utf-8")) > 2 * 1024 * 1024:
+                    return {"ok": False, "error": "文件内容超过 2MB 上限", "as_of": _now_as_of()}
+                out_path.write_text(text_body, encoding="utf-8")
+                mime = "text/markdown; charset=utf-8" if ext == "md" else "text/plain; charset=utf-8"
+
+            f_size = out_path.stat().st_size
+            meta = {
+                "file_id": file_id,
+                "filename": safe_base,
+                "ext": ext,
+                "mime": mime,
+                "size": f_size,
+                "owner_account_id": str(deps.account_id or ""),
+                "project_id": str(deps.project_id or ""),
+                "created_at": int(time.time()),
+            }
+            (base_dir / f"{file_id}.meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            download_url = f"/api/chat/download/{file_id}"
+            file_result = {
+                "ok": True,
+                "as_of": _now_as_of(),
+                "file_id": file_id,
+                "filename": safe_base,
+                "format": ext,
+                "size": f_size,
+                "row_count": row_count,
+                "download_url": download_url,
+                "tip": f"文件已生成。前端会自动渲染底部下载卡片；如需在正文中展示链接，请严格使用真实路径 [{safe_base}]({download_url})。",
+                **preset_extra,
+            }
+            deps.tool_events.append({
+                "kind": "tool_call",
+                "tool": "generate_chat_file",
+                "status": "done",
+                "result": {
+                    "file_id": file_id,
+                    "filename": safe_base,
+                    "format": ext,
+                    "size": f_size,
+                    "row_count": row_count,
+                    "download_url": download_url,
+                },
+            })
+            return file_result
+        except Exception as exc:
+            out_path.unlink(missing_ok=True)
+            return {"ok": False, "as_of": _now_as_of(), "error": f"文件生成失败：{exc}"}
+
+    @agent.tool(prepare=_prep_sandbox_tool)
+    def run_data_script(
+        ctx: RunContext[WorkdeskAgentDeps],
+        code: str,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """在 Monty 安全只读沙箱中执行 Python 数据分析、交叉核对与自定义报表导出（绝不修改业务数据库，支持 math/collections/datetime/json/re，限时 8 秒）。
+        沙箱内置以下受控外部函数（已自动做 RBAC 权限校验与手机号/证件号脱敏）：
+        - get_guests(include_cancelled=False) -> list[dict]（含姓名/部门/性别/属性/住宿偏好/行程日期与航班/入住离店窗）
+        - get_rooms_data() -> dict（hotels/rooms/room_stays/windows/timeline_days）
+        - get_transfers_and_meals() -> dict（transfers/meals）
+        - read_attachment_table(filename="", sheet="", limit=2000) -> dict（读取本对话含历史消息上传的表格附件：headers/rows/records/sheets）
+        - read_reference_table(table_name="", sheet="", limit=2000) -> dict（读取项目已关联的参考表，自动脱敏 PII：headers/rows/records/available_tables）
+        - save_excel(filename, sheets) -> dict（生成带样式的 .xlsx 并自动推送前端下载卡片！sheets 元素为 {"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}）
+        - save_text(filename, content, fmt="md") -> dict（导出 md/txt/csv 并推送下载卡片）
+        脚本最后一个表达式的值将作为 result 返回（请返回精简统计摘要与 download_url，勿把几百行原始明细直接作为 result 返回）。"""
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, project_id)
+        if err and not _collect_thread_attachments(deps):
+            return {"ok": False, "error": err}
+        out = execute_sandbox_data_script(
+            deps=deps,
+            project_id=pid or "",
+            code=code,
+            collect_attachments_fn=_collect_thread_attachments,
+            list_ref_tables_fn=_list_project_reference_tables,
+            now_as_of_fn=_now_as_of,
+        )
+        if not out.get("ok") and out.get("error_type") == "syntax_error":
+            return _raise_recoverable_retry(f"{out.get('error')}。请修正 Python 语法后重试。")
+        return out
+
+    @agent.tool(prepare=_prep_attachment_tool)
+    def read_chat_attachment(
+        ctx: RunContext[WorkdeskAgentDeps],
+        filename: str = "",
+        query: str = "",
+        sheet: str = "",
+        mode: str = "rows",
+        columns: list[str] | None = None,
+        offset: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """读取本对话上传的附件（.xls/.xlsx/.csv/.docx/.pdf/.txt等）。建议先传 mode='schema' 获取表头、样本行与低基数列分布统计；读明细时传 columns=['列1','列2'] 做列投影以大幅节省上下文。"""
+        dedup_hit = _check_read_dedup(ctx.deps, "read_chat_attachment", {
+            "filename": str(filename or "").strip(),
+            "query": str(query or "").strip(),
+            "sheet": str(sheet or "").strip(),
+            "mode": str(mode or "rows").strip().lower(),
+            "columns": list(columns or []),
+            "offset": int(offset or 0),
+            "limit": int(limit or 30),
+        })
+        if dedup_hit is not None:
+            return dedup_hit
+        return _read_chat_attachment_tool_impl(
+            ctx.deps,
+            filename=filename,
+            query=query,
+            sheet=sheet,
+            mode=mode,
+            columns=columns,
+            offset=offset,
+            limit=limit,
+        )

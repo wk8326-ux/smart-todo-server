@@ -22,8 +22,8 @@ try {
     node ui/smoke.mjs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "[6/6] Core pytest regression suite..." -ForegroundColor Cyan
-    python -m pytest tests/test_agent_sandbox.py tests/test_room_preferences.py tests/test_agent_runtime_safety.py tests/test_logistics.py -q
+    Write-Host "[6/6] Core & Agent pytest regression suite..." -ForegroundColor Cyan
+    python -m pytest tests/test_agent_sandbox.py tests/test_room_preferences.py tests/test_agent_runtime_safety.py tests/test_agent_aci_and_observability.py tests/test_agent_p1_p2.py tests/test_agent_runtime.py tests/test_logistics.py -q
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "`n[ALL CHECKS PASSED]" -ForegroundColor Green
