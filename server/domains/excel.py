@@ -1142,3 +1142,417 @@ class ExcelDomainMixin:
                 "restored_version": restored_version,
                 "undone_count": undone_count,
             }
+
+
+def _normalize_room_demand_type(raw_pref: Any) -> str:
+    txt = str(raw_pref or "").strip()
+    if "套" in txt:
+        return "套房"
+    if "大床" in txt or "单人" in txt:
+        return "大床房"
+    return "标间"
+
+
+def build_room_demand_nightly_xlsx(
+    board: dict[str, Any],
+    windows: dict[str, dict[str, Any]],
+    timeline_days: list[str],
+    out_path: Path,
+) -> dict[str, Any]:
+    """Deterministically compute nightly room demand (套房/大床房/标间) & guest detail sheet
+    with virtual room tags (套房1/大床房1/标间1) and merged cells for paired roommates."""
+    import math
+    import openpyxl
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    raw_guests = [
+        g for g in (board.get("guests") or [])
+        if str(g.get("status") or "active") == "active"
+        and str(g.get("attendance_status") or "confirmed") != "cancelled"
+    ]
+    g_by_id = {str(g.get("guest_id") or ""): g for g in raw_guests if g.get("guest_id")}
+
+    # Group valid paired members (active & non-cancelled, size >= 2)
+    raw_groups: dict[str, list[dict[str, Any]]] = {}
+    for g in raw_guests:
+        rgid = str(g.get("room_group_id") or "").strip()
+        if rgid:
+            raw_groups.setdefault(rgid, []).append(g)
+    valid_groups = {rgid: mems for rgid, mems in raw_groups.items() if len(mems) >= 2}
+
+    # Resolve effective room type per group & per guest
+    def _group_room_type(mems: list[dict[str, Any]]) -> str:
+        for m in mems:
+            t = str(m.get("room_type_pref") or "").strip()
+            if "套" in t:
+                return "套房"
+        for m in mems:
+            t = str(m.get("room_type_pref") or "").strip()
+            if "大床" in t or "单人" in t:
+                return "大床房"
+        return "标间"
+
+    group_rt: dict[str, str] = {rgid: _group_room_type(mems) for rgid, mems in valid_groups.items()}
+
+    # Build ordered allocation units for Detail sheet & virtual room tags:
+    # Each unit = {"room_type": str, "mode_label": str, "members": list[dict], "fixed_room": bool}
+    fixed_units: list[dict[str, Any]] = []
+    pool_guests: list[dict[str, Any]] = []
+    seen_in_group: set[str] = set()
+
+    for rgid, mems in valid_groups.items():
+        mems_sorted = sorted(mems, key=lambda x: (str(x.get("dept") or ""), str(x.get("name") or "")))
+        for m in mems_sorted:
+            seen_in_group.add(str(m.get("guest_id") or ""))
+        rt = group_rt[rgid]
+        fixed_units.append({
+            "room_type": rt,
+            "mode_label": f"绑定同住({len(mems_sorted)}人)",
+            "members": mems_sorted,
+            "fixed_room": True,
+            "group_id": rgid,
+        })
+
+    for g in raw_guests:
+        gid = str(g.get("guest_id") or "")
+        if gid in seen_in_group:
+            continue
+        rpm = str(g.get("room_pref_mode") or "").strip().lower()
+        rt = _normalize_room_demand_type(g.get("room_type_pref"))
+        if rpm == "solo":
+            fixed_units.append({
+                "room_type": rt,
+                "mode_label": "必须单住",
+                "members": [g],
+                "fixed_room": True,
+                "group_id": "",
+            })
+        elif rt in ("套房", "大床房"):
+            fixed_units.append({
+                "room_type": rt,
+                "mode_label": "单人独享(指定房型)",
+                "members": [g],
+                "fixed_room": True,
+                "group_id": "",
+            })
+        else:
+            pool_guests.append(g)
+
+    type_rank = {"套房": 0, "大床房": 1, "标间": 2}
+    fixed_units.sort(
+        key=lambda u: (
+            type_rank.get(u["room_type"], 9),
+            0 if len(u["members"]) >= 2 else 1,
+            str(u["members"][0].get("dept") or ""),
+            str(u["members"][0].get("name") or ""),
+        )
+    )
+    pool_guests.sort(
+        key=lambda g: (
+            0 if str(g.get("gender") or "") == "男" else (1 if str(g.get("gender") or "") == "女" else 2),
+            str(g.get("dept") or ""),
+            str(g.get("name") or ""),
+        )
+    )
+
+    # Assign virtual room labels: 套房1, 套房2, 大床房1, 大床房2, 标间1, ...
+    type_seq: dict[str, int] = {"套房": 0, "大床房": 0, "标间": 0}
+    for u in fixed_units:
+        rt = u["room_type"]
+        type_seq[rt] = type_seq.get(rt, 0) + 1
+        u["room_tag"] = f"{rt}{type_seq[rt]}"
+
+    # Nightly summary calculation
+    # Determine effective date sequence covering all active guests
+    days = [str(d) for d in (timeline_days or []) if str(d).strip()]
+    if not days and windows:
+        all_ci = [str(w.get("check_in") or "") for w in windows.values() if w.get("check_in")]
+        all_co = [str(w.get("check_out") or "") for w in windows.values() if w.get("check_out")]
+        if all_ci and all_co:
+            from datetime import date as _date, timedelta as _td
+            try:
+                d_cur = _date.fromisoformat(min(all_ci))
+                d_end = _date.fromisoformat(max(all_co))
+                while d_cur < d_end:
+                    days.append(d_cur.isoformat())
+                    d_cur += _td(days=1)
+            except ValueError:
+                pass
+
+    nightly_rows: list[dict[str, Any]] = []
+    for day in days:
+        arr_cnt = 0
+        dep_cnt = 0
+        in_house: list[dict[str, Any]] = []
+        for g in raw_guests:
+            gid = str(g.get("guest_id") or "")
+            w = windows.get(gid) or {}
+            ci = str(w.get("check_in") or "")
+            co = str(w.get("check_out") or "")
+            if ci == day:
+                arr_cnt += 1
+            if co == day:
+                dep_cnt += 1
+            if ci and co and ci <= day < co:
+                in_house.append(g)
+        in_ids = {str(g.get("guest_id") or "") for g in in_house}
+        male_cnt = sum(1 for g in in_house if str(g.get("gender") or "") == "男")
+        female_cnt = sum(1 for g in in_house if str(g.get("gender") or "") == "女")
+        staff_cnt = sum(1 for g in in_house if int(g.get("is_staff") or 0) == 1)
+        client_cnt = len(in_house) - staff_cnt
+
+        rooms_by_type = {"套房": 0, "大床房": 0, "标间": 0}
+        # Fixed units: any member staying this night occupies 1 room of that unit's type
+        for u in fixed_units:
+            if any(str(m.get("guest_id") or "") in in_ids for m in u["members"]):
+                rooms_by_type[u["room_type"]] = rooms_by_type.get(u["room_type"], 0) + 1
+        # Shared pool guests staying this night: ceil(male/2) + ceil(female/2) + ceil(other/2)
+        pool_m = 0
+        pool_f = 0
+        pool_o = 0
+        for g in pool_guests:
+            if str(g.get("guest_id") or "") not in in_ids:
+                continue
+            gd = str(g.get("gender") or "")
+            if gd == "男":
+                pool_m += 1
+            elif gd == "女":
+                pool_f += 1
+            else:
+                pool_o += 1
+        rooms_by_type["标间"] += math.ceil(pool_m / 2) + math.ceil(pool_f / 2) + math.ceil(pool_o / 2)
+        total_rooms = rooms_by_type["套房"] + rooms_by_type["大床房"] + rooms_by_type["标间"]
+        nightly_rows.append({
+            "date": day,
+            "arriving": arr_cnt,
+            "departing": dep_cnt,
+            "in_house": len(in_house),
+            "male": male_cnt,
+            "female": female_cnt,
+            "client": client_cnt,
+            "staff": staff_cnt,
+            "suite": rooms_by_type["套房"],
+            "king": rooms_by_type["大床房"],
+            "twin": rooms_by_type["标间"],
+            "total_rooms": total_rooms,
+        })
+
+    # Also include final departure day if guests depart on max(co) after last night
+    if days:
+        last_night = days[-1]
+        max_co = max((str((windows.get(str(g.get("guest_id") or "")) or {}).get("check_out") or "") for g in raw_guests), default="")
+        if max_co and max_co > last_night:
+            dep_last = sum(
+                1 for g in raw_guests
+                if str((windows.get(str(g.get("guest_id") or "")) or {}).get("check_out") or "") == max_co
+            )
+            if dep_last > 0:
+                nightly_rows.append({
+                    "date": max_co,
+                    "arriving": 0,
+                    "departing": dep_last,
+                    "in_house": 0,
+                    "male": 0,
+                    "female": 0,
+                    "client": 0,
+                    "staff": 0,
+                    "suite": 0,
+                    "king": 0,
+                    "twin": 0,
+                    "total_rooms": 0,
+                })
+
+    # Write styled Excel workbook with 2 sheets
+    wb = openpyxl.Workbook()
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(name="Microsoft YaHei", size=11, bold=True, color="FFFFFF")
+    body_font = Font(name="Microsoft YaHei", size=10, color="111827")
+    bold_font = Font(name="Microsoft YaHei", size=10, bold=True, color="111827")
+    total_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    suite_fill = PatternFill(start_color="F5F3FF", end_color="F5F3FF", fill_type="solid")
+    king_fill = PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid")
+    twin_fixed_fill = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
+    thin = Side(border_style="thin", color="CBD5E1")
+    cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    # Sheet 1: 每日在住汇总
+    ws1 = wb.active
+    ws1.title = "每日在住汇总"
+    s1_headers = [
+        "日期", "当日新增到达", "当日离店", "在住总人数",
+        "男", "女", "客户", "工作人员",
+        "套房(间)", "大床房(间)", "标间(间)", "合计用房(间)",
+    ]
+    for c_idx, h_val in enumerate(s1_headers, 1):
+        cell = ws1.cell(row=1, column=c_idx, value=h_val)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = cell_border
+    ws1.row_dimensions[1].height = 26
+    ws1.freeze_panes = "A2"
+
+    for r_off, nr in enumerate(nightly_rows, 2):
+        vals = [
+            nr["date"], nr["arriving"], nr["departing"], nr["in_house"],
+            nr["male"], nr["female"], nr["client"], nr["staff"],
+            nr["suite"], nr["king"], nr["twin"], nr["total_rooms"],
+        ]
+        for c_idx, v in enumerate(vals, 1):
+            cell = ws1.cell(row=r_off, column=c_idx, value=v)
+            cell.font = bold_font if c_idx == 12 else body_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = cell_border
+        ws1.row_dimensions[r_off].height = 21
+
+    peak_in = max((r["in_house"] for r in nightly_rows), default=0)
+    peak_suite = max((r["suite"] for r in nightly_rows), default=0)
+    peak_king = max((r["king"] for r in nightly_rows), default=0)
+    peak_twin = max((r["twin"] for r in nightly_rows), default=0)
+    peak_total = max((r["total_rooms"] for r in nightly_rows), default=0)
+    sum_suite = sum(r["suite"] for r in nightly_rows)
+    sum_king = sum(r["king"] for r in nightly_rows)
+    sum_twin = sum(r["twin"] for r in nightly_rows)
+    sum_total = sum(r["total_rooms"] for r in nightly_rows)
+
+    for label, vals in [
+        ("单夜峰值", ["单夜峰值", "-", "-", peak_in, "-", "-", "-", "-", peak_suite, peak_king, peak_twin, peak_total]),
+        ("总间夜合计", ["总间夜合计", sum(r["arriving"] for r in nightly_rows), sum(r["departing"] for r in nightly_rows), "-", "-", "-", "-", "-", sum_suite, sum_king, sum_twin, sum_total]),
+    ]:
+        r_idx = ws1.max_row + 1
+        for c_idx, v in enumerate(vals, 1):
+            cell = ws1.cell(row=r_idx, column=c_idx, value=v)
+            cell.font = bold_font
+            cell.fill = total_fill
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = cell_border
+        ws1.row_dimensions[r_idx].height = 22
+
+    s1_widths = [14, 14, 12, 13, 8, 8, 10, 12, 12, 12, 12, 14]
+    for c_idx, w in enumerate(s1_widths, 1):
+        ws1.column_dimensions[get_column_letter(c_idx)].width = w
+
+    # Sheet 2: 住宿需求明细 (with virtual room tags & merged cells for paired roommates)
+    ws2 = wb.create_sheet("住宿需求明细")
+    s2_headers = [
+        "序号", "房间编号", "房型需求", "住宿方式",
+        "姓名", "部门", "性别", "属性",
+        "到达日期", "离开日期", "预计住几晚", "同住人", "备注",
+    ]
+    for c_idx, h_val in enumerate(s2_headers, 1):
+        cell = ws2.cell(row=1, column=c_idx, value=h_val)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = cell_border
+    ws2.row_dimensions[1].height = 26
+    ws2.freeze_panes = "A2"
+
+    seq = 0
+    cur_row = 2
+
+    def _write_guest_row(
+        row_num: int,
+        seq_no: int,
+        room_tag: str,
+        room_type: str,
+        mode_lbl: str,
+        g: dict[str, Any],
+        mates_str: str,
+        row_fill: PatternFill | None,
+    ) -> None:
+        gid = str(g.get("guest_id") or "")
+        w = windows.get(gid) or {}
+        ci = str(w.get("check_in") or "")
+        co = str(w.get("check_out") or "")
+        nights = int(w.get("nights") or 0) if (ci and co) else 0
+        role_lbl = "工作人员" if int(g.get("is_staff") or 0) == 1 else "客户"
+        note_parts = []
+        if not w.get("has_trip_dates"):
+            note_parts.append("行程日期待补(按活动默认窗)")
+        if str(g.get("source_note") or "").strip():
+            note_parts.append(str(g.get("source_note")).strip()[:40])
+        vals = [
+            seq_no,
+            room_tag,
+            room_type,
+            mode_lbl,
+            str(g.get("name") or ""),
+            str(g.get("dept") or ""),
+            str(g.get("gender") or ""),
+            role_lbl,
+            ci,
+            co,
+            nights,
+            mates_str,
+            "；".join(note_parts),
+        ]
+        for c_idx, v in enumerate(vals, 1):
+            cell = ws2.cell(row=row_num, column=c_idx, value=v)
+            cell.font = bold_font if c_idx in (2, 3) else body_font
+            cell.alignment = Alignment(
+                horizontal="center" if c_idx in (1, 2, 3, 4, 7, 8, 9, 10, 11) else "left",
+                vertical="center",
+                wrap_text=True,
+            )
+            cell.border = cell_border
+            if row_fill is not None:
+                cell.fill = row_fill
+        ws2.row_dimensions[row_num].height = 21
+
+    for u in fixed_units:
+        mems = u["members"]
+        rt = u["room_type"]
+        fill = suite_fill if rt == "套房" else (king_fill if rt == "大床房" else twin_fixed_fill)
+        start_r = cur_row
+        for m in mems:
+            seq += 1
+            mates = [str(o.get("name") or "") for o in mems if o is not m]
+            _write_guest_row(cur_row, seq, u["room_tag"], rt, u["mode_label"], m, "、".join(mates), fill)
+            cur_row += 1
+        end_r = cur_row - 1
+        # Merge 房间编号 (col 2), 房型需求 (col 3), 住宿方式 (col 4) for paired roommates
+        if end_r > start_r:
+            for merge_col in (2, 3, 4):
+                ws2.merge_cells(start_row=start_r, start_column=merge_col, end_row=end_r, end_column=merge_col)
+                top_cell = ws2.cell(row=start_r, column=merge_col)
+                top_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for g in pool_guests:
+        seq += 1
+        _write_guest_row(cur_row, seq, "待拼标间", "标间", "可拼房", g, "", None)
+        cur_row += 1
+
+    s2_widths = [7, 13, 11, 18, 12, 18, 7, 11, 13, 13, 11, 16, 26]
+    for c_idx, w in enumerate(s2_widths, 1):
+        ws2.column_dimensions[get_column_letter(c_idx)].width = w
+
+    wb.save(out_path)
+    return {
+        "row_count": len(raw_guests),
+        "sheets": ["每日在住汇总", "住宿需求明细"],
+        "summary": {
+            "total_active_guests": len(raw_guests),
+            "paired_groups": len(valid_groups),
+            "fixed_units": {
+                "套房": type_seq.get("套房", 0),
+                "大床房": type_seq.get("大床房", 0),
+                "标间(同住或单住)": type_seq.get("标间", 0),
+            },
+            "pool_twin_guests": len(pool_guests),
+            "peak_rooms": {
+                "套房": peak_suite,
+                "大床房": peak_king,
+                "标间": peak_twin,
+                "合计": peak_total,
+            },
+            "total_room_nights": {
+                "套房": sum_suite,
+                "大床房": sum_king,
+                "标间": sum_twin,
+                "合计": sum_total,
+            },
+            "nightly": nightly_rows,
+        },
+    }

@@ -74,7 +74,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
-    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；导出「按夜在住统计+套房/大床房/标间房型拆分+同住合并单元格明细表」直接调用 generate_chat_file(filename='...', preset='room_demand_nightly')（由后端直接精准计算并生成带合并单元格的 Excel，严禁手算或手拼上百行 rows）；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
     "  - 示例1（当日两段联程）：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00', arr_route='北京首都-哈尔滨 / 哈尔滨-黑河'\n"
     "  - 示例2（隔夜中转，首程 12-19 飞中转地、次程 12-20 抵活动地）：arr_date='2026-12-20', arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:25 / 12-20 08:00-10:25', arr_route='北京大兴-哈尔滨太平 / 哈尔滨太平-黑河'（按实际短日期写，不要写 (-1)）\n"
@@ -2340,7 +2340,7 @@ async def _prep_rooms_assign_tool(
 async def _prep_attachment_tool(
     ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
 ) -> Any:
-    if not ctx.deps.thread_attachments:
+    if not _collect_thread_attachments(ctx.deps):
         return None
     return tool_def
 
@@ -3696,15 +3696,20 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         sheets: list[dict[str, Any]] | None = None,
         content: str = "",
         title: str = "",
+        preset: Literal["", "room_demand_nightly"] = "",
+        project_id: str = "",
     ) -> dict[str, Any]:
         """生成结构化文件并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
-        - filename: 文件名（如 '黑河VIP接机名单.xlsx' 或 '通知话术.md'）
-        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'
-        - 表格导出（xlsx/csv）：传 headers（表头列表）和 rows（二维行数据）；xlsx 还支持多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
-        - 文本导出（md/txt）：传 content 文本内容
+        - filename: 文件名（如 '黑河活动_每日在住与房型需求.xlsx' 或 '通知话术.md'）
+        - preset: 可选后端直算模板！
+          * 'room_demand_nightly': 直接读取当前项目总表、行程窗与住宿偏好（同住/单住/套房/大床/标间），由后端瞬时精准生成双 Sheet Excel（Sheet1 每日在住汇总：套房/大床房/标间按夜统计与峰值；Sheet2 住宿需求明细：带 套房1/大床房1/标间1 虚拟房号，同住人自动合并单元格）。凡用户要求按夜统计房型需求或导出含同住合并单元格的住宿需求表，必须优先用此 preset，无需传 headers/rows/sheets！
+        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'（preset 非空时强制 xlsx）
+        - 常规表格导出（xlsx/csv）：传 headers 与 rows，或 xlsx 多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
+        - 文本导出（md/txt）：传 content
         - 工具返回的 `download_url` 字段为真实路径（如 `/api/chat/download/xxxx`）；前端会自动渲染底部下载卡片，若在正文附上链接请务必使用返回的真实路径，切勿写字面量占位符。"""
         deps = ctx.deps
-        ext = str(fmt or "").strip().lower().lstrip(".")
+        preset_key = str(preset or "").strip().lower()
+        ext = "xlsx" if preset_key == "room_demand_nightly" else str(fmt or "").strip().lower().lstrip(".")
         if not ext and "." in str(filename or ""):
             ext = str(filename).rsplit(".", 1)[-1].lower()
         if ext not in {"xlsx", "csv", "md", "txt"}:
@@ -3733,9 +3738,31 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         file_id = secrets.token_hex(12)
         out_path = base_dir / f"{file_id}.{ext}"
         row_count = 0
+        preset_extra: dict[str, Any] = {}
 
         try:
-            if ext == "xlsx":
+            if preset_key == "room_demand_nightly":
+                pid, err = _resolve_project_id(deps, project_id)
+                if err:
+                    return {"ok": False, "error": err, "as_of": _now_as_of()}
+                from domains.excel import build_room_demand_nightly_xlsx
+
+                board = deps.storage.get_logistics_board(pid)
+                windows, timeline_days = deps.storage.logistics._compute_guest_trip_windows(
+                    board.get("guests") or [],
+                    board.get("trips") or [],
+                    board.get("room_stays") or [],
+                )
+                preset_res = build_room_demand_nightly_xlsx(board, windows, timeline_days, out_path)
+                row_count = int(preset_res.get("row_count") or 0)
+                preset_extra = {
+                    "preset": "room_demand_nightly",
+                    "sheets": preset_res.get("sheets") or [],
+                    "summary": preset_res.get("summary") or {},
+                }
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+            elif ext == "xlsx":
                 import openpyxl
                 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
                 from openpyxl.utils import get_column_letter
@@ -3855,6 +3882,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 "row_count": row_count,
                 "download_url": download_url,
                 "tip": f"文件已生成。前端会自动渲染底部下载卡片；如需在正文中展示链接，请严格使用真实路径 [{safe_base}]({download_url})。",
+                **preset_extra,
             }
             deps.tool_events.append({
                 "kind": "tool_call",

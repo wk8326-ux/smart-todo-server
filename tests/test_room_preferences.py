@@ -188,3 +188,84 @@ def test_generate_chat_file_emits_tool_event_and_dynamic_tool_pruning():
         assert code == "upstream_error"
         assert "secret" not in msg.lower()
         assert "http://" not in msg
+
+
+def test_prep_attachment_sees_history_and_room_demand_nightly_preset():
+    if not HAS_PYDANTIC_AI:
+        return
+    import asyncio
+    import openpyxl
+    from server.agent_runtime import _prep_attachment_tool
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid, ids = _seed_guests(st)
+
+        # Add extra shared-pool guests + trip dates
+        for name, gender, dept, arr, dep in [
+            ("李明", "男", "公益一部", "2026-12-24", "2026-12-27"),
+            ("张伟", "男", "公益一部", "2026-12-24", "2026-12-27"),
+            ("陈敏", "女", "公益二部", "2026-12-25", "2026-12-27"),
+        ]:
+            st.logistics.upsert_master_guest(
+                pid,
+                {"name": name, "gender": gender, "dept": dept, "is_staff": 0, "arr_date": arr, "dep_date": dep},
+            )
+        # Set trip dates on seeded guests a, b, c
+        for k, arr, dep in [("a", "2026-12-24", "2026-12-27"), ("b", "2026-12-24", "2026-12-27"), ("c", "2026-12-24", "2026-12-26")]:
+            st.logistics.upsert_master_guest(pid, {"guest_id": ids[k], "arr_date": arr, "dep_date": dep})
+        st.logistics_room_action(pid, "set_room_pref", {"guest_ids": [ids["a"], ids["b"]], "mode": "paired", "room_type_pref": "大床"})
+        st.logistics_room_action(pid, "set_room_pref", {"guest_id": ids["c"], "mode": "solo", "room_type_pref": "套房"})
+
+        # 1. History attachment in prior message must keep read_chat_attachment visible on follow-up turns
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid)
+        cs.add_message(
+            thr["thread_id"],
+            owner_account_id="admin1",
+            role="user",
+            content="上传表格",
+            attachments=[{"name": "历史表格.xlsx", "path": "dummy.xlsx"}],
+        )
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+            thread_attachments=[],  # follow-up turn with NO new upload
+        )
+        ctx = SimpleNamespace(deps=deps)
+        dummy_def = SimpleNamespace(name="read_chat_attachment")
+        assert asyncio.run(_prep_attachment_tool(ctx, dummy_def)) is dummy_def
+
+        # 2. Deterministic preset="room_demand_nightly" export
+        gen_fn = _WORKDESK_AGENT._function_toolset.tools["generate_chat_file"].function
+        res = gen_fn(ctx, filename="黑河活动_每日在住统计与住宿需求(按夜).xlsx", preset="room_demand_nightly")
+        assert res["ok"] is True, res
+        assert res["preset"] == "room_demand_nightly"
+        assert res["row_count"] == 6  # 6 active non-cancelled guests
+        summ = res["summary"]
+        assert summ["paired_groups"] == 1
+        assert summ["peak_rooms"]["套房"] == 1
+        assert summ["peak_rooms"]["大床房"] == 1
+        # Night 12-25: 李明+张伟(2男=1标间) + 陈敏(1女=1标间) = 2标间
+        assert summ["peak_rooms"]["标间"] == 2
+        assert summ["peak_rooms"]["合计"] == 4
+
+        # Verify generated xlsx content & merged cells for paired roommates
+        xlsx_path = Path(td) / "data" / "chat_exports" / f"{res['file_id']}.xlsx"
+        assert xlsx_path.exists()
+        wb = openpyxl.load_workbook(xlsx_path)
+        assert wb.sheetnames == ["每日在住汇总", "住宿需求明细"]
+        ws2 = wb["住宿需求明细"]
+        # Row 2: 套房1 (赵国庆 solo), Row 3-4: 大床房1 (胡世武 & 王芳 paired, merged cols B/C/D)
+        assert ws2.cell(2, 2).value == "套房1"
+        assert ws2.cell(3, 2).value == "大床房1"
+        merged_ranges = {str(rng) for rng in ws2.merged_cells.ranges}
+        assert "B3:B4" in merged_ranges
+        assert "C3:C4" in merged_ranges
+        assert "D3:D4" in merged_ranges
