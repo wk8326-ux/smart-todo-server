@@ -1066,7 +1066,8 @@ export function renderMasterSubView(project) {
     });
     const allVals = entries.map((e) => e[0]);
     state._masterColFilterAllVals = { pid, colKey: col.key, allVals };
-    const selectedSet = Array.isArray(colFilters[col.key]) ? new Set(colFilters[col.key]) : null;
+    const draftVal = openFilterState?.hasDraft ? openFilterState.draft : colFilters[col.key];
+    const selectedSet = Array.isArray(draftVal) ? new Set(draftVal) : null;
     const shownEntries = openFilterSearch
       ? entries.filter(([v]) => (v === EMPTY_FILTER_VAL ? '(空白)' : v).toLowerCase().includes(openFilterSearch))
       : entries;
@@ -1099,18 +1100,29 @@ export function renderMasterSubView(project) {
             const isChecked = selectedSet === null ? true : selectedSet.has(v);
             const disp = v === EMPTY_FILTER_VAL ? '(空白)' : v;
             return `
-              <button
-                type="button"
-                class="mv-cf-opt ${isChecked ? 'is-checked' : ''} ${v === EMPTY_FILTER_VAL ? 'is-empty-opt' : ''}"
-                data-action="master-col-filter-toggle-val"
-                data-id="${esc(pid)}"
-                data-col="${esc(col.key)}"
-                data-val="${esc(v)}"
-              >
-                <span class="mv-cf-chk">${isChecked ? icon('checkSm') : ''}</span>
-                <span class="mv-cf-val" title="${esc(disp)}">${esc(disp)}</span>
-                <span class="mv-cf-cnt tabular">${cnt}</span>
-              </button>
+              <div class="mv-cf-row">
+                <button
+                  type="button"
+                  class="mv-cf-opt ${isChecked ? 'is-checked' : ''} ${v === EMPTY_FILTER_VAL ? 'is-empty-opt' : ''}"
+                  data-action="master-col-filter-toggle-val"
+                  data-id="${esc(pid)}"
+                  data-col="${esc(col.key)}"
+                  data-val="${esc(v)}"
+                >
+                  <span class="mv-cf-chk">${isChecked ? icon('checkSm') : ''}</span>
+                  <span class="mv-cf-val" title="${esc(disp)}">${esc(disp)}</span>
+                  <span class="mv-cf-cnt tabular">${cnt}</span>
+                </button>
+                <button
+                  type="button"
+                  class="mv-cf-only-btn"
+                  data-action="master-col-filter-only-val"
+                  data-id="${esc(pid)}"
+                  data-col="${esc(col.key)}"
+                  data-val="${esc(v)}"
+                  title="仅筛选「${esc(disp)}」"
+                >仅看</button>
+              </div>
             `;
           }).join('')}
         </div>
@@ -1563,11 +1575,10 @@ export function renderMasterSubView(project) {
         `}
       </div>
       <div class="master-table-wrap">
-        ${filtered.length === 0 ? `
+        ${guests.length === 0 ? `
           <div class="collab-empty">
-            <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无异常或匹配人员。'}</p>
-            ${activeColFilterKeys.length > 0 ? `<div class="db-empty-actions"><button type="button" class="ui-btn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">清空列筛选 (${activeColFilterKeys.length})</button></div>` : ''}
-            ${guests.length === 0 ? `<div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>` : ''}
+            <p>当前项目尚未导入汇总表数据。</p>
+            <div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>
           </div>
         ` : `
           <table class="master-table master-full-table">
@@ -1627,7 +1638,16 @@ export function renderMasterSubView(project) {
               </tr>
             </thead>
             <tbody>
-              ${filtered.slice(0, 300).map((x) => `
+              ${filtered.length === 0 ? `
+                <tr>
+                  <td colspan="${visibleCols.length + 2}" class="mv-empty-td">
+                    <div class="collab-empty mv-inline-empty">
+                      <p>当前筛选条件下无异常或匹配人员。</p>
+                      ${activeColFilterKeys.length > 0 ? `<div class="db-empty-actions"><button type="button" class="ui-btn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">清空列筛选 (${activeColFilterKeys.length})</button></div>` : ''}
+                    </div>
+                  </td>
+                </tr>
+              ` : filtered.slice(0, 300).map((x) => `
                 <tr class="${x.hasConflict ? 'is-conflict-row' : ''} ${x.isCancelled ? 'is-cancelled-row' : ''}">
                   <td class="master-sticky-name lg-nowrap ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}">
                     <div class="mv-name-cell">

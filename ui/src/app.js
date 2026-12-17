@@ -305,6 +305,7 @@ function render() {
       requestAnimationFrame(syncChatScrollBottomBtn);
     }
   }
+  autoResizeChatInput();
 }
 
 /* Refresh State with IME Protection */
@@ -1013,13 +1014,32 @@ document.addEventListener('click', async (ev) => {
       if (state.masterColFilterOpen?.pid === pid && state.masterColFilterOpen?.colKey === colKey) {
         state.masterColFilterOpen = null;
       } else {
-        state.masterColFilterOpen = { pid, colKey, search: '' };
+        const curArr = state.masterColFilters?.[pid]?.[colKey];
+        state.masterColFilterOpen = {
+          pid,
+          colKey,
+          search: '',
+          hasDraft: true,
+          draft: Array.isArray(curArr) ? [...curArr] : null,
+        };
       }
       render();
       break;
     }
 
     case 'master-close-col-filter': {
+      const st = state.masterColFilterOpen;
+      if (st && st.pid && st.colKey && st.hasDraft) {
+        if (!state.masterColFilters[st.pid]) state.masterColFilters[st.pid] = {};
+        const allVals = (state._masterColFilterAllVals?.pid === st.pid && state._masterColFilterAllVals?.colKey === st.colKey)
+          ? state._masterColFilterAllVals.allVals
+          : [];
+        if (st.draft === null || (allVals.length > 0 && st.draft.length === allVals.length && allVals.every((v) => st.draft.includes(v)))) {
+          delete state.masterColFilters[st.pid][st.colKey];
+        } else {
+          state.masterColFilters[st.pid][st.colKey] = [...st.draft];
+        }
+      }
       state.masterColFilterOpen = null;
       render();
       break;
@@ -1030,30 +1050,59 @@ document.addEventListener('click', async (ev) => {
       const colKey = target.getAttribute('data-col') || '';
       const val = target.getAttribute('data-val');
       if (!pid || !colKey || val === null) break;
-      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
       const allVals = (state._masterColFilterAllVals?.pid === pid && state._masterColFilterAllVals?.colKey === colKey)
         ? state._masterColFilterAllVals.allVals
         : [];
-      const curArr = state.masterColFilters[pid][colKey];
-      const nextSet = new Set(Array.isArray(curArr) ? curArr : allVals);
+      if (!state.masterColFilterOpen || state.masterColFilterOpen.pid !== pid || state.masterColFilterOpen.colKey !== colKey) {
+        const curArr = state.masterColFilters?.[pid]?.[colKey];
+        state.masterColFilterOpen = { pid, colKey, search: '', hasDraft: true, draft: Array.isArray(curArr) ? [...curArr] : null };
+      }
+      const curDraft = state.masterColFilterOpen.draft;
+      const nextSet = new Set(Array.isArray(curDraft) ? curDraft : allVals);
       if (nextSet.has(val)) nextSet.delete(val);
       else nextSet.add(val);
       if (allVals.length > 0 && nextSet.size === allVals.length && allVals.every((v) => nextSet.has(v))) {
-        delete state.masterColFilters[pid][colKey];
+        state.masterColFilterOpen.draft = null;
       } else {
-        state.masterColFilters[pid][colKey] = Array.from(nextSet);
+        state.masterColFilterOpen.draft = Array.from(nextSet);
+      }
+      state.masterColFilterOpen.hasDraft = true;
+      render();
+      break;
+    }
+
+    case 'master-col-filter-only-val': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      const val = target.getAttribute('data-val');
+      if (!pid || !colKey || val === null) break;
+      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+      state.masterColFilters[pid][colKey] = [val];
+      state.masterColFilterOpen = null;
+      render();
+      break;
+    }
+
+    case 'master-col-filter-select-all': {
+      const pid = target.getAttribute('data-id') || '';
+      const colKey = target.getAttribute('data-col') || '';
+      if (state.masterColFilterOpen && state.masterColFilterOpen.pid === pid && state.masterColFilterOpen.colKey === colKey) {
+        state.masterColFilterOpen.hasDraft = true;
+        state.masterColFilterOpen.draft = null;
+      } else if (pid && colKey && state.masterColFilters[pid]) {
+        delete state.masterColFilters[pid][colKey];
       }
       render();
       break;
     }
 
-    case 'master-col-filter-select-all':
     case 'master-col-filter-reset-col': {
       const pid = target.getAttribute('data-id') || '';
       const colKey = target.getAttribute('data-col') || '';
       if (pid && colKey && state.masterColFilters[pid]) {
         delete state.masterColFilters[pid][colKey];
       }
+      state.masterColFilterOpen = null;
       render();
       break;
     }
@@ -1062,8 +1111,13 @@ document.addEventListener('click', async (ev) => {
       const pid = target.getAttribute('data-id') || '';
       const colKey = target.getAttribute('data-col') || '';
       if (!pid || !colKey) break;
-      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
-      state.masterColFilters[pid][colKey] = [];
+      if (state.masterColFilterOpen && state.masterColFilterOpen.pid === pid && state.masterColFilterOpen.colKey === colKey) {
+        state.masterColFilterOpen.hasDraft = true;
+        state.masterColFilterOpen.draft = [];
+      } else {
+        if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+        state.masterColFilters[pid][colKey] = [];
+      }
       render();
       break;
     }
@@ -1072,8 +1126,13 @@ document.addEventListener('click', async (ev) => {
       const pid = target.getAttribute('data-id') || '';
       const colKey = target.getAttribute('data-col') || '';
       if (!pid || !colKey) break;
-      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
-      state.masterColFilters[pid][colKey] = ['__EMPTY__'];
+      if (state.masterColFilterOpen && state.masterColFilterOpen.pid === pid && state.masterColFilterOpen.colKey === colKey) {
+        state.masterColFilterOpen.hasDraft = true;
+        state.masterColFilterOpen.draft = ['__EMPTY__'];
+      } else {
+        if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+        state.masterColFilters[pid][colKey] = ['__EMPTY__'];
+      }
       render();
       break;
     }
@@ -1085,8 +1144,14 @@ document.addEventListener('click', async (ev) => {
       const allVals = (state._masterColFilterAllVals?.pid === pid && state._masterColFilterAllVals?.colKey === colKey)
         ? state._masterColFilterAllVals.allVals
         : [];
-      if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
-      state.masterColFilters[pid][colKey] = allVals.filter((v) => v !== '__EMPTY__');
+      const nonEmpty = allVals.filter((v) => v !== '__EMPTY__');
+      if (state.masterColFilterOpen && state.masterColFilterOpen.pid === pid && state.masterColFilterOpen.colKey === colKey) {
+        state.masterColFilterOpen.hasDraft = true;
+        state.masterColFilterOpen.draft = nonEmpty;
+      } else {
+        if (!state.masterColFilters[pid]) state.masterColFilters[pid] = {};
+        state.masterColFilters[pid][colKey] = nonEmpty;
+      }
       render();
       break;
     }
@@ -9418,6 +9483,18 @@ async function deleteChatThread(threadId) {
   }
 }
 
+function autoResizeChatInput(el) {
+  const ta = el || document.getElementById('chatDraftInput');
+  if (!ta) return;
+  const isMobile = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+  const maxH = isMobile ? 168 : 240;
+  const minH = isMobile ? 42 : 46;
+  ta.style.height = 'auto';
+  const nextH = Math.max(minH, Math.min(ta.scrollHeight, maxH));
+  ta.style.height = `${nextH}px`;
+  ta.style.overflowY = ta.scrollHeight > maxH ? 'auto' : 'hidden';
+}
+
 function focusChatInputIfDesktop() {
   try {
     if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) return;
@@ -10013,11 +10090,16 @@ document.addEventListener('input', (ev) => {
   if (!field) return;
   if (field === 'chat-draft') {
     state.chat.draftText = el.value;
+    autoResizeChatInput(el);
     const btn = document.querySelector('[data-action="chat-send"]');
     if (btn) {
       const ready = (Boolean(el.value.trim()) || (state.chat.attachments || []).length > 0) && !state.chat.sending;
       btn.disabled = !ready;
       btn.classList.toggle('is-ready', ready);
+    }
+    const pbtn = document.querySelector('[data-action="chat-polish-draft"]');
+    if (pbtn && !state.chat.polishing) {
+      pbtn.disabled = !Boolean(el.value.trim());
     }
   } else if (field === 'collab-target') {
     state.collab.form.target_entity = el.value;
