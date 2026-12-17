@@ -3214,19 +3214,23 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         - 示例：[{"guest_names": ["胡世武", "王芳"], "mode": "paired", "room_type_pref": "大床"}, {"guest_names": ["赵国庆"], "mode": "solo", "room_type_pref": "套房"}]
         """
         deps = ctx.deps
-        pid = _resolve_project_id(deps, project_id)
-        if not pid:
-            return {"error": "未指定项目，请先进入具体活动项目"}
+        pid, err = _resolve_project_id(deps, project_id)
+        if err:
+            return {"error": err}
         if not deps.is_admin and deps.ai_access == "read":
             return {"error": "当前账号 AI 权限为只读，无法修改住宿偏好"}
-        caps = business_policy.capabilities(deps.account, is_admin=deps.is_admin)["actions"]
+        caps = capabilities(deps.account, is_admin=deps.is_admin)["actions"]
         if "rooms.assign" not in caps:
             return {"error": "当前账号缺少住宿分配权限（rooms.assign），无法设置住宿偏好"}
         if not isinstance(items, list) or not items:
             return {"error": "items 不能为空，请提供至少一条住宿偏好设置"}
 
         board = deps.storage.get_logistics_board(pid)
-        active_guests = [g for g in (board.get("guests") or []) if str(g.get("status") or "active") == "active"]
+        active_guests = [
+            g for g in (board.get("guests") or [])
+            if str(g.get("status") or "active") == "active"
+            and str(g.get("attendance_status") or "confirmed") != "cancelled"
+        ]
         by_id = {str(g.get("guest_id") or ""): g for g in active_guests if g.get("guest_id")}
         by_name: dict[str, list[dict[str, Any]]] = {}
         for g in active_guests:
@@ -3293,7 +3297,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 payload["room_type_pref"] = str(it.get("room_type_pref") or "").strip()
 
             try:
-                r_act = deps.storage.room_action(pid, "set_room_pref", payload)
+                r_act = deps.storage.logistics_room_action(pid, "set_room_pref", payload)
                 results.append({
                     "names": resolved_names,
                     "guest_ids": resolved_ids,

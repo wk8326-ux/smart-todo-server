@@ -6660,7 +6660,10 @@ class LogisticsStore:
                 def _dissolve_if_singleton(old_gid: str) -> None:
                     if not old_gid:
                         return
-                    rem = conn.execute("SELECT guest_id FROM guests WHERE status = 'active' AND room_group_id = ?", (old_gid,)).fetchall()
+                    rem = conn.execute(
+                        "SELECT guest_id FROM guests WHERE status = 'active' AND COALESCE(attendance_status, 'confirmed') != 'cancelled' AND room_group_id = ?",
+                        (old_gid,),
+                    ).fetchall()
                     if len(rem) <= 1:
                         conn.execute(
                             "UPDATE guests SET room_group_id = '', room_pref_mode = CASE WHEN room_pref_mode = 'paired' THEN '' ELSE room_pref_mode END, updated_at = ? WHERE room_group_id = ?",

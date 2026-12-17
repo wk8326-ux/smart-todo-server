@@ -1363,7 +1363,7 @@ function renderRoomsV2(project, board, guestMap) {
       const q = String(pm.search || '').trim().toLowerCase();
       const targetHid = getGuestHotelId(targetG);
       const candidates = guests
-        .filter((x) => x.guest_id !== targetG.guest_id && x.status !== 'cancelled')
+        .filter((x) => x.guest_id !== targetG.guest_id && x.attendance_status !== 'cancelled' && x.status !== 'archived')
         .filter((x) => {
           if (!q) return true;
           return `${x.name || ''} ${x.dept || ''} ${x.mobile || ''} ${getIdLast4(x)}`.toLowerCase().includes(q);
