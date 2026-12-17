@@ -85,7 +85,8 @@ _STATIC_SYSTEM_PROMPT = (
     "【典型范例】\n"
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
     "2. 核对出票/行程差异：直接调 reconcile_table_with_master(source='attachment', sheet=...) -> 直接读取 ticket_and_trip_audit 中的四类差异清单呈现给用户，无需手动翻页拼接。\n"
-    "3. 断点续传：若上一轮有【已保留本轮中断前进度】，用户回复「继续」时直接承接未完成步骤，不重复已落库批次。"
+    "3. 断点续传：若上一轮有【已保留本轮中断前进度】，用户回复「继续」时直接承接未完成步骤，不重复已落库批次。\n"
+    "4. 统计与导出分工：按夜住宿房型需求统计及同住合并单元格明细 → 直接调 generate_chat_file(filename=..., preset='room_demand_nightly')；短文本或 ≤20 行简单小表 → generate_chat_file；其他任意多维交叉统计、附件加工或自定义样式/合并单元格 Excel → 一步直调 run_data_script（沙箱内直接调 get_guests / read_attachment_table / save_excel 完成）。"
 )
 
 @dataclass
@@ -4106,7 +4107,8 @@ def _build_runtime_instructions(
     lines.append(
         "【工具调用效率规范】1) 互不依赖的只读查询（如同时查总表、参考表、航班分布）应在同一轮并行发起，工具调用之间不输出过渡旁白；"
         "2) 统计人数、航班批次或部门分布优先用 search_guests(group_by=...) 或 get_module_summary(module='trips')，禁止拉全表手数；"
-        "3) 写入工具（upsert_master_guest_tool / batch_upsert_master_guests_tool / apply_reconcile_job / remove_master_guest_tool）成功后已直接返回最新 board_counts，无需再调 search_guests 复核人数。"
+        "3) 写入工具（upsert_master_guest_tool / batch_upsert_master_guests_tool / apply_reconcile_job / remove_master_guest_tool）成功后已直接返回最新 board_counts，无需再调 search_guests 复核人数；"
+        "4) 涉及多维交叉统计、附件与总表联动分析或自定义样式/合并单元格导出 Excel 时，直接调用 run_data_script 在沙箱内取数计算并导出，严禁先调 get_module_summary(include_details=True) 或 search_guests(limit=500) 把 80–160KB 原始明细塞进上下文后再写脚本。"
     )
     if project_context.strip():
         lines.append("【当前项目静态概览】\n" + project_context.strip())
