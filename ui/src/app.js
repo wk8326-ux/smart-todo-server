@@ -812,7 +812,7 @@ document.addEventListener('click', async (ev) => {
   if (!['master-toggle-col-menu', 'master-toggle-col', 'master-reset-cols'].includes(action || '') && state.masterColMenuOpen) {
     state.masterColMenuOpen = false;
   }
-  if (!String(action || '').startsWith('master-col-filter-') && action !== 'master-toggle-col-filter' && state.masterColFilterOpen) {
+  if (!String(action || '').startsWith('master-col-filter-') && action !== 'master-toggle-col-filter' && action !== 'master-close-col-filter' && state.masterColFilterOpen) {
     state.masterColFilterOpen = null;
   }
   if (
@@ -1866,6 +1866,36 @@ document.addEventListener('click', async (ev) => {
         state.chat.draftText = state.chat.lastRawDraft;
         state.chat.lastRawDraft = '';
         render();
+      }
+      break;
+    }
+
+    case 'collab-admin-approve-all': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId;
+      const cnt = Number(target.getAttribute('data-count') || 0);
+      if (!pid) break;
+      if (!window.confirm(`确定以管理员身份一键通过当前 ${cnt > 0 ? cnt : '全部'} 条待跟进项（含待审批提案与各模块待确认）吗？`)) break;
+      try {
+        const resp = await fetch('/api/collab/admin_approve_all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: pid }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || '一键审核失败');
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
+        const doneTotal = Number(data.approved_plans || 0) + Number(data.closed_followups || 0) + Number(data.closed_requests || 0);
+        const skipCnt = Array.isArray(data.skipped_plans) ? data.skipped_plans.length : 0;
+        const msg = skipCnt > 0
+          ? `已一键审核通过 ${doneTotal} 项，另有 ${skipCnt} 项因冲突/过期跳过`
+          : `已一键审核通过全部 ${doneTotal} 项待跟进记录`;
+        showToast(msg, 'check');
+        state.collab.justResolved = {};
+        state.collab.openMenuId = '';
+        await loadCollabRequests(pid);
+        loadProjectDashboard(pid);
+      } catch (err) {
+        showToast(err.message || '一键审核失败', 'alert');
       }
       break;
     }

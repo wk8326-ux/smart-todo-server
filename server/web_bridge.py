@@ -2805,6 +2805,72 @@ class LocalWebBridge:
                         self._send_json({"ok": True, "request": cr}, status=HTTPStatus.CREATED)
                         return
 
+                    if parsed.path == "/api/collab/admin_approve_all":
+                        sess_aa = self._resolve_session()
+                        if not sess_aa["authenticated"]:
+                            self._send_json({"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+                            return
+                        if not _business_admin_session(sess_aa):
+                            self._send_json({"error": "仅系统管理员可执行一键审核"}, status=HTTPStatus.FORBIDDEN)
+                            return
+                        req_aa = self._read_json_body() or {}
+                        pid_aa = str(req_aa.get("project_id") or "").strip()
+                        if not pid_aa:
+                            self._send_json({"error": "缺少 project_id"}, status=HTTPStatus.BAD_REQUEST)
+                            return
+                        owner_id, owner_name = bridge._session_owner(sess_aa)
+                        actor_aa = {"account": sess_aa.get("account") or {}, "is_admin": True}
+                        res_plans = {"approved_plans": 0, "closed_followups": 0, "skipped_plans": []}
+                        if bridge.storage is not None and hasattr(bridge.storage, "logistics"):
+                            try:
+                                res_plans = BusinessService(bridge.storage).approve_all_pending(pid_aa, **actor_aa)
+                            except PermissionError as exc:
+                                self._send_json({"error": str(exc)}, status=HTTPStatus.FORBIDDEN)
+                                return
+                        closed_reqs = 0
+                        if bridge._chat_store is not None:
+                            pending_crs = bridge._chat_store.list_change_requests(project_id=pid_aa, status="pending", limit=500)
+                            for cr in pending_crs or []:
+                                rid_aa = str(cr.get("req_id") or "")
+                                if not rid_aa:
+                                    continue
+                                touched = False
+                                for ap in cr.get("approvals") or []:
+                                    if str(ap.get("status") or "") not in {"approved", "acknowledged", "completed"}:
+                                        mod_aa = str(ap.get("module") or "").strip()
+                                        if mod_aa:
+                                            bridge._chat_store.decide_change_request(
+                                                rid_aa,
+                                                module=mod_aa,
+                                                decision="approved",
+                                                approver_name=owner_name,
+                                                note="管理员一键审核",
+                                            )
+                                            touched = True
+                                if touched:
+                                    closed_reqs += 1
+                        bridge._record_audit(
+                            action="collab.admin_approve_all",
+                            status="ok",
+                            actor_id=owner_id,
+                            actor_name=owner_name,
+                            task_id=pid_aa,
+                            detail={**res_plans, "closed_requests": closed_reqs},
+                        )
+                        board_aa = bridge.storage.get_logistics_board(pid_aa) if (bridge.storage is not None and hasattr(bridge.storage, "get_logistics_board")) else None
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "approved_plans": res_plans["approved_plans"],
+                                "closed_followups": res_plans["closed_followups"],
+                                "closed_requests": closed_reqs,
+                                "skipped_plans": res_plans["skipped_plans"],
+                                "logistics_board": board_aa,
+                            },
+                            status=200,
+                        )
+                        return
+
                     if parsed.path == "/api/collab/requests/decide":
                         sess_cd = self._resolve_session()
                         if not sess_cd["authenticated"]:

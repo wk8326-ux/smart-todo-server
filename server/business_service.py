@@ -210,7 +210,8 @@ class BusinessService:
                         'meals': ml_cnt,
                     }
                     diffs.append({'guest_id':gid,'name':g['name'],'dept':g.get('dept',''),'changes':[{'field':'在册状态','before':'在册','after':'已移出'}], 'impact':counts})
-                    operations.append({'kind': kind, 'data': {'guest_id':gid, 'name':g['name']}})
+                    rm_reason = str(data.get('reason') or '').strip()
+                    operations.append({'kind': kind, 'data': {'guest_id':gid, 'name':g['name'], 'reason':rm_reason}})
                 reasons.append('移出人员并释放行程、住宿、接送及餐食')
             elif kind == 'room_assign':
                 operations, diffs, reasons, issues = self._plan_rooms(conn, {**data, '_project_id': project_id}, account, is_admin)
@@ -498,7 +499,22 @@ class BusinessService:
                         trip_cnt_before = sum(1 for t in before_trips if t.get('status') != 'cancelled')
                         released=self.store._release_guest_unsealed_assignments_conn(conn,gid,_now_iso())
                         cleared_meals = self._clear_meal_slots(conn, gid)
-                        conn.execute("UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
+                        rm_reason = str(d.get('reason') or '').strip()
+                        if rm_reason:
+                            raw_ef = (before_row or {}).get('extra_fields_json') or '{}'
+                            try:
+                                ef_obj = json.loads(raw_ef) if isinstance(raw_ef, str) else (dict(raw_ef) if isinstance(raw_ef, dict) else {})
+                            except Exception:
+                                ef_obj = {}
+                            if not isinstance(ef_obj, dict):
+                                ef_obj = {}
+                            ef_obj['移出原因'] = rm_reason
+                            conn.execute(
+                                "UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', extra_fields_json=?, updated_at=? WHERE guest_id=?",
+                                (json.dumps(ef_obj, ensure_ascii=False), _now_iso(), gid),
+                            )
+                        else:
+                            conn.execute("UPDATE guests SET status='archived', attendance_status='cancelled', assigned_hotel_id='', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
                         conn.execute("UPDATE trips SET status='cancelled', updated_at=? WHERE guest_id=?",(_now_iso(),gid))
                         after_g = conn.execute('SELECT * FROM guests WHERE guest_id=?', (gid,)).fetchone()
                         undo_snapshot.append({
@@ -833,6 +849,58 @@ class BusinessService:
             self._save(conn, p)
             return self._public(p)
 
+    def approve_all_pending(self, project_id: str, *, account: dict, is_admin: bool = False) -> dict:
+        """Admin 1-click approve all pending review plans and force-close all pending module followups."""
+        account, is_admin = self._actor(account, is_admin)
+        if not is_admin:
+            raise PermissionError('仅系统管理员可执行一键审核')
+        admin_name = str(account.get('display_name') or account.get('username') or '系统管理员')
+        actor_id = str(account.get('id') or 'local_admin')
+
+        with self.store._connect(project_id) as conn:
+            self._tables(conn)
+            all_plans = [json.loads(r[0]) for r in conn.execute("SELECT payload FROM business_plans ORDER BY created_at ASC")]
+        pending_ids = [p['id'] for p in all_plans if p.get('status') in {'pending', 'pending_review'}]
+
+        approved_plans = 0
+        skipped_plans: list[dict] = []
+        for pid_plan in pending_ids:
+            try:
+                self.execute(project_id, pid_plan, human_review=True, account=account, is_admin=True)
+                approved_plans += 1
+            except Exception as exc:
+                skipped_plans.append({'plan_id': pid_plan, 'reason': str(exc)})
+
+        closed_followups = 0
+        now_ts = int(time.time())
+        with self.store.transaction(project_id) as conn:
+            self._tables(conn)
+            applied_rows = conn.execute("SELECT payload FROM business_plans ORDER BY created_at ASC").fetchall()
+            for r in applied_rows:
+                p = json.loads(r[0])
+                if p.get('status') != 'applied':
+                    continue
+                fups = p.get('followups') or {}
+                dirty = False
+                actors = p.setdefault('followup_actors', {})
+                for m, st in list(fups.items()):
+                    if st not in {'completed', 'acknowledged'}:
+                        fups[m] = 'completed'
+                        actors[m] = {'id': actor_id, 'at': now_ts, 'state': 'completed', 'force_closed': True}
+                        dirty = True
+                if dirty:
+                    p['followups'] = fups
+                    p['force_closed_by'] = admin_name
+                    p['updated_at'] = now_ts
+                    self._save(conn, p)
+                    closed_followups += 1
+
+        return {
+            'approved_plans': approved_plans,
+            'closed_followups': closed_followups,
+            'skipped_plans': skipped_plans,
+        }
+
     def followup(self,project_id,plan_id,module,state,*,account,is_admin=False):
         account,is_admin=self._actor(account,is_admin)
         if state not in {'acknowledged','completed'} or module not in {'trips','transfers','rooms','meals'}:
@@ -941,10 +1009,39 @@ class BusinessService:
         account, is_admin = self._actor(account, is_admin)
         require(account, project_id, 'master.update', is_admin=is_admin)
         with self.store._connect(project_id) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(guests)").fetchall()}
+            has_ef = 'extra_fields_json' in cols
+            sel = "guest_id, name, dept, gender, is_staff, vip_level, attendance_status, updated_at" + (", extra_fields_json" if has_ef else "")
             rows = conn.execute(
-                "SELECT guest_id, name, dept, gender, is_staff, vip_level, attendance_status, updated_at FROM guests WHERE status='archived' ORDER BY updated_at DESC LIMIT 200"
+                f"SELECT {sel} FROM guests WHERE status='archived' ORDER BY updated_at DESC LIMIT 200"
             ).fetchall()
-        return [dict(r) for r in rows]
+            gids = [str(r['guest_id']) for r in rows]
+            trips_by_gid: dict[str, list[dict[str, Any]]] = {}
+            if gids:
+                t_cols = {r[1] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+                t_sel = "guest_id, direction, transport_no, eta" + (", trip_date" if 'trip_date' in t_cols else "") + (", trip_time" if 'trip_time' in t_cols else "") + (", route" if 'route' in t_cols else "")
+                ph = ",".join("?" for _ in gids)
+                for tr in conn.execute(f"SELECT {t_sel} FROM trips WHERE guest_id IN ({ph})", gids).fetchall():
+                    td = dict(tr)
+                    trips_by_gid.setdefault(str(td.pop('guest_id', '')), []).append(td)
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            raw_ef = d.pop('extra_fields_json', None)
+            ef: dict[str, Any] = {}
+            if isinstance(raw_ef, str) and raw_ef.strip():
+                try:
+                    parsed_ef = json.loads(raw_ef)
+                    if isinstance(parsed_ef, dict):
+                        ef = parsed_ef
+                except Exception:
+                    ef = {}
+            d['status'] = 'archived'
+            d['extra_fields'] = ef
+            d['removed_reason'] = str(ef.get('移出原因') or '')
+            d['trips'] = trips_by_gid.get(str(d.get('guest_id') or ''), [])
+            out.append(d)
+        return out
 
     def restore_guest(self, project_id: str, guest_id: str, *, account: dict, is_admin: bool = False) -> dict:
         account, is_admin = self._actor(account, is_admin)

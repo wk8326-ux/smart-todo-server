@@ -2393,6 +2393,7 @@ export function renderCollabSubView(project) {
           </button>
         </div>
         <div class="collab-head-actions">
+          ${isAdminView && todoList.length > 0 ? `<button type="button" class="btn-ghost-xs collab-approve-all-btn" data-action="collab-admin-approve-all" data-id="${esc(pid)}" data-count="${todoList.length}" title="以管理员身份一键通过当前全部待跟进项（含待审批与各模块待确认）">✓ 一键审核 (${todoList.length})</button>` : ''}
           <button type="button" class="btn-ghost-xs" data-action="collab-refresh" data-id="${esc(pid)}">刷新</button>
           <button type="button" class="btn-primary btn-xs" data-action="collab-toggle-composer">
             ${icon('plus')} <span>${lanGuest ? '提交协同' : '发布知会'}</span>
@@ -2562,14 +2563,15 @@ export function renderCollabSubView(project) {
                         const doneMod = isModDone(ap);
                         const owners = (r.module_owners && r.module_owners[ap.module]) || [];
                         const isAssigned = assignedMods.has(ap.module);
-                        const canClick = !doneMod && !isAssigned;
+                        const canClick = !doneMod;
                         const ownerTxt = owners.length ? `负责人：${owners.join('、')}` : '未指派负责人';
-                        const tip = `${MODULE_LABELS[ap.module] || shortLbl} · ${ownerTxt}${ap.detail ? '｜' + ap.detail : ''}${doneMod ? '（已完成）' : (isAssigned ? '（等待负责人处理）' : '（点击圆圈可直接勾销）')}`;
+                        const tip = `${MODULE_LABELS[ap.module] || shortLbl} · ${ownerTxt}${ap.detail ? '｜' + ap.detail : ''}${doneMod ? '（已完成）' : (isAssigned ? '（点击圆圈可由管理员直接代核销）' : '（点击圆圈可直接勾销）')}`;
                         if (canClick) {
                           return `<button type="button" class="cc-node is-clickable" title="${esc(tip)}" data-action="${isPlan ? 'business-followup' : 'collab-decide'}" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" data-req-id="${esc(r.req_id)}" data-mod="${esc(ap.module)}" data-decision="${isPlan ? 'completed' : 'approved'}"><span class="cc-node-ring"></span><span class="cc-node-lbl">${esc(shortLbl)}</span></button>`;
                         }
                         return `<span class="cc-node ${doneMod ? 'is-done' : 'is-readonly'}" title="${esc(tip)}"><span class="cc-node-ring">${doneMod ? '✓' : ''}</span><span class="cc-node-lbl">${esc(shortLbl)}</span></span>`;
                       }).join('')}
+                      ${showForceClose ? `<button type="button" class="btn-ghost-xs cc-quick-pass-btn" data-action="business-force-close" data-id="${esc(pid)}" data-plan="${esc(r.req_id)}" title="管理员一键代结本条全部模块">一键通过</button>` : ''}
                     </div>
                   </div>
                 ` : `
