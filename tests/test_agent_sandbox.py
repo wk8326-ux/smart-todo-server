@@ -288,3 +288,16 @@ rd = get_rooms_data()
         assert lk_res.get("ok") is True, lk_res
         assert lk_res.get("from_cache") is True
         assert lk_res.get("trip_time") == "07:00-11:35"
+
+
+def test_web_bridge_project_context_non_empty():
+    from server.web_bridge import LocalWebBridge
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        pid = _seed_sandbox_project(st)
+        bridge = LocalWebBridge(html_path=Path(td) / "app.html", tool_registry={}, storage=st)
+        ctx_text = bridge._build_project_context(pid, {"authenticated": True, "is_admin": True})
+        assert "沙箱数据加工测试项目" in ctx_text
+        assert "总人数 3" in ctx_text
+        assert "可用技能库" in ctx_text

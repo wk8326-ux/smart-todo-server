@@ -378,47 +378,8 @@ function renderGlobalSessionBar(project) {
   `;
 }
 
-function renderDomainInputBar(project, activeTab) {
+function renderDomainInputBar() {
   return '';
-  if (isLanGuest()) return '';
-  const isRunning = project.status === 'running';
-  const draft = state.logisticsNoteDrafts?.[`${project.id}:${activeTab}`] || '';
-  const staged = state.drafts.projectStagedFiles?.[project.id] || [];
-  const placeholderMap = {
-    trips: '粘贴零碎航班微信文字，或附机票截图，直接发给 AI 规范入库…',
-    transfers: '输入接送机排车要求、大巴车牌或司机信息，直接发给 AI 整理…',
-    rooms: '输入特殊合住/单住/房号要求（如：A和B住一屋），直接发给 AI 整理…',
-    meals: '输入用餐/忌口/排桌要求，直接发给 AI 整理…',
-  };
-  return `
-    ${renderGlobalSessionBar(project)}
-    <div class="lg-composer" data-drop-zone="project" data-task-id="${esc(project.id)}">
-      ${staged.length > 0 ? `
-        <div class="lg-staged-row">
-          ${staged.map((sf, idx) => `
-            <span class="file-chip">
-              <span class="file-chip-ico">${icon('sheet')}</span>
-              <span class="file-chip-name">${esc(sf.preview_name || sf.orig_name)}</span>
-              <button type="button" class="chip-x" data-action="proj-unstage" data-id="${esc(project.id)}" data-idx="${idx}">${icon('close')}</button>
-            </span>
-          `).join('')}
-        </div>
-      ` : ''}
-      <div class="lg-composer-row">
-        <button type="button" class="icon-btn" data-action="pick-files" data-target="${esc(project.id)}" data-tip="添加截图或表格">${icon('paperclip')}</button>
-        <input
-          type="text"
-          class="lg-composer-input"
-          data-lg-note-key="${esc(project.id)}:${esc(activeTab)}"
-          value="${esc(draft)}"
-          placeholder="${esc(placeholderMap[activeTab] || placeholderMap.trips)}"
-        />
-        <button type="button" class="btn-primary" ${isRunning ? 'disabled' : ''} data-action="dispatch-logistics-note" data-id="${esc(project.id)}" data-tab="${esc(activeTab)}">
-          ${isRunning ? `${icon('loader')} <span>运行</span>` : `${icon('send')} <span>发送</span>`}
-        </button>
-      </div>
-    </div>
-  `;
 }
 
 function renderRoleBadge(g) {

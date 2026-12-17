@@ -1,0 +1,21 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 160
+src = ["server", "tests"]
+
+[tool.ruff.lint]
+# Focus on high-signal runtime bug prevention (undefined names, redefinitions, shadowed vars)
+select = [
+    "F821",  # Undefined name (prevents NameError)
+    "F822",  # Undefined name in __all__
+    "F823",  # Local variable referenced before assignment (UnboundLocalError)
+    "F811",  # Redefinition of unused name
+    "F601",  # Dictionary key literal repeated
+    "F632",  # Use == to compare constant literals
+    "E711",  # Comparison to None
+    "E712",  # Comparison to True/False
+]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E711", "E712", "F811"]

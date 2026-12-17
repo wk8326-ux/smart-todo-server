@@ -860,12 +860,14 @@ class LocalWebBridge:
     def _build_project_context(self, project_id: str, sess: dict[str, Any]) -> str:
         if not project_id or self.storage is None:
             return ""
+        proj: dict[str, Any] | None = None
         try:
-            state_obj = self.storage.get_full_state() if hasattr(self.storage, "get_full_state") else {}
+            if hasattr(self.storage, "get_task"):
+                got = self.storage.get_task(project_id)
+                if isinstance(got, dict):
+                    proj = got
         except Exception:
-            state_obj = {}
-        tasks = state_obj.get("tasks") or []
-        proj = next((t for t in tasks if isinstance(t, dict) and t.get("id") == project_id), None)
+            proj = None
         if not proj:
             return ""
         parts = [
@@ -875,7 +877,11 @@ class LocalWebBridge:
             parts.append(f"周期：{proj.get('start_at', '')} ~ {proj.get('due_at', '')}")
         if proj.get("ai_summary"):
             parts.append(f"最新项目摘要：{str(proj.get('ai_summary'))[:500]}")
-        pbs = [x for x in (state_obj.get("playbooks") or []) if isinstance(x, dict)]
+        try:
+            raw_pbs = self.storage.list_playbooks() if hasattr(self.storage, "list_playbooks") else []
+        except Exception:
+            raw_pbs = []
+        pbs = [x for x in (raw_pbs or []) if isinstance(x, dict)]
         pb_id = proj.get("playbook_id")
         if pb_id:
             pb = next((x for x in pbs if x.get("id") == pb_id), None)
@@ -915,10 +921,10 @@ class LocalWebBridge:
                 if counts:
                     parts.append(
                         "实时保障统计："
-                        f"总人数 {counts.get('total', 0)}，"
+                        f"总人数 {counts.get('active_guests', counts.get('total_guests', 0))}，"
                         f"缺航班 {counts.get('missing_trip', 0)}，"
                         f"待分房 {counts.get('unassigned_room', 0)}，"
-                        f"冲突 {counts.get('conflicts', 0)}"
+                        f"冲突 {counts.get('red_conflicts', counts.get('conflicts', 0))}"
                     )
                 trips_list = (board or {}).get("trips") or []
                 if trips_list:
@@ -1768,14 +1774,6 @@ class LocalWebBridge:
                                 try:
                                     pr = bridge.storage.get_task(pid_d)
                                     if isinstance(pr, dict):
-                                        proj_title = str(pr.get("title") or "")
-                                except Exception:
-                                    pass
-                            if not proj_title and hasattr(bridge.storage, "get_full_state"):
-                                try:
-                                    st_all = bridge.storage.get_full_state() or {}
-                                    pr = next((t for t in (st_all.get("tasks") or []) if isinstance(t, dict) and t.get("id") == pid_d), None)
-                                    if pr:
                                         proj_title = str(pr.get("title") or "")
                                 except Exception:
                                     pass

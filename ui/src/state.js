@@ -1,4 +1,6 @@
 export const APP_VERSION = 'v2.0.0';
+import { Marked } from 'marked';
+import DOMPurify from 'dompurify';
 import { icon } from './icons.js';
 
 export function applyDocumentTheme(theme) {
@@ -954,131 +956,96 @@ export async function copyText(text, toastMsg = '已复制') {
   }
 }
 
-function _mdInline(raw) {
-  let s = esc(raw);
-  s = s.replace(/`([^`]+)`/g, '<code class="md-code">$1</code>');
-  s = s.replace(
-    /\[([^\]]+)\]\(((?:\/api\/chat\/download\/[a-f0-9]{16,32}|https?:\/\/[^\s)]+))\)/g,
-    (_, label, url) => {
-      const isDl = url.startsWith('/api/chat/download/');
-      return `<a class="md-link" href="${url}"${isDl ? ' download' : ''} target="_blank" rel="noopener">${label}</a>`;
-    }
-  );
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  return s;
+const _MD_ALLOWED_TAGS = [
+  'div', 'p', 'br', 'strong', 'b', 'em', 'i', 'del', 's',
+  'code', 'pre', 'blockquote', 'hr',
+  'ul', 'ol', 'li',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'a', 'span',
+];
+const _MD_ALLOWED_ATTR = ['class', 'style', 'href', 'target', 'rel', 'download'];
+
+function _isSafeMdHref(href) {
+  const u = String(href || '').trim();
+  if (/^\/api\/chat\/download\/[a-f0-9]{16,32}$/.test(u)) return true;
+  if (/^https?:\/\/[^\s<>"']+$/i.test(u)) return true;
+  return false;
 }
 
-function _splitTableRow(line) {
-  let t = line.trim();
-  if (t.startsWith('|')) t = t.slice(1);
-  if (t.endsWith('|')) t = t.slice(0, -1);
-  return t.split('|').map((c) => c.trim());
-}
-
-function _isTableSep(line) {
-  const t = line.trim();
-  if (!t.includes('|') || !t.includes('-')) return false;
-  const cells = _splitTableRow(t);
-  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c));
-}
-
-export function renderMarkdownLite(rawText) {
-  const src = String(rawText || '').replace(/\r\n?/g, '\n').trim();
-  if (!src) return '';
-  const lines = src.split('\n');
-  const out = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    // Markdown table: header row + separator row
-    if (trimmed.includes('|') && i + 1 < lines.length && _isTableSep(lines[i + 1])) {
-      const headers = _splitTableRow(trimmed);
-      const aligns = _splitTableRow(lines[i + 1]).map((c) => {
-        if (c.startsWith(':') && c.endsWith(':')) return 'center';
-        if (c.endsWith(':')) return 'right';
-        return 'left';
-      });
-      i += 2;
-      const bodyRows = [];
-      while (i < lines.length && lines[i].trim().includes('|') && !lines[i].trim().startsWith('```')) {
-        bodyRows.push(_splitTableRow(lines[i]));
-        i += 1;
-      }
-      const thead = headers
-        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${_mdInline(h)}</th>`)
+const _markedInstance = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    html({ text }) {
+      return esc(text || '');
+    },
+    heading({ tokens }) {
+      return `<div class="md-heading">${this.parser.parseInline(tokens)}</div>\n`;
+    },
+    paragraph({ tokens }) {
+      return `<p class="md-p">${this.parser.parseInline(tokens)}</p>\n`;
+    },
+    blockquote({ tokens }) {
+      return `<blockquote class="md-quote">${this.parser.parse(tokens)}</blockquote>\n`;
+    },
+    codespan({ text }) {
+      return `<code class="md-code">${esc(text || '')}</code>`;
+    },
+    code({ text }) {
+      return `<pre class="md-pre"><code>${esc(text || '')}</code></pre>\n`;
+    },
+    list({ ordered, items }) {
+      const tag = ordered ? 'ol' : 'ul';
+      const cls = ordered ? 'md-list is-ordered' : 'md-list';
+      const body = items.map((it) => `<li>${this.parser.parse(it.tokens)}</li>`).join('');
+      return `<${tag} class="${cls}">${body}</${tag}>\n`;
+    },
+    link({ href, tokens }) {
+      const label = this.parser.parseInline(tokens);
+      if (!_isSafeMdHref(href)) return label;
+      const safeHref = esc(String(href || '').trim());
+      const isDl = safeHref.startsWith('/api/chat/download/');
+      return `<a class="md-link" href="${safeHref}"${isDl ? ' download' : ''} target="_blank" rel="noopener">${label}</a>`;
+    },
+    table({ header, rows }) {
+      const aligns = header.map((h) => h.align || '');
+      const thead = header
+        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${this.parser.parseInline(h.tokens)}</th>`)
         .join('');
-      const tbody = bodyRows
-        .map((r) => {
-          const first = String(r[0] || '');
-          const isTotal = /^(合计|总计|小计|汇总)/.test(first);
-          const tds = headers
+      const tbody = rows
+        .map((row) => {
+          const firstRaw = String(row[0]?.text || '').replace(/\*\*/g, '').trim();
+          const isTotal = /^(合计|总计|小计|汇总|单夜峰值|总间夜合计)/.test(firstRaw);
+          const tds = header
             .map((_, idx) => {
-              const cellVal = r[idx] !== undefined ? r[idx] : '';
-              const isNum = /^[+\-±]?\d+(?:[.,/]\d+)*(?:人|条|个|%)?$/.test(cellVal);
+              const cell = row[idx];
+              const rawVal = String(cell?.text || '').replace(/\*\*/g, '').trim();
+              const isNum = /^[+\-±]?\d+(?:[.,/]\d+)*(?:人|条|个|间|%)?$/.test(rawVal);
               const al = aligns[idx] || (isNum ? 'right' : 'left');
-              return `<td class="${isNum ? 'tabular' : ''}" style="text-align:${al}">${_mdInline(cellVal)}</td>`;
+              const inner = cell ? this.parser.parseInline(cell.tokens) : '';
+              return `<td class="${isNum ? 'tabular' : ''}" style="text-align:${al}">${inner}</td>`;
             })
             .join('');
           return `<tr class="${isTotal ? 'is-total' : ''}">${tds}</tr>`;
         })
         .join('');
-      out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>`);
-      continue;
-    }
+      return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>\n`;
+    },
+  },
+});
 
-    // Compact heading
-    const hm = trimmed.match(/^#{1,4}\s+(.+)$/);
-    if (hm) {
-      out.push(`<div class="md-heading">${_mdInline(hm[1])}</div>`);
-      i += 1;
-      continue;
-    }
-
-    // Unordered list
-    if (/^[-*•]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_mdInline(lines[i].trim().replace(/^[-*•]\s+/, ''))}</li>`);
-        i += 1;
-      }
-      out.push(`<ul class="md-list">${items.join('')}</ul>`);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+[.)、]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\d+[.)、]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_mdInline(lines[i].trim().replace(/^\d+[.)、]\s+/, ''))}</li>`);
-        i += 1;
-      }
-      out.push(`<ol class="md-list is-ordered">${items.join('')}</ol>`);
-      continue;
-    }
-
-    // Normal paragraph (merge consecutive plain lines)
-    const para = [];
-    while (i < lines.length) {
-      const cur = lines[i].trim();
-      if (!cur) break;
-      if (/^#{1,4}\s+/.test(cur) || /^[-*•]\s+/.test(cur) || /^\d+[.)、]\s+/.test(cur)) break;
-      if (cur.includes('|') && i + 1 < lines.length && _isTableSep(lines[i + 1])) break;
-      para.push(_mdInline(cur));
-      i += 1;
-    }
-    if (para.length) {
-      out.push(`<p class="md-p">${para.join('<br/>')}</p>`);
-    }
+export function renderMarkdownLite(rawText) {
+  const src = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return '';
+  let rendered = String(_markedInstance.parse(src) || '');
+  if (typeof window !== 'undefined' && DOMPurify && typeof DOMPurify.sanitize === 'function') {
+    rendered = DOMPurify.sanitize(rendered, {
+      ALLOWED_TAGS: _MD_ALLOWED_TAGS,
+      ALLOWED_ATTR: _MD_ALLOWED_ATTR,
+      ALLOW_DATA_ATTR: false,
+    });
   }
-
-  return `<div class="md-body">${out.join('')}</div>`;
+  return `<div class="md-body">${rendered}</div>`;
 }
 
 export function isLanGuest() {

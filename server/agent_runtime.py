@@ -63,6 +63,12 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 from domains.dashboard_stats import build_project_dashboard
+from domains.schemas import (
+    derive_gender_from_id_card,
+    extract_hotel_name_map,
+    is_active_guest,
+    normalize_trip_leg,
+)
 from store.chat_store import VALID_MODULES as CHAT_VALID_MODULES
 from store.net_guard import validate_outbound_url
 
@@ -1932,15 +1938,8 @@ def _get_module_summary_impl(
         if include_details:
             lim_d = max(10, min(int(limit or 40), 120))
             windows, _ = deps.storage.logistics._compute_guest_trip_windows(guests, b.get("trips") or [], stays)
-            h_map: dict[str, str] = {}
-            for h in (b.get("hotels_config") or []):
-                if isinstance(h, dict):
-                    hid = str(h.get("id") or h.get("hotel_id") or "").strip()
-                    hn = str(h.get("name") or h.get("hotel_name") or "").strip()
-                    if hid and hn:
-                        h_map[hid] = hn
+            h_map = extract_hotel_name_map(b)
             shown_guests = guests[:lim_d]
-            shown_gids = {str(g.get("guest_id") or "") for g in shown_guests}
             return {
                 "module": "rooms",
                 "hotels": b.get("hotels_config") or [],
@@ -2719,11 +2718,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 else:
                     item["trips"] = [
                         {
-                            "direction": t.get("direction"),
-                            "no": t.get("transport_no"),
-                            "date": t.get("trip_date"),
-                            "time": str(t.get("trip_time") or t.get("eta") or "").strip(),
-                            "route": str(t.get("route") or t.get("terminal") or "").strip(),
+                            **normalize_trip_leg(t),
                             "eta": t.get("eta"),
                             "terminal": t.get("terminal"),
                         }
@@ -2734,12 +2729,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 hid_cur = str(g.get("assigned_hotel_id") or "").strip()
                 if hid_cur:
                     item["assigned_hotel_id"] = hid_cur
-                    h_name = hotel_by_gid.get(gid) or ""
-                    if not h_name:
-                        for h_cfg in (board.get("hotels_config") or []):
-                            if isinstance(h_cfg, dict) and str(h_cfg.get("id") or h_cfg.get("hotel_id") or "") == hid_cur:
-                                h_name = str(h_cfg.get("name") or h_cfg.get("hotel_name") or "")
-                                break
+                    h_name = hotel_by_gid.get(gid) or extract_hotel_name_map(board).get(hid_cur, "")
                     if h_name:
                         item["assigned_hotel_name"] = h_name
             if can_rooms:
@@ -3153,12 +3143,9 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
 
         # Derive gender from 18-digit / 15-digit Chinese ID card when gender is still empty
         if not final_gender and final_id_card:
-            clean_id = re.sub(r"\s+", "", final_id_card)
-            if len(clean_id) == 18 and clean_id[16].isdigit():
-                final_gender = "男" if int(clean_id[16]) % 2 == 1 else "女"
-                autofilled_fields.append("性别(身份证推算)")
-            elif len(clean_id) == 15 and clean_id[14].isdigit():
-                final_gender = "男" if int(clean_id[14]) % 2 == 1 else "女"
+            inferred_gender = derive_gender_from_id_card(final_id_card)
+            if inferred_gender:
+                final_gender = inferred_gender
                 autofilled_fields.append("性别(身份证推算)")
 
         if is_staff is not None:
@@ -3368,11 +3355,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             return {"error": "items 不能为空，请提供至少一条住宿偏好设置"}
 
         board = deps.storage.get_logistics_board(pid)
-        active_guests = [
-            g for g in (board.get("guests") or [])
-            if str(g.get("status") or "active") == "active"
-            and str(g.get("attendance_status") or "confirmed") != "cancelled"
-        ]
+        active_guests = [g for g in (board.get("guests") or []) if is_active_guest(g)]
         by_id = {str(g.get("guest_id") or ""): g for g in active_guests if g.get("guest_id")}
         by_name: dict[str, list[dict[str, Any]]] = {}
         for g in active_guests:

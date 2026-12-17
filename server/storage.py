@@ -96,11 +96,7 @@ VALID_STATUSES = {"todo", "running", "review", "done"}
 VALID_MODES = {"template_fill", "rule_clean", "archive"}
 VALID_ENGINES = {"gemini_cli", "agy"}
 VALID_PERSONAL_TYPES = {"todo", "idea", "note", "link"}
-DEFAULT_DISCUSSION_MODEL = "gemini-4-hydrogen-high"
-QUICK_RUNNER_ID = "__quick_runner__"
-QUICK_RUNNER_MAX_TASKS_PER_SESSION = 5
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
-SPREADSHEET_EXTS = {".xlsx", ".xlsm", ".xls"}
 
 DEFAULT_SHORT_TEMPLATES = [
     {"id": "tpl_summary", "name": "汇总", "content": "请汇总各分表数据，保留原格式与公式，核对关键合计后输出汇总表，并在总结中列出增减变化。"},
@@ -114,11 +110,6 @@ SEED_BOILERPLATE_PROMPTS = {
     "日常无需 AI 介入的事务（如签字、盖章、电话沟通）直接记在这里，点左侧复选框即可完成。",
     "无需 AI 介入的日常事务，完成后点右侧对勾图标即可归档至回收站。",
 }
-
-EXACT_DEPT_HEADERS = {"部门", "所属部门", "部局", "部门名称", "申报部门", "报名部门", "所在部门"}
-GENERIC_FILENAME_WORDS = (
-    "2026年度", "2026年", "2026", "红薯节", "报名汇总表", "报名表", "邀请名单", "名单", "统计表", "汇总表", "新", "修改版", "更新版"
-)
 
 def _now() -> datetime:
     return datetime.now().astimezone()

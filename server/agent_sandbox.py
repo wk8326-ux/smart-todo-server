@@ -27,6 +27,12 @@ import time
 from typing import Any
 
 from business_policy import capabilities
+from domains.schemas import (
+    extract_hotel_list,
+    extract_hotel_name_map,
+    is_active_guest,
+    summarize_guest_trips,
+)
 from tabular_reader import read_tables
 
 try:
@@ -143,33 +149,8 @@ def _mask_guest_dict(
             "has_trip_dates": bool(window.get("has_trip_dates")),
         })
     if trips_by_dir:
-        def _fmt_legs(legs: list[dict[str, Any]]) -> tuple[str, str, str, str]:
-            dates = [str(x.get("trip_date") or "").strip() for x in legs if str(x.get("trip_date") or "").strip()]
-            nos = [str(x.get("transport_no") or "").strip() for x in legs if str(x.get("transport_no") or "").strip()]
-            times = [str(x.get("trip_time") or x.get("eta") or "").strip() for x in legs if str(x.get("trip_time") or x.get("eta") or "").strip()]
-            routes = [str(x.get("route") or x.get("terminal") or "").strip() for x in legs if str(x.get("route") or x.get("terminal") or "").strip()]
-            return (dates[-1] if dates else ""), " / ".join(nos), " / ".join(times), " / ".join(routes)
-
-        arr_legs = [x for x in (trips_by_dir.get("arrival") or []) if str(x.get("status") or "active") != "cancelled"]
-        dep_legs = [x for x in (trips_by_dir.get("departure") or []) if str(x.get("status") or "active") != "cancelled"]
-        if arr_legs:
-            ad, af, at, ar = _fmt_legs(arr_legs)
-            item.update({"arr_date": ad, "arr_flight": af, "arr_time": at, "arr_route": ar})
-        if dep_legs:
-            dd, df, dt_s, dr = _fmt_legs(dep_legs)
-            item.update({"dep_date": dd, "dep_flight": df, "dep_time": dt_s, "dep_route": dr})
-        all_legs = []
-        for dir_lbl, legs in (("arrival", arr_legs), ("departure", dep_legs)):
-            for x in legs:
-                all_legs.append({
-                    "direction": dir_lbl,
-                    "date": str(x.get("trip_date") or "").strip(),
-                    "no": str(x.get("transport_no") or "").strip(),
-                    "time": str(x.get("trip_time") or x.get("eta") or "").strip(),
-                    "route": str(x.get("route") or x.get("terminal") or "").strip(),
-                })
-        if all_legs:
-            item["trips"] = all_legs
+        raw_legs = list(trips_by_dir.get("arrival") or []) + list(trips_by_dir.get("departure") or [])
+        item.update(summarize_guest_trips(raw_legs))
     return item
 
 
@@ -359,27 +340,10 @@ def execute_sandbox_data_script(
             board_cache["windows"] = (w, days)
         return board_cache["windows"]
 
-    def _hotel_name_map(b: dict[str, Any]) -> dict[str, str]:
-        hmap: dict[str, str] = {}
-        for h in (b.get("hotels_config") or b.get("hotels") or []):
-            if not isinstance(h, dict):
-                continue
-            hid = str(h.get("id") or h.get("hotel_id") or "").strip()
-            hname = str(h.get("name") or h.get("hotel_name") or "").strip()
-            if hid and hname:
-                hmap[hid] = hname
-        for r in (b.get("rooms") or []):
-            if isinstance(r, dict):
-                hid = str(r.get("hotel_id") or "").strip()
-                hname = str(r.get("hotel_name") or "").strip()
-                if hid and hname and hid not in hmap:
-                    hmap[hid] = hname
-        return hmap
-
     def get_guests(include_cancelled: bool = False) -> list[dict[str, Any]]:
         b = _get_board()
         windows, _ = _get_windows()
-        hmap = _hotel_name_map(b)
+        hmap = extract_hotel_name_map(b)
         trips_map: dict[str, dict[str, list[dict[str, Any]]]] = {}
         for tr in (b.get("trips") or []):
             gid = str(tr.get("guest_id") or "").strip()
@@ -389,9 +353,7 @@ def execute_sandbox_data_script(
             trips_map.setdefault(gid, {}).setdefault(d_key, []).append(tr)
         out: list[dict[str, Any]] = []
         for g in (b.get("guests") or []):
-            if str(g.get("status") or "active") != "active":
-                continue
-            if not include_cancelled and str(g.get("attendance_status") or "confirmed") == "cancelled":
+            if not is_active_guest(g, include_cancelled=include_cancelled):
                 continue
             gid = str(g.get("guest_id") or "")
             out.append(
@@ -411,17 +373,8 @@ def execute_sandbox_data_script(
             raise PermissionError("当前账号无权读取住宿数据（缺少 rooms.read）")
         b = _get_board()
         windows, timeline_days = _get_windows()
-        raw_hotels = b.get("hotels_config") or b.get("hotels") or []
         return {
-            "hotels": [
-                {
-                    "id": h.get("id") or h.get("hotel_id"),
-                    "name": h.get("name") or h.get("hotel_name"),
-                    "address": h.get("address") or "",
-                }
-                for h in raw_hotels
-                if isinstance(h, dict)
-            ],
+            "hotels": extract_hotel_list(b),
             "rooms": [
                 {
                     "room_id": r.get("room_id"),
