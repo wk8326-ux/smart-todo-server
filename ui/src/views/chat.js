@@ -303,6 +303,7 @@ export function renderChatView() {
                             remove_master_guest_tool: '汇总表权威移出',
                             get_module_summary: '模块态势摘要',
                             get_accommodation_context: '住宿库存核查',
+                            set_guest_room_preferences: '设置住宿偏好',
                             prepare_business_plan: '预演业务方案',
                             execute_business_plan: '执行业务方案',
                             list_logistics_exceptions: '异常与冲突排查',

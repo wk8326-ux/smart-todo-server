@@ -72,7 +72,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
-    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；住宿/接送机/餐食写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
     "  - 示例1（当日两段联程）：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00', arr_route='北京首都-哈尔滨 / 哈尔滨-黑河'\n"
     "  - 示例2（隔夜中转，首程 12-19 飞中转地、次程 12-20 抵活动地）：arr_date='2026-12-20', arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:25 / 12-20 08:00-10:25', arr_route='北京大兴-哈尔滨太平 / 哈尔滨太平-黑河'（按实际短日期写，不要写 (-1)）\n"
@@ -2565,6 +2565,18 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                     ]
             if can_rooms and (not compact_mode or room_by_gid.get(gid)):
                 item["room"] = room_by_gid.get(gid) or "待分房"
+            if can_rooms:
+                rpm = str(g.get("room_pref_mode") or "").strip()
+                rtp = str(g.get("room_type_pref") or "").strip()
+                rgid = str(g.get("room_group_id") or "").strip()
+                if rpm:
+                    item["room_pref_mode"] = rpm
+                if rtp:
+                    item["room_type_pref"] = rtp
+                if rgid:
+                    mates = [str(og.get("name") or "") for og in guests_all if str(og.get("room_group_id") or "").strip() == rgid and str(og.get("guest_id") or og.get("id") or "") != gid]
+                    if mates:
+                        item["roommates"] = mates
             if can_meals and str(g.get("diet_note") or "").strip():
                 item["diet_note"] = str(g.get("diet_note")).strip()
             out_guests.append(item)
@@ -3141,6 +3153,119 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "status": cr["status"],
             "affected_modules": cr["affected_modules"],
             "message": "已发布至右侧变更协同流，相关模块负责人可一键标记跟进。",
+        }
+
+    @agent.tool
+    def set_guest_room_preferences(
+        ctx: RunContext[WorkdeskAgentDeps],
+        items: list[dict[str, Any]],
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """批量设置人员的前置住宿偏好（同住绑定、必须单住、恢复默认、指定房型）。
+        - items 为列表，每项支持字段：
+          * guest_names: 人员姓名列表（如 ["胡世武", "王芳"] 或 ["赵国庆"]），也可传 guest_ids
+          * mode: "paired"（同住绑定，传 2 人及以上自动绑定为一体且免性别冲突）| "solo"（必须单住，入房自动锁余床）| "default"（切回默认/可拼房，同时解除同住）
+          * room_type_pref: 可选，""（不限）| "大床" | "标间" | "套房"（或项目已有房型名）
+          * unbind: 可选 bool，true 表示解除同住绑定
+        - 若未传 mode 但 guest_names 包含 2 人及以上且未传 unbind=true，自动按 mode="paired" 绑定同住。
+        - 示例：[{"guest_names": ["胡世武", "王芳"], "mode": "paired", "room_type_pref": "大床"}, {"guest_names": ["赵国庆"], "mode": "solo", "room_type_pref": "套房"}]
+        """
+        deps = ctx.deps
+        pid = _resolve_project_id(deps, project_id)
+        if not pid:
+            return {"error": "未指定项目，请先进入具体活动项目"}
+        if not deps.is_admin and deps.ai_access == "read":
+            return {"error": "当前账号 AI 权限为只读，无法修改住宿偏好"}
+        caps = business_policy.capabilities(deps.account, is_admin=deps.is_admin)["actions"]
+        if "rooms.assign" not in caps:
+            return {"error": "当前账号缺少住宿分配权限（rooms.assign），无法设置住宿偏好"}
+        if not isinstance(items, list) or not items:
+            return {"error": "items 不能为空，请提供至少一条住宿偏好设置"}
+
+        board = deps.storage.get_logistics_board(pid)
+        active_guests = [g for g in (board.get("guests") or []) if str(g.get("status") or "active") == "active"]
+        by_id = {str(g.get("guest_id") or ""): g for g in active_guests if g.get("guest_id")}
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        for g in active_guests:
+            nk = re.sub(r"\s+", "", str(g.get("name") or "")).lower()
+            if nk:
+                by_name.setdefault(nk, []).append(g)
+
+        results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for idx, it in enumerate(items):
+            if not isinstance(it, dict):
+                errors.append({"index": idx, "error": "条目格式无效"})
+                continue
+            raw_ids = [str(x).strip() for x in (it.get("guest_ids") or []) if str(x).strip()]
+            if it.get("guest_id"):
+                gid_s = str(it.get("guest_id")).strip()
+                if gid_s and gid_s not in raw_ids:
+                    raw_ids.insert(0, gid_s)
+            raw_names = [str(x).strip() for x in (it.get("guest_names") or []) if str(x).strip()]
+            if it.get("guest_name"):
+                gn_s = str(it.get("guest_name")).strip()
+                if gn_s and gn_s not in raw_names:
+                    raw_names.insert(0, gn_s)
+
+            resolved_ids: list[str] = []
+            resolved_names: list[str] = []
+            item_err = ""
+            for gid_i in raw_ids:
+                if gid_i in by_id:
+                    resolved_ids.append(gid_i)
+                    resolved_names.append(str(by_id[gid_i].get("name") or gid_i))
+                else:
+                    item_err = f"未找到 guest_id={gid_i}"
+                    break
+            if not item_err:
+                for nm in raw_names:
+                    nk = re.sub(r"\s+", "", nm).lower()
+                    hits = by_name.get(nk) or []
+                    if not hits:
+                        item_err = f"总表中未找到人员「{nm}」"
+                        break
+                    if len(hits) > 1:
+                        depts = " / ".join(f"{h.get('name')}({h.get('dept') or '无部门'}, id={h.get('guest_id')})" for h in hits)
+                        item_err = f"存在重名人员「{nm}」：{depts}，请传 guest_ids 精确指定"
+                        break
+                    gid_h = str(hits[0].get("guest_id") or "")
+                    if gid_h not in resolved_ids:
+                        resolved_ids.append(gid_h)
+                        resolved_names.append(str(hits[0].get("name") or nm))
+            if item_err or not resolved_ids:
+                errors.append({"index": idx, "names": raw_names, "error": item_err or "未提供有效人员"})
+                continue
+
+            mode = it.get("mode")
+            unbind = bool(it.get("unbind"))
+            if mode is None and not unbind and len(resolved_ids) >= 2:
+                mode = "paired"
+            payload: dict[str, Any] = {"guest_ids": resolved_ids}
+            if mode is not None:
+                payload["mode"] = str(mode).strip()
+            if unbind:
+                payload["unbind"] = True
+            if "room_type_pref" in it and it.get("room_type_pref") is not None:
+                payload["room_type_pref"] = str(it.get("room_type_pref") or "").strip()
+
+            try:
+                r_act = deps.storage.room_action(pid, "set_room_pref", payload)
+                results.append({
+                    "names": resolved_names,
+                    "guest_ids": resolved_ids,
+                    "mode": r_act.get("mode") or mode or "keep",
+                    "room_type_pref": r_act.get("room_type_pref") if "room_type_pref" in r_act else payload.get("room_type_pref"),
+                    "room_group_id": r_act.get("room_group_id") or "",
+                })
+            except Exception as exc:
+                errors.append({"index": idx, "names": resolved_names, "error": str(exc)})
+
+        return {
+            "ok": len(errors) == 0,
+            "updated_count": len(results),
+            "results": results,
+            "errors": errors,
         }
 
     @agent.tool

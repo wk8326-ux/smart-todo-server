@@ -6254,7 +6254,14 @@ document.addEventListener('click', async (ev) => {
           payload: { room_id: rid, guest_id: gid, from_day: pSelDay, check_cap: true },
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[tid] = res.structuredContent.logistics_board;
-        showToast(pSelDay ? `已自 ${pSelDay.slice(5)} 起调入本房（此前历史不动）` : '已调入房间', 'check');
+        const actRes = res?.structuredContent?.action_result || {};
+        if (actRes.soft_pref_warning) {
+          showToast(`已入房（房型偏好提醒：${actRes.soft_pref_warning}）`, 'alert');
+        } else if (Array.isArray(actRes.moved_guest_ids) && actRes.moved_guest_ids.length > 1) {
+          showToast(`同住组 ${actRes.moved_guest_ids.length} 人已整体入房`, 'check');
+        } else {
+          showToast(pSelDay ? `已自 ${pSelDay.slice(5)} 起调入本房（此前历史不动）` : '已调入房间', 'check');
+        }
         render();
       } catch (err) {
         showToast(err?.message || '调入失败', 'alert');
@@ -6414,6 +6421,129 @@ document.addEventListener('click', async (ev) => {
         render();
       } catch (err) {
         showToast(err?.message || '归入酒店失败', 'alert');
+      }
+      break;
+    }
+
+    case 'rm2-open-pref-modal': {
+      const tid = target.getAttribute('data-id');
+      const gid = target.getAttribute('data-gid');
+      if (!tid || !gid) return;
+      const board = state.logisticsBoards?.[tid];
+      const guests = Array.isArray(board?.guests) ? board.guests : [];
+      const g = guests.find((x) => x.guest_id === gid);
+      if (!g) return;
+      const grpId = String(g.room_group_id || '').trim();
+      const partnerIds = grpId
+        ? guests.filter((x) => x.guest_id !== gid && String(x.room_group_id || '').trim() === grpId).map((x) => x.guest_id)
+        : [];
+      const mode = g.room_pref_mode === 'solo'
+        ? 'solo'
+        : (g.room_pref_mode === 'paired' || partnerIds.length > 0 ? 'paired' : 'default');
+      state.roomStayModal = null;
+      state.roomPrefModal = {
+        taskId: tid,
+        guestId: gid,
+        mode,
+        roomTypePref: String(g.room_type_pref || '').trim(),
+        partnerIds,
+        search: '',
+      };
+      render();
+      break;
+    }
+
+    case 'rm2-close-pref-modal': {
+      state.roomPrefModal = null;
+      render();
+      break;
+    }
+
+    case 'rm2-pref-set-mode': {
+      if (!state.roomPrefModal) return;
+      const m = target.getAttribute('data-mode') || 'default';
+      state.roomPrefModal.mode = m;
+      render();
+      break;
+    }
+
+    case 'rm2-pref-set-type': {
+      if (!state.roomPrefModal) return;
+      state.roomPrefModal.roomTypePref = target.getAttribute('data-rt') || '';
+      render();
+      break;
+    }
+
+    case 'rm2-pref-toggle-partner': {
+      if (!state.roomPrefModal) return;
+      const pid = target.getAttribute('data-gid') || '';
+      if (!pid) return;
+      const cur = Array.isArray(state.roomPrefModal.partnerIds) ? [...state.roomPrefModal.partnerIds] : [];
+      const idx = cur.indexOf(pid);
+      if (idx >= 0) cur.splice(idx, 1);
+      else cur.push(pid);
+      state.roomPrefModal.partnerIds = cur;
+      state.roomPrefModal.mode = 'paired';
+      render();
+      break;
+    }
+
+    case 'rm2-save-pref-modal': {
+      const tid = target.getAttribute('data-id');
+      const gid = target.getAttribute('data-gid');
+      const pm = state.roomPrefModal;
+      if (!tid || !gid || !pm) return;
+      const mode = pm.mode || 'default';
+      const partnerIds = Array.isArray(pm.partnerIds) ? pm.partnerIds : [];
+      if (mode === 'paired' && partnerIds.length === 0) {
+        showToast('请至少选择 1 位同住人员', 'alert');
+        return;
+      }
+      const payload = {
+        guest_id: gid,
+        mode,
+        room_type_pref: pm.roomTypePref || '',
+      };
+      if (mode === 'paired') {
+        payload.guest_ids = [gid, ...partnerIds];
+      } else {
+        payload.unbind = true;
+      }
+      try {
+        const res = await callAppTool('app_logistics_room_action', {
+          task_id: tid,
+          action: 'set_room_pref',
+          payload,
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
+        state.roomPrefModal = null;
+        const lbl = mode === 'solo' ? '已设为必须单住' : (mode === 'paired' ? `已绑定 ${partnerIds.length + 1} 人同住` : '已更新住宿偏好');
+        showToast(pm.roomTypePref ? `${lbl}（偏好${pm.roomTypePref}）` : lbl, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '保存住宿偏好失败', 'alert');
+      }
+      break;
+    }
+
+    case 'rm2-reset-pref-modal': {
+      const tid = target.getAttribute('data-id');
+      const gid = target.getAttribute('data-gid');
+      if (!tid || !gid) return;
+      try {
+        const res = await callAppTool('app_logistics_room_action', {
+          task_id: tid,
+          action: 'set_room_pref',
+          payload: { guest_id: gid, mode: 'default', room_type_pref: '', unbind: true },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
+        state.roomPrefModal = null;
+        showToast('已恢复默认（可拼房）', 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '重置偏好失败', 'alert');
       }
       break;
     }
@@ -8489,7 +8619,7 @@ window.addEventListener('focus', () => {
   // Esc clears room selection cleanly when no modal is open
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (state.hotelConfigModal || state.roomPickerModal || state.roomFeeModal || state.modal) return;
+    if (state.hotelConfigModal || state.roomPickerModal || state.roomFeeModal || state.roomPrefModal || state.modal) return;
     const tid = state.activeProjectId;
     if (tid && state.activeView === 'project' && state.projectSubTab?.[tid] === 'rooms') {
       clearRm2Selection(tid);
@@ -8543,6 +8673,12 @@ window.addEventListener('focus', () => {
             payload: { room_id: targetRid, guest_id: gid, from_day: dSel, check_cap: true },
           });
           if (res?.structuredContent?.logistics_board) state.logisticsBoards[tid] = res.structuredContent.logistics_board;
+          const dActRes = res?.structuredContent?.action_result || {};
+          if (dActRes.soft_pref_warning) {
+            showToast(`已入房（房型偏好提醒：${dActRes.soft_pref_warning}）`, 'alert');
+          } else if (Array.isArray(dActRes.moved_guest_ids) && dActRes.moved_guest_ids.length > 1) {
+            showToast(`同住组 ${dActRes.moved_guest_ids.length} 人已整体入房`, 'check');
+          }
           render();
         } catch (err) {
           poolChip.classList.remove('is-dragging');
@@ -8602,6 +8738,7 @@ window.addEventListener('focus', () => {
       else if (kind === 'stay') state.roomStayModal = null;
       else if (kind === 'conflict') state.roomConflictModal = null;
       else if (kind === 'dayclose') state.roomDayCloseModal = null;
+      else if (kind === 'pref') state.roomPrefModal = null;
       render();
       return;
     }
@@ -8763,6 +8900,13 @@ window.addEventListener('focus', () => {
       state.roomPickerModal.query = el.value;
       render();
       const ref = document.getElementById('rm2PickerInput');
+      if (ref) { ref.focus(); ref.setSelectionRange(ref.value.length, ref.value.length); }
+      return;
+    }
+    if (el.id === 'rm2PrefPartnerSearch' && state.roomPrefModal) {
+      state.roomPrefModal.search = el.value;
+      render();
+      const ref = document.getElementById('rm2PrefPartnerSearch');
       if (ref) { ref.focus(); ref.setSelectionRange(ref.value.length, ref.value.length); }
       return;
     }
@@ -9181,7 +9325,12 @@ window.addEventListener('focus', () => {
           payload: { room_id: rid, guest_id: guestId, from_day: dropSelDay },
         });
         if (res?.structuredContent?.logistics_board) state.logisticsBoards[taskId] = res.structuredContent.logistics_board;
-        if (res?.structuredContent?.action_result?.moved_from_other && dropSelDay) {
+        const dropRes = res?.structuredContent?.action_result || {};
+        if (dropRes.soft_pref_warning) {
+          showToast(`已入房（房型偏好提醒：${dropRes.soft_pref_warning}）`, 'alert');
+        } else if (Array.isArray(dropRes.moved_guest_ids) && dropRes.moved_guest_ids.length > 1) {
+          showToast(`同住组 ${dropRes.moved_guest_ids.length} 人已整体入房`, 'check');
+        } else if (dropRes.moved_from_other && dropSelDay) {
           showToast(`已自 ${dropSelDay.slice(5)} 起换房（此前历史不动）`, 'check');
         }
         render();
@@ -9387,7 +9536,7 @@ document.addEventListener('keydown', (ev) => {
     if (!tid || sub === 'overview') return;
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
-    if (state.fieldReportModal || state.hotelConfigModal || state.roomStayModal || state.roomDayCloseModal || state.transferFleetModalOpen) return;
+    if (state.fieldReportModal || state.hotelConfigModal || state.roomStayModal || state.roomPrefModal || state.roomDayCloseModal || state.transferFleetModalOpen) return;
     _quietRefreshing = true;
     try {
       const res = await callAppTool('app_get_logistics_board', { task_id: tid, view: sub });
@@ -9790,6 +9939,7 @@ async function sendChatMessage(opts = {}) {
     get_module_summary: '查询模块态势',
     get_business_capabilities: '核对操作权限',
     get_accommodation_context: '核对住宿与房态',
+    set_guest_room_preferences: '设置住宿偏好',
     prepare_business_plan: '预演业务方案',
     execute_business_plan: '执行业务方案',
     upsert_master_guest_tool: '汇总表权威写入',

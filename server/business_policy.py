@@ -15,7 +15,7 @@ ACTION_LABELS = {
 }
 ROOM_ACTIONS = {
     'assign_guests_hotel': 'rooms.assign', 'assign_hotel_batch': 'rooms.assign',
-    'place_guest': 'rooms.assign', 'place_guest_stay': 'rooms.assign', 'rough_assign': 'rooms.assign',
+    'place_guest': 'rooms.assign', 'place_guest_stay': 'rooms.assign', 'rough_assign': 'rooms.assign', 'set_room_pref': 'rooms.assign',
     'swap_guests': 'rooms.move', 'split_stay': 'rooms.move', 'update_stay_dates': 'rooms.move',
     'align_stay_to_trip': 'rooms.move', 'remove_stay': 'rooms.move', 'remove_slot': 'rooms.move',
     'transfer_guest_hotel': 'rooms.move', 'repack_room_type': 'rooms.move',
