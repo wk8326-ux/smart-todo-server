@@ -1041,7 +1041,7 @@ export function renderMasterSubView(project) {
   const renderSeamCluster = (list, side) => {
     if (!list || list.length === 0) return '';
     return `<span class="mv-seam-plus-cluster ${side === 'left' ? 'is-left' : 'is-right'}">${list.map((seg) =>
-      `<button type="button" class="mv-seam-plus-btn" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" title="展开「${esc(seg.label)}」（${seg.cols.length} 列）" aria-label="展开${esc(seg.label)}">+</button>`
+      `<button type="button" class="mv-seam-plus-btn" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" title="点击展开「${esc(seg.label)}」（${seg.cols.length} 列）" aria-label="展开${esc(seg.label)}"><span class="mv-seam-plus-ico">+</span><span class="mv-seam-plus-lbl">${esc(seg.short || seg.label)}</span></button>`
     ).join('')}</span>`;
   };
 
@@ -1609,9 +1609,18 @@ export function renderMasterSubView(project) {
                       ${renderSeamCluster(leadingCollapsed, 'left')}
                       <div class="mv-bracket-wrap">
                         <span class="mv-bracket-arm-left"></span>
-                        <span class="mv-bracket-label">${esc(seg.label)}</span>
+                        <button
+                          type="button"
+                          class="mv-bracket-label-btn"
+                          data-action="master-toggle-col-group"
+                          data-group="${esc(seg.groupId)}"
+                          title="点击折叠「${esc(seg.label)}」"
+                          aria-label="折叠${esc(seg.label)}"
+                        >
+                          <span>${esc(seg.label)}</span>
+                          <span class="mv-bracket-caret" aria-hidden="true">▾</span>
+                        </button>
                         <span class="mv-bracket-arm-right"></span>
-                        <button type="button" class="mv-outline-toggle" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" aria-label="折叠${esc(seg.label)}">−</button>
                       </div>
                       ${renderSeamCluster(trailingCollapsed, 'right')}
                     </th>`;

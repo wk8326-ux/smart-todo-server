@@ -10783,7 +10783,7 @@ document.addEventListener('mouseout', (ev) => {
   }
 
   document.addEventListener('dragstart', (ev) => {
-    if (ev.target?.closest?.('.mv-th-filter-btn, .mv-cf-popover, .mv-outline-toggle, .mv-seam-plus-btn, .mv-level-btn')) {
+    if (ev.target?.closest?.('.mv-th-filter-btn, .mv-cf-popover, .mv-outline-toggle, .mv-bracket-label-btn, .mv-seam-plus-btn, .mv-level-btn')) {
       ev.preventDefault();
       return;
     }
@@ -10852,12 +10852,12 @@ document.addEventListener('mouseout', (ev) => {
       saveMasterColOrder(pid, next);
 
       if (fromGrp !== toGrp) {
-        const prevK = next[idx - 1];
-        const nextK = next[idx + 1];
-        if (toGrp && prevK && colMap[prevK] === toGrp && nextK && colMap[nextK] === toGrp) {
+        if (toGrp) {
           colMap[cur.id] = toGrp;
           cfg.colMap = colMap;
           saveMasterColGroupConfig(pid, cfg);
+          const grpObj = (cfg.groups || []).find((g) => g.id === toGrp);
+          showToast(`已归入「${grpObj?.label || toGrp}」分组`, 'check');
         } else if (fromGrp) {
           colMap[cur.id] = '';
           cfg.colMap = colMap;
@@ -10865,6 +10865,25 @@ document.addEventListener('mouseout', (ev) => {
           showToast('该列已拖出原分组成为独立列', 'check');
         }
       }
+      render();
+    } else if (cur.type === 'col' && tType === 'group') {
+      const targetGrpId = tId;
+      if (!targetGrpId) return;
+      const next = order.filter((k) => k !== cur.id);
+      const grpCols = next.filter((k) => colMap[k] === targetGrpId);
+      if (grpCols.length) {
+        const anchor = after ? grpCols[grpCols.length - 1] : grpCols[0];
+        const ti = next.indexOf(anchor);
+        if (ti >= 0) {
+          next.splice(after ? ti + 1 : ti, 0, cur.id);
+          saveMasterColOrder(pid, next);
+        }
+      }
+      colMap[cur.id] = targetGrpId;
+      cfg.colMap = colMap;
+      saveMasterColGroupConfig(pid, cfg);
+      const grpObj = (cfg.groups || []).find((g) => g.id === targetGrpId);
+      showToast(`已归入「${grpObj?.label || targetGrpId}」分组`, 'check');
       render();
     } else if (cur.type === 'group') {
       if (tType === 'group' && tId === cur.id) return;

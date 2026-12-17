@@ -605,3 +605,92 @@
   color: #b45309;
   border-color: rgba(217, 119, 6, 0.7);
 }
+
+/* ===== Clickable Group Title, Labeled Collapsed Pills & Opaque Sticky Ops Column ===== */
+.mv-bracket-label-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  margin: 0 4px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2, #cbd5e1);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.mv-bracket-label-btn:hover {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: var(--text-1, #f8fafc);
+}
+.mv-bracket-caret {
+  font-size: 10px;
+  opacity: 0.72;
+}
+.mv-seam-plus-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 8;
+}
+.mv-seam-plus-btn {
+  width: auto !important;
+  min-width: 22px;
+  height: 20px !important;
+  padding: 0 7px !important;
+  border-radius: 999px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px !important;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.mv-seam-plus-btn:hover {
+  background: rgba(245, 158, 11, 0.26);
+  border-color: rgba(245, 158, 11, 0.78);
+  color: #fef3c7;
+}
+.mv-seam-plus-ico {
+  font-weight: 700;
+  line-height: 1;
+}
+.mv-seam-plus-lbl {
+  line-height: 1;
+}
+
+/* Right sticky "操作" column: solid opaque background + crisp left divider & shadow */
+.master-full-table th.master-sticky-ops,
+.master-full-table td.master-sticky-ops {
+  position: sticky;
+  right: 0;
+  border-left: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  box-shadow: -10px 0 18px -8px rgba(0, 0, 0, 0.65);
+  padding-left: 14px;
+}
+.master-full-table thead tr.mv-outline-row th.master-sticky-ops,
+.master-full-table thead tr.mv-header-row th.master-sticky-ops {
+  background: var(--bg-elevated, #181a1f) !important;
+  z-index: 14 !important;
+}
+.master-full-table tbody td.master-sticky-ops {
+  background: var(--bg-card, #121418) !important;
+  z-index: 5 !important;
+}
+.master-full-table tbody tr:hover td.master-sticky-ops {
+  background: var(--bg-surface, #1c1f26) !important;
+}
+.master-full-table tfoot td.master-sticky-ops {
+  background: var(--bg-elevated, #181a1f) !important;
+  z-index: 8 !important;
+}
