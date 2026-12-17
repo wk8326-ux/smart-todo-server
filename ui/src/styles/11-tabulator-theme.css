@@ -1,4 +1,4 @@
-/* === Native Tabulator Theme (shared by Master, Trips, Sheet Drawer & Transfer Scatter) === */
+/* === Feishu Bitable-Style Tabulator Theme (5 built-in dark/light themes supported) === */
 
 .master-view .ws-content {
   display: flex;
@@ -28,9 +28,9 @@
   gap: 5px;
   height: 26px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-btn);
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
   color: var(--text-2);
   font-size: 12px;
   cursor: pointer;
@@ -46,11 +46,19 @@
   background: var(--accent-bg);
   border-color: var(--accent-border);
   color: var(--accent-text);
+  font-weight: 500;
+}
+
+.mv-group-pill .mv-gp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .mv-group-pill .mv-gp-cnt {
   font-size: 11px;
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 .mv-grid-hint {
@@ -59,13 +67,102 @@
   user-select: none;
 }
 
+/* Feishu active filter chips bar */
+.fs-filter-chips-bar {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.fs-chips-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fs-chips-prefix {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.fs-chips-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fs-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--text-1);
+  font-size: 12px;
+}
+
+.fs-fc-lbl {
+  color: var(--text-2);
+}
+
+.fs-fc-val {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.fs-fc-rm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.fs-fc-rm:hover {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+.fs-chips-clear {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fs-chips-clear:hover {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+/* Table wrappers & viewport heights */
 .master-table-wrap.is-tabulator-wrap,
 .trips-table-wrap.is-tabulator-wrap,
 .sheet-table-wrap.is-tabulator-wrap,
 .scatter-table-wrap.is-tabulator-wrap {
   overflow: hidden !important;
-  border: 1px solid var(--border) !important;
-  border-radius: var(--radius-lg, 10px);
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 8px;
   background: var(--bg-card);
 }
 
@@ -93,16 +190,16 @@
   min-height: 260px;
 }
 
-/* Core Tabulator shell (unified for all 4 grids) */
+/* Core Tabulator shell */
 .workdesk-tabulator.tabulator {
   background-color: var(--bg-card);
   border: none;
-  font-family: inherit;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Inter", sans-serif;
   font-size: 13px;
   color: var(--text-1);
 }
 
-/* Header */
+/* === Feishu Clean Single-Row Header === */
 .workdesk-tabulator.tabulator .tabulator-header {
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border-strong);
@@ -112,74 +209,435 @@
 
 .workdesk-tabulator.tabulator .tabulator-header .tabulator-col {
   background-color: var(--bg-surface);
-  border-right: 1px solid var(--hairline);
+  border-right: 1px solid var(--border);
+  transition: background-color 140ms ease;
+  position: relative;
 }
 
-.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-sortable:hover {
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col:hover {
   background-color: var(--bg-btn-hover);
   color: var(--text-1);
 }
 
-.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-col-group > .tabulator-col-content {
-  padding: 5px 8px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-3);
-  border-bottom: 1px solid var(--hairline);
-  background-color: var(--bg-elevated);
+/* Hide Tabulator built-in chunky sort triangle; we render crisp Feishu arrows */
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col .tabulator-col-sorter {
+  display: none !important;
 }
 
 .workdesk-tabulator.tabulator .tabulator-header .tabulator-col .tabulator-col-content {
-  padding: 7px 10px;
+  padding: 0 9px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+}
+
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col .tabulator-col-title-holder {
+  width: 100%;
 }
 
 .workdesk-tabulator.tabulator .tabulator-header .tabulator-col .tabulator-col-title {
+  width: 100%;
+  padding-right: 0 !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-sortable .tabulator-col-sorter .tabulator-arrow {
-  border-bottom-color: var(--text-3);
+/* Group band header (28px Feishu style with 2px colored top accent) */
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-col-group {
+  border-bottom: none;
 }
 
-.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort="ascending"] .tabulator-col-sorter .tabulator-arrow {
-  border-bottom-color: var(--accent);
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-col-group > .tabulator-col-content {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  background-color: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  border-top: 2px solid var(--fs-grp-color, var(--accent));
 }
 
-.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort="descending"] .tabulator-col-sorter .tabulator-arrow {
-  border-top-color: var(--accent);
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-col-group:hover > .tabulator-col-content {
+  background-color: var(--bg-elevated);
 }
 
-/* Header filter inputs */
-.workdesk-tabulator.tabulator .tabulator-header-filter {
-  margin-top: 5px;
+.fs-grp-band-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.workdesk-tabulator.tabulator .tabulator-header-filter input,
-.workdesk-tabulator.tabulator .tabulator-header-filter select {
-  width: 100%;
-  height: 26px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-input);
+.fs-grp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Active sorted / filtered column header */
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.fs-col-active {
+  background-color: var(--accent-bg);
+  color: var(--accent-text);
+}
+
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.fs-col-active::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-color: var(--accent);
+}
+
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.is-menu-open {
+  background-color: var(--bg-btn-hover);
   color: var(--text-1);
-  font-size: 12px;
-  outline: none;
-  transition: border-color 140ms ease;
 }
 
-.workdesk-tabulator.tabulator .tabulator-header-filter input::placeholder {
+/* Inside Feishu column header */
+.fs-th-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.fs-th-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fs-col-type-ico {
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.fs-th-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fs-th-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.fs-th-sort-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.fs-th-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background-color: var(--accent);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.fs-th-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--text-3);
+  opacity: 0;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col:hover .fs-th-trigger,
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.is-menu-open .fs-th-trigger,
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.fs-col-active .fs-th-trigger {
+  opacity: 1;
+}
+
+.fs-th-trigger:hover {
+  background: var(--bg-active);
+  color: var(--text-1);
+}
+
+/* Crisp column resize highlight */
+.workdesk-tabulator.tabulator .tabulator-col-resize-handle {
+  width: 6px;
+}
+
+.workdesk-tabulator.tabulator .tabulator-col-resize-handle:hover {
+  background: linear-gradient(to right, transparent 2px, var(--accent) 2px, var(--accent) 4px, transparent 4px);
+}
+
+/* === Feishu 4-in-1 Column Popover === */
+.fs-col-popover {
+  position: fixed;
+  z-index: 1200;
+  width: 268px;
+  background-color: var(--bg-popover);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow-float);
+  color: var(--text-1);
+  overflow: hidden;
+  animation: fsPopIn 130ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fsPopIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.fs-pop-section {
+  padding: 6px;
+}
+
+.fs-pop-divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.fs-pop-act {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.fs-pop-act:hover {
+  background: var(--bg-btn-hover);
+}
+
+.fs-pop-act.is-active {
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.fs-pop-hint {
+  font-size: 11px;
   color: var(--text-3);
 }
 
-.workdesk-tabulator.tabulator .tabulator-header-filter input:focus,
-.workdesk-tabulator.tabulator .tabulator-header-filter select:focus {
+.fs-pop-act.is-active .fs-pop-hint {
+  color: var(--accent-text);
+}
+
+.fs-pop-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 6px;
+}
+
+.fs-pop-sec-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.fs-pop-sec-cnt {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.fs-pop-search-wrap {
+  padding: 0 2px 6px;
+}
+
+.fs-pop-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font-size: 12px;
+  outline: none;
+}
+
+.fs-pop-search:focus {
   border-color: var(--accent);
 }
 
-/* Table body & rows */
+.fs-pop-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px 6px;
+}
+
+.fs-pop-qbtn {
+  flex: 1;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fs-pop-qbtn:hover {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+.fs-pop-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fs-pop-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border-radius: 6px;
+  padding: 0 4px 0 6px;
+  transition: background 110ms ease;
+}
+
+.fs-pop-opt-row:hover {
+  background: var(--bg-btn-hover);
+}
+
+.fs-pop-opt-row.is-checked {
+  background: var(--accent-bg);
+}
+
+.fs-pop-opt-lbl {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  cursor: pointer;
+}
+
+.fs-pop-opt-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-1);
+}
+
+.fs-pop-opt-txt.is-empty {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.fs-pop-opt-cnt {
+  font-size: 11px;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.fs-pop-only-btn {
+  opacity: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: var(--bg-btn);
+  color: var(--accent-text);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 110ms ease;
+}
+
+.fs-pop-opt-row:hover .fs-pop-only-btn {
+  opacity: 1;
+}
+
+.fs-pop-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+/* Custom Feishu Checkbox */
+.feishu-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 3.5px;
+  background-color: var(--bg-input);
+  cursor: pointer;
+  position: relative;
+  flex-shrink: 0;
+  transition: all 140ms ease;
+}
+
+.feishu-checkbox:hover {
+  border-color: var(--accent);
+}
+
+.feishu-checkbox:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.feishu-checkbox:checked::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 0.5px;
+  width: 4px;
+  height: 7.5px;
+  border: solid #ffffff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+
+/* === Table Body & Rows === */
 .workdesk-tabulator.tabulator .tabulator-tableholder {
   background-color: var(--bg-card);
 }
@@ -235,6 +693,10 @@
   background-color: var(--bg-surface);
 }
 
+.workdesk-tabulator.tabulator .tabulator-header .tabulator-col.tabulator-frozen.fs-col-active {
+  background-color: var(--accent-bg);
+}
+
 .workdesk-tabulator.tabulator .tabulator-row.tabulator-selectable:hover .tabulator-cell.tabulator-frozen {
   background-color: var(--bg-card-hover);
 }
@@ -242,13 +704,13 @@
 .workdesk-tabulator.tabulator .tabulator-col.tabulator-frozen-left,
 .workdesk-tabulator.tabulator .tabulator-cell.tabulator-frozen-left {
   border-right: 1px solid var(--border-strong);
-  box-shadow: 4px 0 10px rgba(0, 0, 0, 0.14);
+  box-shadow: 4px 0 10px rgba(0, 0, 0, 0.12);
 }
 
 .workdesk-tabulator.tabulator .tabulator-col.tabulator-frozen-right,
 .workdesk-tabulator.tabulator .tabulator-cell.tabulator-frozen-right {
   border-left: 1px solid var(--border-strong);
-  box-shadow: -4px 0 10px rgba(0, 0, 0, 0.14);
+  box-shadow: -4px 0 10px rgba(0, 0, 0, 0.12);
 }
 
 /* Editable cells */
@@ -394,21 +856,21 @@
   font-weight: 600;
 }
 
-/* Native list filter & editor dropdown popup */
+/* Native list editor dropdown popup (gender inline edit) */
 .tabulator-popup-container {
   background-color: var(--bg-popover) !important;
   border: 1px solid var(--border-strong) !important;
   border-radius: 8px !important;
   box-shadow: var(--shadow-float) !important;
   color: var(--text-1) !important;
-  z-index: 950 !important;
+  z-index: 1200 !important;
   padding: 4px !important;
 }
 
 .tabulator-edit-list {
   font-size: 12.5px;
   color: var(--text-1);
-  max-height: 260px;
+  max-height: 240px;
 }
 
 .tabulator-edit-list .tabulator-edit-list-item {
@@ -426,11 +888,6 @@
 .tabulator-edit-list .tabulator-edit-list-item.active {
   background-color: var(--accent-bg) !important;
   color: var(--accent-text) !important;
-}
-
-.tabulator-edit-list .tabulator-edit-list-placeholder {
-  color: var(--text-3);
-  padding: 8px 10px;
 }
 
 .mv-tab-empty {

@@ -107,6 +107,11 @@ export function renderSidebar() {
         >${KEBAB_SVG}</button>
         ${isMenuOpen ? `
           <div class="sb-thread-menu" role="menu">
+            ${!lanGuest ? `
+              <button type="button" class="sb-thread-menu-item" role="menuitem" data-action="chat-export-thread-traces" data-thread-id="${esc(tid)}">
+                ${icon('exportUp')}<span>导出日志</span>
+              </button>
+            ` : ''}
             <button type="button" class="sb-thread-menu-item" role="menuitem" data-action="chat-archive-thread" data-thread-id="${esc(tid)}">
               ${icon('archive')}<span>归档会话</span>
             </button>

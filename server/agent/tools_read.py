@@ -48,7 +48,8 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         limit: int = 30,
         project_id: str = "",
     ) -> dict[str, Any]:
-        """检索、统计或列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
+        """检索、单维度统计或定向列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
+        - 选型边界：定向查某几人、查单一异常名单或单维度 group_by 计数时用本工具；若需按部门/多维度交叉统计多项指标（如同时统计有效人数、缺航班、缺手机），请直接调 1 次 `run_data_script` 算全，禁止连调多次 `search_guests`。
         - status 可选: 'active'（默认，仅查在册人员，绝不混入已移出人员）或 'archived'（只读查询系统自带的已移出归档表，保留原去程/返程出票标注、移出原因与历史行程，适合统计“已出票未成行”人员）。
         - filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。
         - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行）。

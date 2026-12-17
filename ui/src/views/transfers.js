@@ -1163,6 +1163,7 @@ function renderScatterTable(projectId, model) {
       ${model.scatterItems.length === 0 ? `
         <div class="meta-caption" style="padding:14px 16px;">当前暂无零散或特殊例外人员</div>
       ` : `
+        <div id="scatterFilterChips" class="fs-filter-chips-bar" style="display:none;margin-bottom:8px;"></div>
         <div class="scatter-table-wrap is-tabulator-wrap">
           <div id="transferScatterTabulatorHost" class="workdesk-tabulator scatter-grid-host" data-pid="${esc(projectId)}"></div>
         </div>

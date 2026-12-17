@@ -126,7 +126,11 @@ def _mask_guest_dict(
         "is_staff": int(g.get("is_staff") or 0),
         "role": "工作人员" if int(g.get("is_staff") or 0) == 1 else "客户",
         "vip_level": str(g.get("vip_level") or ""),
+        "status": str(g.get("status") or "active"),
         "attendance_status": str(g.get("attendance_status") or "confirmed"),
+        "has_mobile": bool(str(g.get("mobile") or g.get("phone") or "").strip()),
+        "has_id_card": bool(str(g.get("id_card") or "").strip()),
+        "self_travel": bool(g.get("self_travel")),
         "source_note": _mask_pii_str(g.get("source_note") or ""),
         "extra_fields": safe_extra,
     }
@@ -151,6 +155,7 @@ def _mask_guest_dict(
     if trips_by_dir:
         raw_legs = list(trips_by_dir.get("arrival") or []) + list(trips_by_dir.get("departure") or [])
         item.update(summarize_guest_trips(raw_legs))
+    item["has_arr_trip"] = bool(str(item.get("arr_flight") or "").strip() or item["self_travel"])
     return item
 
 

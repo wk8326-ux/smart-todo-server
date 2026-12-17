@@ -131,16 +131,34 @@ def system_routes(bridge: Any) -> list[Route]:
             limit_tr = 100
         status_tr = str(qs.get("status") or "all").strip()
         fmt_tr = str(qs.get("format") or "json").strip().lower()
-        report = bridge._chat_store.get_agent_observability_report(days=days_tr, status=status_tr, limit=limit_tr)
+        tid_tr = str(qs.get("thread_id") or "").strip()
+        report = bridge._chat_store.get_agent_observability_report(
+            days=days_tr,
+            status=status_tr,
+            limit=limit_tr,
+            thread_id=tid_tr,
+        )
         if fmt_tr == "jsonl":
-            lines = [json.dumps(t, ensure_ascii=False) for t in (report.get("turns") or [])]
+            lines: list[str] = []
+            if tid_tr:
+                lines.append(json.dumps({
+                    "record_type": "thread_context",
+                    "thread_id": tid_tr,
+                    "thread": report.get("thread"),
+                    "summary": report.get("summary"),
+                    "messages": report.get("messages") or [],
+                }, ensure_ascii=False))
+            for t in (report.get("turns") or []):
+                lines.append(json.dumps({"record_type": "turn", **t} if tid_tr else t, ensure_ascii=False))
             body_bytes = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+            safe_tid = re.sub(r"[^a-zA-Z0-9_-]", "", tid_tr)[:40]
+            fname = f"agent_trace_{safe_tid}.jsonl" if safe_tid else "agent_traces.jsonl"
             return bytes_resp(
                 bridge,
                 body_bytes,
                 "application/x-ndjson; charset=utf-8",
                 status=200,
-                extra_headers={"Content-Disposition": 'attachment; filename="agent_traces.jsonl"'},
+                extra_headers={"Content-Disposition": f'attachment; filename="{fname}"'},
             )
         return json_resp(bridge, {"ok": True, **report}, status=200)
 

@@ -301,3 +301,86 @@ def test_web_bridge_project_context_non_empty():
         assert "沙箱数据加工测试项目" in ctx_text
         assert "总人数 3" in ctx_text
         assert "可用技能库" in ctx_text
+
+
+def test_sandbox_guest_boolean_flags_and_single_thread_trace_export():
+    if not (HAS_MONTY and HAS_PYDANTIC_AI):
+        return
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_sandbox_project(st)
+        # Add one guest missing mobile, id_card, and flight
+        st.logistics.upsert_master_guest(
+            pid,
+            {"name": "缺项嘉宾", "dept": "测试部", "gender": "男", "is_staff": 0},
+        )
+        # Add arrival flight to 胡世武
+        board = st.get_logistics_board(pid)
+        hu = next(g for g in board["guests"] if g["name"] == "胡世武")
+        st.logistics.upsert_master_guest(
+            pid,
+            {"guest_id": hu["guest_id"], "arr_date": "2026-12-24", "arr_flight": "CA1234"},
+        )
+
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="project", project_id=pid, title="统计测试会话")
+        cs.add_message(thr["thread_id"], owner_account_id="admin1", role="user", content="按部门统计有效人数、缺航班、缺手机")
+        cs.add_message(thr["thread_id"], owner_account_id="admin1", role="assistant", content="统计完成。")
+        turn_id = "turn_test_001"
+        cs.record_turn_log(
+            turn_id=turn_id,
+            thread_id=thr["thread_id"],
+            account_id="admin1",
+            project_id=pid,
+            user_prompt_preview="按部门统计有效人数、缺航班、缺手机",
+            model="test-model",
+            effort="balanced",
+            tool_names=["run_data_script"],
+            input_tokens=1000,
+            output_tokens=200,
+            latency_ms=1234,
+            status="done",
+        )
+        cs.record_tool_trace(
+            thread_id=thr["thread_id"],
+            turn_id=turn_id,
+            account_id="admin1",
+            project_id=pid,
+            tool_name="run_data_script",
+            args_preview="dept_stats",
+            result_bytes=256,
+            latency_ms=35,
+            is_error=False,
+        )
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            thread_id=thr["thread_id"],
+        )
+        ctx = SimpleNamespace(deps=deps)
+        run_fn = _WORKDESK_AGENT._function_toolset.tools["run_data_script"].function
+        out = run_fn(
+            ctx,
+            code="""
+gs = get_guests()
+{g["name"]: {"has_mobile": g["has_mobile"], "has_id_card": g["has_id_card"], "has_arr_trip": g["has_arr_trip"], "status": g["status"], "has_raw_mobile": "mobile" in g} for g in gs}
+""",
+        )
+        assert out["ok"] is True, out
+        res = out["result"]
+        assert res["胡世武"] == {"has_mobile": True, "has_id_card": True, "has_arr_trip": True, "status": "active", "has_raw_mobile": False}
+        assert res["缺项嘉宾"] == {"has_mobile": False, "has_id_card": False, "has_arr_trip": False, "status": "active", "has_raw_mobile": False}
+
+        # Single-thread trace report includes thread context & messages
+        report = cs.get_agent_observability_report(days=30, limit=50, thread_id=thr["thread_id"])
+        assert report["thread"]["thread_id"] == thr["thread_id"]
+        assert report["thread"]["title"] == "统计测试会话"
+        assert len(report["messages"]) == 2
+        assert len(report["turns"]) == 1
+        assert report["turns"][0]["tool_traces"][0]["tool_name"] == "run_data_script"

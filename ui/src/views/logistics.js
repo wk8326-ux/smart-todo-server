@@ -2702,6 +2702,7 @@ export function renderLogisticsSubView(project, activeTab) {
         `;
       })()}
 
+      <div id="tripsFilterChips" class="fs-filter-chips-bar" style="display:none;margin-bottom:8px;"></div>
       <div class="trips-table-wrap is-tabulator-wrap" style="${tripsMode === 'cards' ? 'display:none;' : ''}">
         <div id="tripsTabulatorHost" class="workdesk-tabulator trips-grid-host" data-pid="${esc(project.id)}" data-dir="${esc(dir)}"></div>
       </div>

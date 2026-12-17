@@ -1,7 +1,7 @@
 /**
- * Master Table powered by native Tabulator (virtual scroll, column groups,
- * native header sorting/filtering, frozen name/ops columns, resizable & movable
- * columns, bottom summary bar, and double-click inline editing).
+ * Master Table powered by Tabulator + Feishu Bitable-style single-row headers,
+ * 4-in-1 multi-select checkbox filter popover, colored group bands, frozen name
+ * & 46px vertical-dots ops menu, virtual scroll, and double-click inline editing.
  */
 import { TabulatorFull as Tabulator } from 'tabulator-tables';
 import {
@@ -12,6 +12,7 @@ import {
   resetMasterColWidths,
   saveMasterColOrder,
   saveMasterColWidth,
+  saveMasterHiddenCols,
   state,
 } from '../state.js';
 import {
@@ -19,24 +20,54 @@ import {
   formatTripCell,
 } from './master_data.js';
 import {
-  closeRowActionMenu,
+  closeAllGridPopovers,
   countFilledBottomCalc,
+  createFeishuGridController,
   ICON_MORE_VERTICAL,
-  listHeaderFilterFunc,
-  makeListHeaderFilterParams,
+  makeFeishuHeaderTitleFormatter,
   openRowActionMenu,
   zhSorter,
 } from './tabulator_base.js';
 
-// --- Active Tabulator instance & state preservation across full renders ---
+const GROUP_COLORS = {
+  basic: '#3370FF',
+  trips: '#00B42A',
+  logistics: '#FF7D00',
+};
+const FALLBACK_GRP_COLORS = ['#722ED1', '#14C9C9', '#F53F3F', '#3370FF'];
+
+const FIELD_ICON_TYPE = {
+  name: 'person',
+  dept: 'select',
+  gender: 'select',
+  mobile: 'phone',
+  id_card: 'number',
+  is_staff: 'tag',
+  vip_level: 'tag',
+  inviter: 'person',
+  arr_date: 'date',
+  arr_flight: 'flight',
+  arr_time: 'clock',
+  dep_date: 'date',
+  dep_flight: 'flight',
+  dep_time: 'clock',
+  hotel: 'hotel',
+  diet: 'tag',
+  note: 'text',
+};
+
 let _activeGrid = null;
 const _preservedViewByProject = new Map();
 
-function buildColumnDefs(dataset, opts) {
+function getGroupColor(gid, idx = 0) {
+  return GROUP_COLORS[gid] || FALLBACK_GRP_COLORS[idx % FALLBACK_GRP_COLORS.length];
+}
+
+function buildColumnDefs(dataset, opts, ctrl) {
   const { pid, visibleCols, activeGroups } = dataset;
-  const { canEditMaster, canRemoveMaster, headerFilterOpen } = opts;
+  const { canEditMaster, canRemoveMaster } = opts;
   const savedWidths = getMasterColWidths(pid);
-  const groupById = new Map(activeGroups.map((g) => [g.id, g]));
+  const groupById = new Map(activeGroups.map((g, i) => [g.id, { ...g, color: getGroupColor(g.id, i) }]));
 
   const isCellEditable = (cell) => {
     if (!canEditMaster) return false;
@@ -51,10 +82,10 @@ function buildColumnDefs(dataset, opts) {
     width: savedWidths.name || 138,
     minWidth: 100,
     resizable: true,
+    headerSort: false,
     sorter: zhSorter,
-    headerFilter: headerFilterOpen ? 'input' : false,
-    headerFilterPlaceholder: '筛姓名…',
-    headerFilterLiveFilter: true,
+    titleFormatter: makeFeishuHeaderTitleFormatter('姓名', 'person', (f) => ctrl.getHeaderState(f)),
+    headerClick: (ev, col) => ctrl.onHeaderClick(ev, col),
     bottomCalc: (values) => `共 ${values.length} 人`,
     formatter: (cell) => {
       const d = cell.getRow().getData();
@@ -64,13 +95,17 @@ function buildColumnDefs(dataset, opts) {
   };
 
   const buildDataCol = (col) => {
+    const fType = FIELD_ICON_TYPE[col.key] || 'text';
     const def = {
       title: col.label,
       field: col.key,
       width: savedWidths[col.key] || col.width || 128,
       minWidth: 72,
       resizable: true,
+      headerSort: false,
       sorter: zhSorter,
+      titleFormatter: makeFeishuHeaderTitleFormatter(col.label, fType, (f) => ctrl.getHeaderState(f)),
+      headerClick: (ev, c) => ctrl.onHeaderClick(ev, c),
       cssClass: col.tabular ? 'tabular' : '',
       bottomCalc: countFilledBottomCalc,
       tooltip: (e, cell) => {
@@ -78,19 +113,6 @@ function buildColumnDefs(dataset, opts) {
         return v.length > 14 ? v : false;
       },
     };
-
-    if (headerFilterOpen) {
-      if (col.filterKind === 'list') {
-        def.headerFilter = 'list';
-        def.headerFilterParams = makeListHeaderFilterParams();
-        def.headerFilterFunc = listHeaderFilterFunc;
-        def.headerFilterPlaceholder = '多选筛选…';
-      } else {
-        def.headerFilter = 'input';
-        def.headerFilterPlaceholder = '筛选…';
-        def.headerFilterLiveFilter = true;
-      }
-    }
 
     if (col.editable === 'input') {
       def.editor = 'input';
@@ -103,7 +125,6 @@ function buildColumnDefs(dataset, opts) {
       def.cssClass = `${def.cssClass} mv-editable-cell`.trim();
     }
 
-    // Custom display formatters preserving domain visual cues
     if (col.key === 'mobile') {
       def.formatter = (cell) => {
         const v = String(cell.getValue() || '').trim();
@@ -149,7 +170,6 @@ function buildColumnDefs(dataset, opts) {
     return def;
   };
 
-  // Assemble native Tabulator column groups from contiguous visible columns
   const middleDefs = [];
   for (const col of visibleCols) {
     const colDef = buildDataCol(col);
@@ -160,10 +180,12 @@ function buildColumnDefs(dataset, opts) {
         prev.columns.push(colDef);
       } else {
         const grp = groupById.get(gid);
+        const gColor = grp?.color || '#3370FF';
         middleDefs.push({
           title: grp?.label || gid,
           _groupId: gid,
-          headerHozAlign: 'center',
+          headerHozAlign: 'left',
+          titleFormatter: () => `<span class="fs-grp-band-title"><span class="fs-grp-dot" style="background:${gColor}"></span><span>${esc(grp?.label || gid)}</span></span>`,
           columns: [colDef],
         });
       }
@@ -281,8 +303,7 @@ async function persistInlineCellEdit(pid, cell, callbacks) {
   };
 
   if (field.startsWith('extra:')) {
-    const extraName = field.slice(6);
-    payloadGuest.extra_fields[extraName] = newVal;
+    payloadGuest.extra_fields[field.slice(6)] = newVal;
   } else if (field === 'dept') {
     payloadGuest.dept = newVal;
   } else if (field === 'gender') {
@@ -333,28 +354,17 @@ async function persistInlineCellEdit(pid, cell, callbacks) {
       return;
     }
     callbacks?.showToast?.('已保存', 'check');
-    // Refresh row metadata & toolbar counters in-place without destroying the grid
     const proj = (state.tasks || []).find((t) => t.id === pid) || { id: pid };
     const refreshed = buildMasterDataset(proj);
     syncToolbarCountersInPlace(refreshed);
+    _activeGrid?.ctrl?.updateRows(refreshed.rows);
     const updatedRow = refreshed.rows.find((r) => r.id === rowData.id);
-    if (updatedRow) {
-      cell.getRow().update(updatedRow);
-    }
+    if (updatedRow) cell.getRow().update(updatedRow);
   } catch (err) {
     cellEl?.classList.remove('is-cell-saving');
     cell.restoreOldValue();
     callbacks?.showToast?.(`网络异常：${err?.message || '保存失败'}`, 'warn');
   }
-}
-
-function updateClearFilterButton(table) {
-  const btn = document.getElementById('masterClearHdrFilterBtn');
-  if (!btn || !table) return;
-  const cnt = (table.getHeaderFilters() || []).length;
-  btn.style.display = cnt > 0 ? '' : 'none';
-  const lbl = btn.querySelector('.mv-clr-cnt');
-  if (lbl) lbl.textContent = cnt > 0 ? `(${cnt})` : '';
 }
 
 function syncToolbarCountersInPlace(dataset) {
@@ -370,23 +380,31 @@ function syncToolbarCountersInPlace(dataset) {
   }
 }
 
+function applyGroupBandColors(host, activeGroups) {
+  if (!host) return;
+  const colorByLabel = new Map(activeGroups.map((g, i) => [g.label, getGroupColor(g.id, i)]));
+  host.querySelectorAll('.tabulator-col.tabulator-col-group').forEach((el) => {
+    const txt = (el.querySelector('.fs-grp-band-title')?.textContent || '').trim();
+    const color = colorByLabel.get(txt);
+    if (color) el.style.setProperty('--fs-grp-color', color);
+  });
+}
+
 function captureGridViewState() {
   if (!_activeGrid?.table || !_activeGrid?.pid) return;
   try {
     const holder = _activeGrid.el?.querySelector('.tabulator-tableholder');
-    const sorters = (_activeGrid.table.getSorters() || []).map((s) => ({ column: s.field, dir: s.dir }));
-    const headerFilters = (_activeGrid.table.getHeaderFilters() || []).map((f) => ({ field: f.field, value: f.value }));
+    const snap = _activeGrid.ctrl?.getSnapshot() || {};
     _preservedViewByProject.set(_activeGrid.pid, {
       scrollTop: holder ? holder.scrollTop : 0,
       scrollLeft: holder ? holder.scrollLeft : 0,
-      sorters,
-      headerFilters,
+      feishuSnap: snap,
     });
   } catch {}
 }
 
 export function destroyMasterGrid() {
-  closeRowActionMenu();
+  closeAllGridPopovers();
   if (!_activeGrid) return;
   captureGridViewState();
   try {
@@ -405,25 +423,41 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
   const dataset = buildMasterDataset(project);
   const canEditMaster = hasBusinessAction('master.update');
   const canRemoveMaster = hasBusinessAction('master.remove');
-  const headerFilterOpen = state.masterHeaderFilterOpen !== false;
-  const colSig = `${dataset.visibleCols.map((c) => `${c.key}:${c.group || ''}`).join('|')}|hf:${headerFilterOpen}|ed:${canEditMaster}|rm:${canRemoveMaster}`;
+  const colSig = `${dataset.visibleCols.map((c) => `${c.key}:${c.group || ''}`).join('|')}|ed:${canEditMaster}|rm:${canRemoveMaster}`;
+  const colMeta = [
+    { field: 'name', label: '姓名', hideable: false },
+    ...dataset.visibleCols.map((c) => ({ field: c.key, label: c.label, hideable: true })),
+  ];
 
-  // Reuse live instance if DOM node wasn't replaced
   if (_activeGrid && _activeGrid.el === host && _activeGrid.pid === project.id) {
     if (_activeGrid.colSig !== colSig) {
       _activeGrid.colSig = colSig;
-      _activeGrid.table.setColumns(buildColumnDefs(dataset, { canEditMaster, canRemoveMaster, headerFilterOpen }));
+      _activeGrid.table.setColumns(buildColumnDefs(dataset, { canEditMaster, canRemoveMaster }, _activeGrid.ctrl));
+      applyGroupBandColors(host, dataset.activeGroups);
     }
     _activeGrid.table.replaceData(dataset.rows);
-    updateClearFilterButton(_activeGrid.table);
+    _activeGrid.ctrl.bindTable(_activeGrid.table, dataset.rows, colMeta);
     return;
   }
 
-  // Otherwise capture old scroll/sort/filter state, destroy old instance, and mount cleanly
   destroyMasterGrid();
 
   const preserved = _preservedViewByProject.get(project.id) || null;
-  const columns = buildColumnDefs(dataset, { canEditMaster, canRemoveMaster, headerFilterOpen });
+  const ctrl = createFeishuGridController({
+    scopeKey: `master:${project.id}`,
+    filterChipsHostId: 'masterFilterChips',
+    onHideColumn: (field) => {
+      const cur = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
+      cur.add(field);
+      saveMasterHiddenCols(Array.from(cur));
+      callbacks?.onRerender?.();
+    },
+  });
+  if (preserved?.feishuSnap) {
+    ctrl.restoreSnapshot(preserved.feishuSnap);
+  }
+
+  const columns = buildColumnDefs(dataset, { canEditMaster, canRemoveMaster }, ctrl);
 
   const table = new Tabulator(host, {
     data: dataset.rows,
@@ -436,9 +470,7 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
     renderVerticalBuffer: 320,
     movableColumns: true,
     editTriggerEvent: 'dblclick',
-    columnDefaults: {
-      headerTooltip: true,
-    },
+    columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">当前筛选条件下无匹配人员</div>',
     rowFormatter: (row) => {
       const d = row.getData();
@@ -450,31 +482,17 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
   });
 
   table.on('tableBuilt', () => {
+    applyGroupBandColors(host, dataset.activeGroups);
+    ctrl.bindTable(table, dataset.rows, colMeta);
     if (preserved) {
-      try {
-        if (preserved.headerFilters?.length && headerFilterOpen) {
-          for (const hf of preserved.headerFilters) {
-            if (table.getColumn(hf.field)) table.setHeaderFilterValue(hf.field, hf.value);
-          }
+      requestAnimationFrame(() => {
+        const holder = host.querySelector('.tabulator-tableholder');
+        if (holder) {
+          holder.scrollTop = preserved.scrollTop || 0;
+          holder.scrollLeft = preserved.scrollLeft || 0;
         }
-        if (preserved.sorters?.length) {
-          const validSorters = preserved.sorters.filter((s) => table.getColumn(s.column));
-          if (validSorters.length) table.setSort(validSorters);
-        }
-        requestAnimationFrame(() => {
-          const holder = host.querySelector('.tabulator-tableholder');
-          if (holder) {
-            holder.scrollTop = preserved.scrollTop || 0;
-            holder.scrollLeft = preserved.scrollLeft || 0;
-          }
-        });
-      } catch {}
+      });
     }
-    updateClearFilterButton(table);
-  });
-
-  table.on('dataFiltered', () => {
-    updateClearFilterButton(table);
   });
 
   table.on('columnResized', (column) => {
@@ -499,18 +517,9 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
     persistInlineCellEdit(project.id, cell, callbacks);
   });
 
-  _activeGrid = {
-    pid: project.id,
-    el: host,
-    table,
-    colSig,
-  };
+  _activeGrid = { pid: project.id, el: host, table, colSig, ctrl };
 }
 
-/**
- * In-place data refresh for search input & triage filter clicks (zero full DOM rebuild,
- * preserves IME composition, input focus, scroll position and active header filters).
- */
 export function updateMasterGridInPlace(project) {
   if (!_activeGrid || !_activeGrid.table || !project?.id || _activeGrid.pid !== project.id) {
     return false;
@@ -520,8 +529,7 @@ export function updateMasterGridInPlace(project) {
   const dataset = buildMasterDataset(project);
   syncToolbarCountersInPlace(dataset);
   _activeGrid.table.replaceData(dataset.rows);
-  updateClearFilterButton(_activeGrid.table);
-  // Keep mobile clear button synced
+  _activeGrid.ctrl.updateRows(dataset.rows);
   const searchBox = document.querySelector('.mv-triage-bar .search-box');
   if (searchBox) {
     const q = String(state.masterSearch?.[project.id] || '');
@@ -532,13 +540,10 @@ export function updateMasterGridInPlace(project) {
 }
 
 export function clearMasterGridHeaderFilters() {
-  if (_activeGrid?.table) {
-    _activeGrid.table.clearHeaderFilter();
-    updateClearFilterButton(_activeGrid.table);
-  }
+  _activeGrid?.ctrl?.clearAllFilters();
   if (_activeGrid?.pid && _preservedViewByProject.has(_activeGrid.pid)) {
     const prev = _preservedViewByProject.get(_activeGrid.pid);
-    if (prev) prev.headerFilters = [];
+    if (prev?.feishuSnap) prev.feishuSnap.filters = {};
   }
 }
 

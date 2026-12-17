@@ -255,16 +255,31 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         code: str,
         project_id: str = "",
     ) -> dict[str, Any]:
-        """在 Monty 安全只读沙箱中执行 Python 数据分析、交叉核对与自定义报表导出（绝不修改业务数据库，支持 math/collections/datetime/json/re，限时 8 秒）。
-        沙箱内置以下受控外部函数（已自动做 RBAC 权限校验与手机号/证件号脱敏）：
-        - get_guests(include_cancelled=False) -> list[dict]（含姓名/部门/性别/属性/住宿偏好/行程日期与航班/入住离店窗）
-        - get_rooms_data() -> dict（hotels/rooms/room_stays/windows/timeline_days）
-        - get_transfers_and_meals() -> dict（transfers/meals）
-        - read_attachment_table(filename="", sheet="", limit=2000) -> dict（读取本对话含历史消息上传的表格附件：headers/rows/records/sheets）
-        - read_reference_table(table_name="", sheet="", limit=2000) -> dict（读取项目已关联的参考表，自动脱敏 PII：headers/rows/records/available_tables）
-        - save_excel(filename, sheets) -> dict（生成带样式的 .xlsx 并自动推送前端下载卡片！sheets 元素为 {"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}）
-        - save_text(filename, content, fmt="md") -> dict（导出 md/txt/csv 并推送下载卡片）
-        脚本最后一个表达式的值将作为 result 返回（请返回精简统计摘要与 download_url，勿把几百行原始明细直接作为 result 返回）。"""
+        """在 Monty 安全只读沙箱中执行 Python 数据分析、多维交叉核对与自定义报表导出（不修改业务库，限时 8 秒）。
+        【何时优先用】凡需要按多维度分组统计（如按部门统计有效人数/缺航班/缺手机）、跨表核对、读附件/参考表或导出复杂 Excel，直接一次调用本工具算全；严禁先单独跑一次脚本打印字段再重跑，也严禁算完后再调 `search_guests` 逐项复核！
+        【语法红线】仅支持标准 `import collections, math, datetime, json, re`；严禁使用 `__import__`、`open`、`os`、`sys`、`pathlib`。
+        【内置外部函数与精确字段（已自动 RBAC 鉴权与 PII 脱敏）】
+        - `get_guests(include_cancelled=False) -> list[dict]`，每条记录已直接包含完整字段：
+          `guest_id, name, dept, gender, is_staff(0/1), role('客户'/'工作人员'), vip_level, status('active'/'archived'), attendance_status('confirmed'/'cancelled'), has_mobile(bool), has_id_card(bool), self_travel(bool), has_arr_trip(bool), source_note, extra_fields(dict), assigned_hotel_id, assigned_hotel_name, room_pref_mode, room_group_id, room_type_pref, diet_note, check_in, check_out, nights, has_trip_dates(bool), arr_date, arr_flight, arr_time, arr_route, dep_date, dep_flight, dep_time, dep_route`。
+        - `get_rooms_data() -> dict`：`hotels / rooms / room_stays / windows / timeline_days`。
+        - `get_transfers_and_meals() -> dict`：`transfers / meals`。
+        - `read_attachment_table(filename="", sheet="", limit=2000) -> dict`：读取本对话（含历史消息）上传的表格附件，返回 `headers / rows / records / sheets`。
+        - `read_reference_table(table_name="", sheet="", limit=2000) -> dict`：读取项目参考表（自动脱敏），返回 `headers / rows / records / available_tables`。
+        - `save_excel(filename, sheets) -> dict`：生成带样式 .xlsx 并推送下载卡片；`sheets` 元素为 `{"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}`。
+        - `save_text(filename, content, fmt="md") -> dict`：导出 md/txt/csv 并推送下载卡片。
+        【一步到位范例（按部门统计有效人数/缺去程航班/缺手机）】
+        ```python
+        import collections
+        gs = get_guests(include_cancelled=False)
+        stat = collections.defaultdict(lambda: {"total": 0, "no_trip": 0, "no_mobile": 0})
+        for g in gs:
+            d = g["dept"] or "未填部门"
+            stat[d]["total"] += 1
+            stat[d]["no_trip"] += int(not g["has_arr_trip"])
+            stat[d]["no_mobile"] += int(not g["has_mobile"])
+        {"active_total": len(gs), "by_dept": dict(stat)}
+        ```
+        脚本最后一个表达式的值作为 `result` 返回（仅返回精简聚合结果与 `download_url`，勿直接返回数百行原始明细）。"""
         deps = ctx.deps
         pid, err = _resolve_project_id(deps, project_id)
         if err and not _collect_thread_attachments(deps):

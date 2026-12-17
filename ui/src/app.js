@@ -8,7 +8,7 @@ import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, 
 import { clearMasterGridHeaderFilters, destroyMasterGrid, mountOrUpdateMasterGrid, resetMasterGridLayout, updateMasterGridInPlace } from './views/master_grid.js';
 import { clearTripsGridHeaderFilters, destroyTripsGrid, mountOrUpdateTripsGrid, updateTripsGridInPlace } from './views/trips_grid.js';
 import { destroySheetDrawerGrid, destroyTransferScatterGrid, mountOrUpdateSheetDrawerGrid, mountOrUpdateTransferScatterGrid, updateSheetDrawerGridInPlace } from './views/extra_grids.js';
-import { closeRowActionMenu } from './views/tabulator_base.js';
+import { closeAllGridPopovers } from './views/tabulator_base.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
@@ -204,7 +204,7 @@ window.addEventListener('scroll', hideTip, true);
 /* Core Render */
 function render() {
   hideTip();
-  closeRowActionMenu();
+  closeAllGridPopovers();
   const root = document.getElementById('appRoot');
   if (!root) return;
   if (state.isStandaloneWeb && !state.auth?.loaded) {
@@ -318,6 +318,7 @@ function render() {
   if (activeProj && activeSub === 'master' && document.getElementById('masterTabulatorHost')) {
     mountOrUpdateMasterGrid(activeProj, {
       showToast,
+      onRerender: () => render(),
       onNeedsReview: async (pid) => {
         state.collabDrawer = { open: true, projectId: pid };
         await loadCollabRequests(pid);
@@ -1802,6 +1803,22 @@ document.addEventListener('click', async (ev) => {
       const thid = target.getAttribute('data-thread-id') || '';
       state.chat.openThreadMenuId = (state.chat.openThreadMenuId === thid) ? '' : thid;
       render();
+      break;
+    }
+
+    case 'chat-export-thread-traces': {
+      const tid = target.getAttribute('data-thread-id') || '';
+      state.chat.openThreadMenuId = '';
+      render();
+      if (!tid) break;
+      const url = `/api/ops/agent-traces?thread_id=${encodeURIComponent(tid)}&format=jsonl&days=365&limit=500`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `agent_trace_${tid}.jsonl`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('已开始导出当前会话日志', 'check');
       break;
     }
 
@@ -4389,6 +4406,14 @@ document.addEventListener('click', async (ev) => {
           const res = await callAppTool('app_get_logistics_board', { task_id: tid, view: subtab });
           if (res?.structuredContent?.logistics_board) {
             state.logisticsBoards[tid] = res.structuredContent.logistics_board;
+            const curSub = state.projectSubTab?.[tid] || 'overview';
+            const proj = getTask(tid);
+            if (curSub === 'master' && proj && updateMasterGridInPlace(proj)) {
+              break;
+            }
+            if (curSub === 'trips' && (state.tripsViewMode?.[tid] || 'cards') === 'table' && proj && updateTripsGridInPlace(proj)) {
+              break;
+            }
             render();
           }
         } catch (err) {
@@ -10365,7 +10390,13 @@ async function loadCollabRequests(projectId) {
   } catch (_) {
   } finally {
     state.collab.loading = false;
-    render();
+    const curSub = state.activeView === 'project' && state.activeProjectId === projectId
+      ? (state.projectSubTab?.[projectId] || 'overview')
+      : '';
+    const needRender = Boolean(state.collabDrawer?.open) || curSub === 'collab' || curSub === 'dashboard';
+    if (needRender) {
+      render();
+    }
   }
 }
 

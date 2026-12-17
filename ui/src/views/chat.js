@@ -735,8 +735,6 @@ export function renderChatView() {
   `;
 }
 
-const ICON_COL_FILTER = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
-
 export function renderMasterSubView(project) {
   const dataset = buildMasterDataset(project);
   const {
@@ -756,7 +754,6 @@ export function renderMasterSubView(project) {
   const canEditMaster = hasBusinessAction('master.update');
   const canCreateMaster = hasBusinessAction('master.create');
   const colMenuOpen = Boolean(state.masterColMenuOpen);
-  const headerFilterOpen = state.masterHeaderFilterOpen !== false;
   const masterQ = String(state.masterSearch?.[pid] || '');
   const mobileMode = state.masterMobileMode === 'table' ? 'table' : 'cards';
 
@@ -916,12 +913,14 @@ export function renderMasterSubView(project) {
     `;
   };
 
+  const GRP_DOT_COLORS = { basic: '#3370FF', trips: '#00B42A', logistics: '#FF7D00' };
   const activeGroupPills = activeGroups
-    .map((g) => {
+    .map((g, idx) => {
       const cnt = allMasterCols.filter((c) => c.group === g.id && !hiddenSet.has(c.key)).length;
       if (cnt === 0) return '';
       const isShown = !foldedGroups.has(g.id);
-      return `<button type="button" class="mv-group-pill ${isShown ? 'is-shown' : ''}" data-action="master-toggle-col-group" data-group="${esc(g.id)}" title="${isShown ? `点击折叠「${esc(g.label)}」` : `点击展开「${esc(g.label)}」`}"><span>${esc(g.label)}</span><span class="mv-gp-cnt tabular">${cnt}</span></button>`;
+      const dotClr = GRP_DOT_COLORS[g.id] || ['#722ED1', '#14C9C9', '#F53F3F', '#3370FF'][idx % 4];
+      return `<button type="button" class="mv-group-pill ${isShown ? 'is-shown' : ''}" data-action="master-toggle-col-group" data-group="${esc(g.id)}" title="${isShown ? `点击折叠「${esc(g.label)}」` : `点击展开「${esc(g.label)}」`}"><span class="mv-gp-dot" style="background:${dotClr}"></span><span>${esc(g.label)}</span><span class="mv-gp-cnt tabular">${cnt}</span></button>`;
     })
     .filter(Boolean)
     .join('');
@@ -964,12 +963,6 @@ export function renderMasterSubView(project) {
             <button type="button" class="mv-mseg-btn ${mobileMode === 'cards' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="cards">卡片</button>
             <button type="button" class="mv-mseg-btn ${mobileMode === 'table' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="table">表格</button>
           </div>
-          <button type="button" class="ui-btn ${headerFilterOpen ? 'is-active' : ''}" data-action="master-toggle-header-filter" data-tip="开关原生表头筛选行（支持按列模糊筛与下拉多选）">
-            ${ICON_COL_FILTER}<span>列筛选</span>
-          </button>
-          <button type="button" id="masterClearHdrFilterBtn" class="ui-btn is-warn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}" data-tip="清空所有表头列筛选条件" style="display:none">
-            ${ICON_COL_FILTER}<span>清筛选<span class="mv-clr-cnt"></span></span>
-          </button>
           <div class="menu-wrap master-col-wrap">
             <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列（含原表全部字段）">
               ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${visibleCols.length}/${allMasterCols.length})` : ''}</span>
@@ -1036,10 +1029,11 @@ export function renderMasterSubView(project) {
           <div class="mv-group-strip">
             <div class="mv-group-pills">${activeGroupPills}</div>
             <div class="mv-group-pills">
-              <span class="mv-grid-hint">${canEditMaster ? '点击表头排序 · 拖动列边调宽 · 双击单元格原地编辑' : '点击表头排序 · 拖动列边调宽 · 拖动表头换序'}</span>
+              <span class="mv-grid-hint">${canEditMaster ? '点击列头排序/多选筛选 · 拖动列边调宽 · 双击单元格快编' : '点击列头排序/多选筛选 · 拖动列边调宽/换序'}</span>
               <button type="button" class="btn-ghost-xs" data-action="master-reset-grid-layout" data-id="${esc(pid)}" title="恢复默认列宽与列顺序">重置布局</button>
             </div>
           </div>
+          <div id="masterFilterChips" class="fs-filter-chips-bar" style="display:none"></div>
         ` : ''}
 
         <div class="master-table-wrap ${guests.length > 0 ? 'is-tabulator-wrap' : ''}">
@@ -1983,6 +1977,7 @@ export function renderSheetDrawer() {
           ` : rows.length === 0 ? `
             <div class="collab-empty">暂无表单记录。</div>
           ` : `
+            <div id="sheetDrawerFilterChips" class="fs-filter-chips-bar" style="display:none;margin-bottom:8px;"></div>
             <div class="sheet-table-wrap is-tabulator-wrap">
               <div id="sheetDrawerTabulatorHost" class="workdesk-tabulator sheet-grid-host" data-pid="${esc(sd.projectId || '')}" data-module="${esc(sd.module || '')}"></div>
             </div>

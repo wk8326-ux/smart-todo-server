@@ -1,16 +1,16 @@
 /**
- * Trips List View powered by native Tabulator (virtual scroll, native sorting &
- * header filters, multi-leg highlight, frozen name & compact vertical-dots ops).
+ * Trips List View powered by Tabulator + Feishu Bitable-style single-row headers,
+ * 4-in-1 multi-select checkbox filter popover, frozen name & compact vertical-dots ops.
  */
 import { TabulatorFull as Tabulator } from 'tabulator-tables';
 import { icon } from '../icons.js';
 import { canEditSubTab, esc, state } from '../state.js';
 import {
-  closeRowActionMenu,
+  closeAllGridPopovers,
   countFilledBottomCalc,
+  createFeishuGridController,
   ICON_MORE_VERTICAL,
-  listHeaderFilterFunc,
-  makeListHeaderFilterParams,
+  makeFeishuHeaderTitleFormatter,
   openRowActionMenu,
   zhSorter,
 } from './tabulator_base.js';
@@ -64,7 +64,7 @@ function splitSegDateAndTime(seg, baseDate) {
 function buildTripsDataset(project) {
   const pid = project.id;
   const board = state.logisticsBoards?.[pid];
-  if (!board) return { pid, dir: 'arrival', dirLabel: '去程', rows: [], stats: {} };
+  if (!board) return { pid, dir: 'arrival', dirLabel: '去程', rows: [] };
 
   const guests = Array.isArray(board.guests) ? board.guests : [];
   const trips = Array.isArray(board.trips) ? board.trips : [];
@@ -178,7 +178,14 @@ function buildTripsDataset(project) {
 let _activeTripsGrid = null;
 const _preservedTripsView = new Map();
 
-function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
+function buildTripsColumns(pid, dir, dirLabel, canEditTrips, ctrl) {
+  const hdr = (label, type) => ({
+    headerSort: false,
+    sorter: zhSorter,
+    titleFormatter: makeFeishuHeaderTitleFormatter(label, type, (f) => ctrl.getHeaderState(f)),
+    headerClick: (ev, col) => ctrl.onHeaderClick(ev, col),
+  });
+
   const cols = [
     {
       title: '姓名',
@@ -187,10 +194,7 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 124,
       minWidth: 96,
       resizable: true,
-      sorter: zhSorter,
-      headerFilter: 'input',
-      headerFilterPlaceholder: '筛姓名…',
-      headerFilterLiveFilter: true,
+      ...hdr('姓名', 'person'),
       bottomCalc: (values) => `共 ${values.length} 人`,
       formatter: (cell) => {
         const d = cell.getRow().getData();
@@ -204,11 +208,7 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 132,
       minWidth: 84,
       resizable: true,
-      sorter: zhSorter,
-      headerFilter: 'list',
-      headerFilterParams: makeListHeaderFilterParams(),
-      headerFilterFunc: listHeaderFilterFunc,
-      headerFilterPlaceholder: '多选部门…',
+      ...hdr('部门', 'select'),
       bottomCalc: countFilledBottomCalc,
       formatter: (cell) => esc(cell.getValue() || '—'),
     },
@@ -218,12 +218,8 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 118,
       minWidth: 96,
       resizable: true,
-      sorter: zhSorter,
       cssClass: 'tabular',
-      headerFilter: 'list',
-      headerFilterParams: makeListHeaderFilterParams(),
-      headerFilterFunc: listHeaderFilterFunc,
-      headerFilterPlaceholder: '选日期…',
+      ...hdr(`${dirLabel}日期`, 'date'),
       bottomCalc: countFilledBottomCalc,
       formatter: (cell) => {
         const d = cell.getRow().getData();
@@ -249,14 +245,11 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
     {
       title: '航班/车次',
       field: 'transport_no',
-      width: 122,
+      width: 124,
       minWidth: 94,
       resizable: true,
-      sorter: zhSorter,
       cssClass: 'tabular',
-      headerFilter: 'input',
-      headerFilterPlaceholder: '筛班次…',
-      headerFilterLiveFilter: true,
+      ...hdr('航班/车次', 'flight'),
       bottomCalc: countFilledBottomCalc,
       formatter: (cell) => {
         const d = cell.getRow().getData();
@@ -274,14 +267,10 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
     {
       title: '解析状态',
       field: 'parse_state',
-      width: 96,
-      minWidth: 78,
+      width: 98,
+      minWidth: 80,
       resizable: true,
-      sorter: zhSorter,
-      headerFilter: 'list',
-      headerFilterParams: makeListHeaderFilterParams(),
-      headerFilterFunc: listHeaderFilterFunc,
-      headerFilterPlaceholder: '筛选…',
+      ...hdr('解析状态', 'tag'),
       formatter: (cell) => {
         const v = cell.getValue();
         if (v === '已识别') return '<span class="mv-tag">已识别</span>';
@@ -296,11 +285,8 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 128,
       minWidth: 94,
       resizable: true,
-      sorter: zhSorter,
       cssClass: 'tabular',
-      headerFilter: 'input',
-      headerFilterPlaceholder: '筛时间…',
-      headerFilterLiveFilter: true,
+      ...hdr('时间', 'clock'),
       formatter: (cell) => {
         const d = cell.getRow().getData();
         if (!d) return '—';
@@ -316,10 +302,7 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 168,
       minWidth: 112,
       resizable: true,
-      sorter: zhSorter,
-      headerFilter: 'input',
-      headerFilterPlaceholder: '筛航线…',
-      headerFilterLiveFilter: true,
+      ...hdr('出发-到达', 'text'),
       tooltip: (e, cell) => cell.getValue() || false,
       formatter: (cell) => {
         const d = cell.getRow().getData();
@@ -337,11 +320,8 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
       width: 158,
       minWidth: 110,
       resizable: true,
-      sorter: zhSorter,
       cssClass: 'tabular',
-      headerFilter: 'input',
-      headerFilterPlaceholder: '筛联系…',
-      headerFilterLiveFilter: true,
+      ...hdr('联系 / 邀请人', 'phone'),
       formatter: (cell) => {
         const d = cell.getRow().getData();
         const g = d?._g;
@@ -358,14 +338,10 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
     cols.push({
       title: '到场状态',
       field: 'att_label',
-      width: 102,
-      minWidth: 86,
+      width: 104,
+      minWidth: 88,
       resizable: false,
-      sorter: zhSorter,
-      headerFilter: 'list',
-      headerFilterParams: makeListHeaderFilterParams(),
-      headerFilterFunc: listHeaderFilterFunc,
-      headerFilterPlaceholder: '状态…',
+      ...hdr('到场状态', 'select'),
       formatter: (cell) => {
         const d = cell.getRow().getData();
         if (!d) return '';
@@ -384,9 +360,8 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips) {
     width: 72,
     minWidth: 58,
     hozAlign: 'center',
-    headerHozAlign: 'center',
     resizable: true,
-    sorter: zhSorter,
+    ...hdr('备注', 'text'),
     formatter: (cell) => {
       const tip = String(cell.getValue() || '').trim();
       return tip ? `<span class="lg-remark-ico" data-tip="${esc(tip)}">${icon('file')}</span>` : '<span class="meta-caption">—</span>';
@@ -440,14 +415,13 @@ function captureTripsView() {
     _preservedTripsView.set(_activeTripsGrid.scopeKey, {
       scrollTop: holder ? holder.scrollTop : 0,
       scrollLeft: holder ? holder.scrollLeft : 0,
-      sorters: (_activeTripsGrid.table.getSorters() || []).map((s) => ({ column: s.field, dir: s.dir })),
-      headerFilters: (_activeTripsGrid.table.getHeaderFilters() || []).map((f) => ({ field: f.field, value: f.value })),
+      feishuSnap: _activeTripsGrid.ctrl?.getSnapshot() || {},
     });
   } catch {}
 }
 
 export function destroyTripsGrid() {
-  closeRowActionMenu();
+  closeAllGridPopovers();
   if (!_activeTripsGrid) return;
   captureTripsView();
   try {
@@ -466,29 +440,48 @@ export function mountOrUpdateTripsGrid(project) {
   const canEditTrips = canEditSubTab('trips');
   const scopeKey = `${project.id}:${dataset.dir}`;
   const colSig = `${scopeKey}|ed:${canEditTrips}`;
+  const colMeta = [
+    { field: 'name', label: '姓名' },
+    { field: 'dept', label: '部门' },
+    { field: 'trip_date', label: `${dataset.dirLabel}日期` },
+    { field: 'transport_no', label: '航班/车次' },
+    { field: 'parse_state', label: '解析状态' },
+    { field: 'trip_time', label: '时间' },
+    { field: 'route', label: '出发-到达' },
+    { field: 'contact', label: '联系/邀请人' },
+    { field: 'att_label', label: '到场状态' },
+    { field: 'note', label: '备注' },
+  ];
 
   if (_activeTripsGrid && _activeTripsGrid.el === host && _activeTripsGrid.scopeKey === scopeKey) {
     if (_activeTripsGrid.colSig !== colSig) {
       _activeTripsGrid.colSig = colSig;
-      _activeTripsGrid.table.setColumns(buildTripsColumns(project.id, dataset.dir, dataset.dirLabel, canEditTrips));
+      _activeTripsGrid.table.setColumns(buildTripsColumns(project.id, dataset.dir, dataset.dirLabel, canEditTrips, _activeTripsGrid.ctrl));
     }
     _activeTripsGrid.table.replaceData(dataset.rows);
+    _activeTripsGrid.ctrl.bindTable(_activeTripsGrid.table, dataset.rows, colMeta);
     return;
   }
 
   destroyTripsGrid();
   const preserved = _preservedTripsView.get(scopeKey) || null;
+  const ctrl = createFeishuGridController({
+    scopeKey: `trips:${scopeKey}`,
+    filterChipsHostId: 'tripsFilterChips',
+  });
+  if (preserved?.feishuSnap) ctrl.restoreSnapshot(preserved.feishuSnap);
+
   const table = new Tabulator(host, {
     data: dataset.rows,
     index: 'id',
-    columns: buildTripsColumns(project.id, dataset.dir, dataset.dirLabel, canEditTrips),
+    columns: buildTripsColumns(project.id, dataset.dir, dataset.dirLabel, canEditTrips, ctrl),
     layout: 'fitData',
     height: '100%',
     nestedFieldSeparator: false,
     renderVertical: 'virtual',
     renderVerticalBuffer: 260,
     movableColumns: true,
-    columnDefaults: { headerTooltip: true },
+    columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">当前筛选条件下暂无人员</div>',
     rowFormatter: (row) => {
       const d = row.getData();
@@ -500,25 +493,19 @@ export function mountOrUpdateTripsGrid(project) {
   });
 
   table.on('tableBuilt', () => {
+    ctrl.bindTable(table, dataset.rows, colMeta);
     if (preserved) {
-      try {
-        for (const hf of (preserved.headerFilters || [])) {
-          if (table.getColumn(hf.field)) table.setHeaderFilterValue(hf.field, hf.value);
+      requestAnimationFrame(() => {
+        const holder = host.querySelector('.tabulator-tableholder');
+        if (holder) {
+          holder.scrollTop = preserved.scrollTop || 0;
+          holder.scrollLeft = preserved.scrollLeft || 0;
         }
-        const validSorters = (preserved.sorters || []).filter((s) => table.getColumn(s.column));
-        if (validSorters.length) table.setSort(validSorters);
-        requestAnimationFrame(() => {
-          const holder = host.querySelector('.tabulator-tableholder');
-          if (holder) {
-            holder.scrollTop = preserved.scrollTop || 0;
-            holder.scrollLeft = preserved.scrollLeft || 0;
-          }
-        });
-      } catch {}
+      });
     }
   });
 
-  _activeTripsGrid = { scopeKey, pid: project.id, el: host, table, colSig };
+  _activeTripsGrid = { scopeKey, pid: project.id, el: host, table, colSig, ctrl };
 }
 
 export function updateTripsGridInPlace(project) {
@@ -530,15 +517,14 @@ export function updateTripsGridInPlace(project) {
   const dataset = buildTripsDataset(project);
   if (`${project.id}:${dataset.dir}` !== _activeTripsGrid.scopeKey) return false;
   _activeTripsGrid.table.replaceData(dataset.rows);
+  _activeTripsGrid.ctrl.updateRows(dataset.rows);
   return true;
 }
 
 export function clearTripsGridHeaderFilters() {
-  if (_activeTripsGrid?.table) {
-    _activeTripsGrid.table.clearHeaderFilter();
-  }
+  _activeTripsGrid?.ctrl?.clearAllFilters();
   if (_activeTripsGrid?.scopeKey && _preservedTripsView.has(_activeTripsGrid.scopeKey)) {
     const p = _preservedTripsView.get(_activeTripsGrid.scopeKey);
-    if (p) p.headerFilters = [];
+    if (p?.feishuSnap) p.feishuSnap.filters = {};
   }
 }

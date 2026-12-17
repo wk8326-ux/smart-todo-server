@@ -1091,12 +1091,20 @@ class ChatStore:
         days: int = 7,
         status: str = "all",
         limit: int = 100,
+        thread_id: str = "",
     ) -> dict[str, Any]:
-        days_n = max(1, min(int(days or 7), 90))
+        tid_f = str(thread_id or "").strip()
+        days_n = max(1, min(int(days or 7), 365 if tid_f else 90))
         lim = max(1, min(int(limit or 100), 500))
         since_ts = int(time.time()) - days_n * 86400
-        clauses = ["created_at >= ?"]
-        params: list[Any] = [since_ts]
+        clauses = []
+        params: list[Any] = []
+        if tid_f:
+            clauses.append("thread_id = ?")
+            params.append(tid_f)
+        else:
+            clauses.append("created_at >= ?")
+            params.append(since_ts)
         st_f = str(status or "all").strip().lower()
         if st_f and st_f != "all":
             if st_f == "error":
@@ -1105,13 +1113,40 @@ class ChatStore:
                 clauses.append("status = ?")
                 params.append(st_f)
         where = "WHERE " + " AND ".join(clauses)
+        order_dir = "ASC" if tid_f else "DESC"
+        thread_meta: dict[str, Any] | None = None
+        thread_messages: list[dict[str, Any]] = []
         with self._lock, self._connect() as conn:
             turn_rows = conn.execute(
-                f"SELECT * FROM agent_turn_logs {where} ORDER BY created_at DESC LIMIT ?",
+                f"SELECT * FROM agent_turn_logs {where} ORDER BY created_at {order_dir} LIMIT ?",
                 [*params, lim],
             ).fetchall()
+            if tid_f:
+                trow = conn.execute(
+                    "SELECT thread_id, scope, project_id, owner_username, title, model, effort, created_at, updated_at FROM chat_threads WHERE thread_id = ?",
+                    (tid_f,),
+                ).fetchone()
+                if trow:
+                    thread_meta = dict(trow)
+                mrows = conn.execute(
+                    "SELECT msg_id, role, content, model, effort, status, created_at FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC LIMIT 200",
+                    (tid_f,),
+                ).fetchall()
+                for mr in mrows:
+                    md = dict(mr)
+                    md["content"] = str(md.get("content") or "")[:8000]
+                    thread_messages.append(md)
+                agg_where = "WHERE thread_id = ?"
+                agg_params: tuple[Any, ...] = (tid_f,)
+                tool_where = "WHERE turn_id IN (SELECT turn_id FROM agent_turn_logs WHERE thread_id = ?)"
+                tool_params: tuple[Any, ...] = (tid_f,)
+            else:
+                agg_where = "WHERE created_at >= ?"
+                agg_params = (since_ts,)
+                tool_where = "WHERE created_at >= ?"
+                tool_params = (since_ts,)
             agg_row = conn.execute(
-                """SELECT
+                f"""SELECT
                      COUNT(*) AS total_turns,
                      SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS success_turns,
                      SUM(CASE WHEN status != 'done' THEN 1 ELSE 0 END) AS error_turns,
@@ -1121,22 +1156,22 @@ class ChatStore:
                      SUM(input_tokens) AS sum_in,
                      SUM(output_tokens) AS sum_out,
                      SUM(cached_tokens) AS sum_cached
-                   FROM agent_turn_logs WHERE created_at >= ?""",
-                (since_ts,),
+                   FROM agent_turn_logs {agg_where}""",
+                agg_params,
             ).fetchone()
             tool_rows = conn.execute(
-                """SELECT
+                f"""SELECT
                      tool_name,
                      COUNT(*) AS calls,
                      SUM(is_error) AS errors,
                      ROUND(AVG(latency_ms), 1) AS avg_ms,
                      ROUND(AVG(result_bytes), 0) AS avg_bytes
                    FROM agent_tool_traces
-                   WHERE created_at >= ?
+                   {tool_where}
                    GROUP BY tool_name
                    ORDER BY calls DESC
                    LIMIT 20""",
-                (since_ts,),
+                tool_params,
             ).fetchall()
             turn_ids = [str(r["turn_id"]) for r in turn_rows]
             traces_by_turn: dict[str, list[dict[str, Any]]] = {}
@@ -1162,7 +1197,7 @@ class ChatStore:
             d["tool_traces"] = traces_by_turn.get(str(d["turn_id"]), [])
             turns_out.append(d)
 
-        return {
+        out: dict[str, Any] = {
             "days": days_n,
             "summary": {
                 "total_turns": int((agg_row["total_turns"] if agg_row else 0) or 0),
@@ -1179,6 +1214,11 @@ class ChatStore:
             "top_tools": [dict(r) for r in tool_rows],
             "turns": turns_out,
         }
+        if tid_f:
+            out["thread_id"] = tid_f
+            out["thread"] = thread_meta
+            out["messages"] = thread_messages
+        return out
 
     # ------------------------------------------------------------------
     # Reconcile Staging Jobs (Snapshot Handle + Natural Idempotency)
