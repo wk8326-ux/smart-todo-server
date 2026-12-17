@@ -4574,3 +4574,41 @@
   outline: none;
   border-color: rgba(251, 113, 133, 0.65);
 }
+
+/* Hotel operating period meta line + guest unassign button + inactive day clarity */
+.rm2-hotel-period {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-3);
+  margin-top: -1px;
+}
+.rm2-hotel-card.is-active .rm2-hotel-period {
+  color: var(--text-2);
+}
+.rm2-unassign-btn {
+  opacity: 0;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.rm2-guest-chip:hover .rm2-unassign-btn,
+.rm2-guest-chip:focus-within .rm2-unassign-btn {
+  opacity: 1;
+}
+@media (hover: none) {
+  .rm2-unassign-btn { opacity: 0.85; }
+}
+.rm2-cal-day.is-hotel-inactive.is-inactive-blocked {
+  opacity: 0.46;
+  cursor: help;
+}
+.rm2-cal-day.is-hotel-inactive.is-inactive-blocked:hover {
+  opacity: 0.72;
+  border-color: var(--border);
+}
+.rm2-cal-day.is-hotel-inactive.is-inactive-blocked .rm2-cal-sub {
+  color: var(--text-3);
+  font-size: 10px;
+}

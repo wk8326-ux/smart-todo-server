@@ -6990,7 +6990,7 @@ class LogisticsStore:
                     for st_a in conn.execute("SELECT * FROM room_stays WHERE guest_id = ?", (gid_a,)).fetchall():
                         rm_a = all_rms.get(st_a["room_id"]) or {}
                         rm_hid = str(rm_a.get("hotel_id") or "").strip()
-                        if rm_hid and hid and rm_hid != hid:
+                        if rm_hid and (not hid or rm_hid != hid):
                             rm_closed = self._get_closed_days_for_hotel(conn, rm_hid)
                             st_days = _iter_iso_dates(st_a["check_in"], st_a["check_out"])
                             kept_c = [d for d in st_days if d in rm_closed]

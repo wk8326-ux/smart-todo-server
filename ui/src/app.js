@@ -5381,6 +5381,19 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'rm2-inactive-day-hint': {
+      const day = target.getAttribute('data-day') || '';
+      const hname = target.getAttribute('data-hname') || '本酒店';
+      const period = target.getAttribute('data-period') || '已设周期';
+      const expected = Number(target.getAttribute('data-expected') || 0);
+      const dayShort = day.length >= 10 ? day.slice(5).replace('-', '/') : day;
+      const msg = expected > 0
+        ? `「${hname}」入住周期为 ${period}，${dayShort} 不在周期内（该日有 ${expected} 人需住宿，可在「··· → 酒店与房型设置」放宽日期，或将其退回未分店/调至其他酒店）`
+        : `「${hname}」入住周期设为 ${period}，${dayShort} 不在开放周期内（可在「··· → 酒店与房型设置」调整日期）`;
+      showToast(msg, 'info');
+      break;
+    }
+
     case 'rm2-set-view': {
       const tid = target.getAttribute('data-id');
       const mode = target.getAttribute('data-mode') || 'cards';
@@ -6401,6 +6414,90 @@ document.addEventListener('click', async (ev) => {
         render();
       } catch (err) {
         showToast(err?.message || '归入酒店失败', 'alert');
+      }
+      break;
+    }
+
+    case 'rm2-unassign-hotel-guest': {
+      const tid = target.getAttribute('data-id');
+      const gid = target.getAttribute('data-gid') || '';
+      const gname = target.getAttribute('data-gname') || '';
+      if (!tid || !gid) return;
+      try {
+        const res = await callAppTool('app_logistics_room_action', {
+          task_id: tid,
+          action: 'assign_guests_hotel',
+          payload: { hotel_id: '', guest_ids: [gid] },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
+        showToast(`已将${gname ? `「${gname}」` : '该人员'}退回「未分店」池`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '退回未分店失败', 'alert');
+      }
+      break;
+    }
+
+    case 'rm2-unassign-hotel-batch': {
+      const tid = target.getAttribute('data-id');
+      if (!tid) return;
+      const visibleIds = Array.from(document.querySelectorAll('.rm2-pool-list [data-rm2-drag-guest]'))
+        .map((el) => el.getAttribute('data-rm2-drag-guest'))
+        .filter(Boolean);
+      if (visibleIds.length === 0) {
+        showToast('当前待分池暂无可退回人员', 'alert');
+        return;
+      }
+      if (!window.confirm(`确定将当前可见的 ${visibleIds.length} 人退回「未分店」池吗？`)) return;
+      try {
+        const res = await callAppTool('app_logistics_room_action', {
+          task_id: tid,
+          action: 'assign_guests_hotel',
+          payload: { hotel_id: '', guest_ids: visibleIds },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
+        showToast(`已将 ${visibleIds.length} 人退回「未分店」池`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '批量退回未分店失败', 'alert');
+      }
+      break;
+    }
+
+    case 'rm2-unassign-hotel-all': {
+      const tid = target.getAttribute('data-id');
+      const hid = target.getAttribute('data-hid') || '';
+      const hname = target.getAttribute('data-hname') || '本酒店';
+      const board = state.logisticsBoards?.[tid];
+      if (!tid || !hid || !board) return;
+      const gids = (board.guests || [])
+        .filter((g) => !g.archived && String(g.assigned_hotel_id || '').trim() === hid)
+        .map((g) => g.guest_id)
+        .filter(Boolean);
+      state.roomMoreMenuOpen = false;
+      if (gids.length === 0) {
+        showToast('本酒店当前没有归属人员', 'alert');
+        render();
+        return;
+      }
+      if (!window.confirm(`确定将「${hname}」名下全部 ${gids.length} 人退回「未分店」池吗？（未封账日的排房将同步释放，已封账日保留）`)) {
+        render();
+        return;
+      }
+      try {
+        const res = await callAppTool('app_logistics_room_action', {
+          task_id: tid,
+          action: 'assign_guests_hotel',
+          payload: { hotel_id: '', guest_ids: gids },
+        });
+        const sc = res?.structuredContent;
+        if (sc?.logistics_board) state.logisticsBoards[tid] = sc.logistics_board;
+        showToast(`已将「${hname}」${gids.length} 人退回「未分店」池`, 'check');
+        render();
+      } catch (err) {
+        showToast(err?.message || '退回未分店失败', 'alert');
       }
       break;
     }

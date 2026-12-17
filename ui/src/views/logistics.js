@@ -765,6 +765,7 @@ function renderRoomsV2(project, board, guestMap) {
               : `对「${esc(activeHotel.name)}」池内可见的 ${roughCnt} 人执行粗排（优先原房续住 · 男女分开 · 同部门优先）`);
           return `
             ${!canEditRooms ? '<span class="lan-ro-pill">只读</span>' : ''}
+            ${(canEditRooms && effectivePoolScope === 'hotel' && roughCnt > 0) ? `<button type="button" class="ui-btn" data-action="rm2-unassign-hotel-batch" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-tip="将当前左侧可见的 ${roughCnt} 位待分人员退回「未分店」池"><span>退回未分店 (${roughCnt})</span></button>` : ''}
             ${(canEditRooms && effectivePoolScope !== 'other') ? `<button type="button" class="ui-btn" ${roughDisabled ? 'disabled' : ''} data-action="${isAssignMode ? 'rm2-assign-hotel-batch' : 'rm2-rough-assign'}" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-tip="${roughTip}"><span>${roughLbl}</span></button>` : ''}
             ${(canEditRooms && !isHotelRestricted) ? `<button type="button" class="ui-btn" ${undoDepth === 0 ? 'disabled' : ''} data-action="rm2-undo" data-id="${esc(project.id)}" data-tip="${undoDepth > 0 ? `撤销上一步排房操作（可撤 ${undoDepth} 步 · Ctrl+Z）` : '暂无可撤销的排房操作'}">${icon('undo')}<span>撤回</span></button>` : ''}
             ${canEditRooms ? `<div class="menu-wrap rm2-more-wrap">
@@ -774,6 +775,7 @@ function renderRoomsV2(project, board, guestMap) {
                   <button type="button" class="pop-item rm2-more-item" data-action="rm2-open-hotel-modal" data-id="${esc(project.id)}" data-mode="edit" data-hid="${esc(activeHotel.id)}">${icon('sliders')}<span>酒店与房型设置</span></button>
                   <button type="button" class="pop-item rm2-more-item" data-action="rm2-open-fee-modal" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}">${ICON_CALC}<span>房费核算</span></button>
                   <button type="button" class="pop-item rm2-more-item" ${hotelRooms.length === 0 ? 'disabled' : ''} data-action="rm2-hotel-lock-all" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-val="${allHotelLocked ? '0' : '1'}">${allHotelLocked ? ICON_LOCK_OPEN : ICON_LOCK_CLOSED}<span>${allHotelLocked ? `解锁本酒店房间 (${hotelRooms.length})` : `锁定本酒店房间 (${hotelRooms.length})`}</span></button>
+                  <button type="button" class="pop-item rm2-more-item" ${activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id).length === 0 ? 'disabled' : ''} data-action="rm2-unassign-hotel-all" data-id="${esc(project.id)}" data-hid="${esc(activeHotel.id)}" data-hname="${esc(activeHotel.name)}">${icon('undo')}<span>退回本店全部归属至未分店 (${activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id).length})</span></button>
                   <button type="button" class="pop-item rm2-more-item is-danger ${clearSubOpen ? 'is-expanded' : ''}" data-action="rm2-toggle-clear-menu">${ICON_CLEAR}<span>清空未锁定房间 ${clearSubOpen ? '▾' : '▸'}</span></button>
                   ${clearSubOpen ? `
                     <div class="rm2-more-subclear">
@@ -813,9 +815,13 @@ function renderRoomsV2(project, board, guestMap) {
         const hDayUsedRms = hRms.filter((r) => (staysByRoom[r.room_id] || []).some((st) => st.check_in <= selectedDay && selectedDay < st.check_out)).length;
         const nStat = hotelNightStats[h.id] || hotelNightStats[h.name] || { total_room_nights: 0 };
         const hCf = hotelCapCfById[h.id] || null;
+        const hPeriod = (h.active_from || h.active_to)
+          ? `${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}`
+          : '';
         return `
-          <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${(h.active_from || h.active_to) ? ` · 周期 ${formatShortYmd(h.active_from || timelineDays[0])}–${formatShortYmd(h.active_to || timelineDays[timelineDays.length - 1])}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
+          <button type="button" class="rm2-hotel-tab rm2-hotel-card ${h.id === activeHotelId ? 'is-active' : ''} ${hCf ? 'has-cap-conflict' : ''}" draggable="true" data-rm2-drag-hotel="${esc(h.id)}" data-task-id="${esc(project.id)}" data-action="rm2-select-hotel" data-id="${esc(project.id)}" data-hid="${esc(h.id)}" title="${esc(h.name)}（可拖拽调整顺序 · 全期 ${nStat.total_room_nights || 0} 间夜${hPeriod ? ` · 周期 ${hPeriod}` : ''}${hCf ? esc(` · ${hCf.desc}`) : ''}）">
             <span class="rm2-hotel-name">${esc(h.name)}${hCf ? `<span class="rm2-hotel-overcap-badge tabular">缺${hCf.shortage}床</span>` : ''}</span>
+            ${hPeriod ? `<span class="rm2-hotel-period tabular" title="本酒店开放入住周期">${hPeriod}</span>` : ''}
             <span class="rm2-hotel-stat"><span>入住</span><strong class="tabular">${hDayGuests}/${hCap}</strong></span>
             <span class="rm2-hotel-stat"><span>房间</span><strong class="tabular">${hDayUsedRms}/${hRms.length}</strong></span>
           </button>
@@ -995,18 +1001,26 @@ function renderRoomsV2(project, board, guestMap) {
           const isDoneDay = !isOverAssigned && expectedOnDay > 0 && assignedOnDay === expectedOnDay;
           const hasUnassigned = expectedOnDay > 0 && assignedOnDay < expectedOnDay;
           const hasC = stayConflicts.some((c) => c.day === d) || isOverAssigned;
+          const activeHotelPeriod = (activeHotel?.active_from || activeHotel?.active_to)
+            ? `${formatShortYmd(activeHotel.active_from || timelineDays[0])}–${formatShortYmd(activeHotel.active_to || timelineDays[timelineDays.length - 1])}`
+            : '';
           const inactiveTip = !isHotelDay
-            ? (hasHotelStays ? ` · 非「${activeHotel?.name || '本酒店'}」周期（已有排房可查看）` : ` · 非「${activeHotel?.name || '本酒店'}」入住周期`)
+            ? (hasHotelStays
+              ? ` · 非「${activeHotel?.name || '本酒店'}」周期（${activeHotelPeriod || '已设日期'}，已有排房可查看）`
+              : ` · 非「${activeHotel?.name || '本酒店'}」入住周期（当前开放 ${activeHotelPeriod || '已设日期'}；点击查看说明）`)
             : '';
           const overTip = isOverAssigned
             ? ` · 异常：实分比应住多 ${assignedOnDay - expectedOnDay} 人（请核对行程时间或跨店归属）`
             : '';
+          const subLabelHtml = isDisabledDay
+            ? (expectedOnDay > 0 ? `非周期·${expectedOnDay}人` : '非周期')
+            : `${isClosed ? `${ICON_LOCK_CLOSED} ` : ''}${assignedOnDay}/${expectedOnDay}`;
           return `
-            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDoneDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned ? 'has-pending' : ''} ${hasC ? 'has-conflict' : ''}" ${isDisabledDay ? 'disabled' : ''} data-action="rm2-select-day" data-id="${esc(project.id)}" data-day="${esc(d)}" title="${esc(d)}（周${getWeekdayCn(d)}）· 已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${esc(overTip)}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${esc(inactiveTip)}">
-              ${hasC ? '<span class="rm2-cal-cf-dot"></span>' : ''}
+            <button type="button" class="rm2-cal-day ${isActive ? 'is-active' : ''} ${isClosed ? 'is-closed' : ''} ${!isHotelDay ? 'is-hotel-inactive' : ''} ${isDisabledDay ? 'is-inactive-blocked' : ''} ${isDoneDay && !isDisabledDay ? 'is-done' : ''} ${isOverAssigned ? 'is-over-assigned' : ''} ${hasUnassigned && !isDisabledDay ? 'has-pending' : ''} ${hasC && !isDisabledDay ? 'has-conflict' : ''}" data-action="${isDisabledDay ? 'rm2-inactive-day-hint' : 'rm2-select-day'}" data-id="${esc(project.id)}" data-day="${esc(d)}" ${isDisabledDay ? `data-hname="${esc(activeHotel?.name || '本酒店')}" data-period="${esc(activeHotelPeriod)}" data-expected="${expectedOnDay}"` : ''} title="${esc(d)}（周${getWeekdayCn(d)}）· ${isDisabledDay ? `非本酒店入住周期（开放 ${activeHotelPeriod || '已设日期'}）${expectedOnDay > 0 ? ` · 该日有 ${expectedOnDay} 位归属本店人员需住宿` : ''}` : `已分房 ${assignedOnDay} / 应住 ${expectedOnDay} 人${esc(overTip)}${isClosed ? ' · 已封账锁定' : ''}${hasC && !isOverAssigned ? ' · 有排房冲突' : ''}${esc(inactiveTip)}`}">
+              ${hasC && !isDisabledDay ? '<span class="rm2-cal-cf-dot"></span>' : ''}
               <span class="rm2-cal-md tabular">${formatShortYmd(d)}<small>周${getWeekdayCn(d)}</small></span>
-              <span class="rm2-cal-sub tabular">${isClosed ? `${ICON_LOCK_CLOSED} ` : ''}${assignedOnDay}/${expectedOnDay}</span>
-              <span class="rm2-cal-bar"><i style="width:${pct}%"></i></span>
+              <span class="rm2-cal-sub tabular">${subLabelHtml}</span>
+              <span class="rm2-cal-bar"><i style="width:${isDisabledDay ? 0 : pct}%"></i></span>
             </button>
           `;
         }).join('')}
@@ -1961,11 +1975,14 @@ function renderRoomsV2(project, board, guestMap) {
               }
               return `
                 <div class="rm2-guest-chip ${sexCls}" draggable="${(isSelectedDayClosed || !canEditRooms) ? 'false' : 'true'}" data-rm2-drag-guest="${esc(g.guest_id)}" data-task-id="${esc(project.id)}">
-                  <div class="rm2-name-row">
-                    <i class="rm2-sex-dot ${dotCls}"></i>
-                    ${renderRoleBadge(g)}
-                    <span class="rm2-name-txt tabular">${esc(disp)}</span>
-                    ${g.attendance_status === 'delayed' ? '<span class="rm2-late-tag">晚到</span>' : ''}
+                  <div class="rm2-name-row" style="justify-content:space-between;gap:4px;">
+                    <span style="display:flex;align-items:center;gap:4px;min-width:0;">
+                      <i class="rm2-sex-dot ${dotCls}"></i>
+                      ${renderRoleBadge(g)}
+                      <span class="rm2-name-txt tabular">${esc(disp)}</span>
+                      ${g.attendance_status === 'delayed' ? '<span class="rm2-late-tag">晚到</span>' : ''}
+                    </span>
+                    ${(canEditRooms && effectivePoolScope === 'hotel') ? `<button type="button" class="btn-ghost-xs rm2-unassign-btn" data-action="rm2-unassign-hotel-guest" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" data-gname="${esc(g.name || '')}" title="将 ${esc(g.name || '')} 退回「未分店」池">退回</button>` : ''}
                   </div>
                   <div class="rm2-guest-dept-row">
                     <span class="rm2-guest-dept">${esc(g.dept || '')}</span>
