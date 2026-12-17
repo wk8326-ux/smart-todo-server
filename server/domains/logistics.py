@@ -6667,36 +6667,8 @@ class LogisticsStore:
                             (now, old_gid),
                         )
 
-                if unbind or mode in ("default", "normal", ""):
-                    affected_old_groups: set[str] = set()
-                    for g_id in raw_gids:
-                        row = conn.execute("SELECT room_group_id FROM guests WHERE guest_id = ?", (g_id,)).fetchone()
-                        if row and str(row["room_group_id"] or "").strip():
-                            affected_old_groups.add(str(row["room_group_id"]).strip())
-                    if unbind:
-                        for og in affected_old_groups:
-                            conn.execute(
-                                "UPDATE guests SET room_group_id = '', room_pref_mode = CASE WHEN room_pref_mode = 'paired' THEN '' ELSE room_pref_mode END, updated_at = ? WHERE room_group_id = ?",
-                                (now, og),
-                            )
-                    else:
-                        for g_id in raw_gids:
-                            if has_type_pref:
-                                conn.execute(
-                                    "UPDATE guests SET room_pref_mode = '', room_group_id = '', room_type_pref = ?, updated_at = ? WHERE guest_id = ?",
-                                    (type_pref, now, g_id),
-                                )
-                            else:
-                                conn.execute(
-                                    "UPDATE guests SET room_pref_mode = '', room_group_id = '', updated_at = ? WHERE guest_id = ?",
-                                    (now, g_id),
-                                )
-                        for og in affected_old_groups:
-                            _dissolve_if_singleton(og)
-                    return {"status": "ok", "mode": "default", "guest_ids": raw_gids, "room_type_pref": type_pref}
-
                 if mode == "solo":
-                    affected_old_groups = set()
+                    affected_old_groups: set[str] = set()
                     for g_id in raw_gids:
                         # Block setting solo if currently sharing a room with someone else on any night
                         g_stays = conn.execute("SELECT room_id, check_in, check_out FROM room_stays WHERE guest_id = ?", (g_id,)).fetchall()
@@ -6724,6 +6696,34 @@ class LogisticsStore:
                     for og in affected_old_groups:
                         _dissolve_if_singleton(og)
                     return {"status": "ok", "mode": "solo", "guest_ids": raw_gids, "room_type_pref": type_pref}
+
+                if unbind or mode in ("default", "normal", ""):
+                    affected_old_groups = set()
+                    for g_id in raw_gids:
+                        row = conn.execute("SELECT room_group_id FROM guests WHERE guest_id = ?", (g_id,)).fetchone()
+                        if row and str(row["room_group_id"] or "").strip():
+                            affected_old_groups.add(str(row["room_group_id"]).strip())
+                    if unbind:
+                        for og in affected_old_groups:
+                            conn.execute(
+                                "UPDATE guests SET room_group_id = '', room_pref_mode = CASE WHEN room_pref_mode = 'paired' THEN '' ELSE room_pref_mode END, updated_at = ? WHERE room_group_id = ?",
+                                (now, og),
+                            )
+                    if mode in ("default", "normal", "") or has_type_pref:
+                        for g_id in raw_gids:
+                            if has_type_pref:
+                                conn.execute(
+                                    "UPDATE guests SET room_pref_mode = '', room_group_id = '', room_type_pref = ?, updated_at = ? WHERE guest_id = ?",
+                                    (type_pref, now, g_id),
+                                )
+                            else:
+                                conn.execute(
+                                    "UPDATE guests SET room_pref_mode = '', room_group_id = '', updated_at = ? WHERE guest_id = ?",
+                                    (now, g_id),
+                                )
+                    for og in affected_old_groups:
+                        _dissolve_if_singleton(og)
+                    return {"status": "ok", "mode": "default", "guest_ids": raw_gids, "room_type_pref": type_pref}
 
                 if mode == "paired":
                     members = list(dict.fromkeys(raw_gids + partner_ids))

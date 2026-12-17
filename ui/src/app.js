@@ -6506,7 +6506,7 @@ document.addEventListener('click', async (ev) => {
       };
       if (mode === 'paired') {
         payload.guest_ids = [gid, ...partnerIds];
-      } else {
+      } else if (mode === 'default') {
         payload.unbind = true;
       }
       try {
