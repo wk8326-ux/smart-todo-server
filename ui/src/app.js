@@ -1710,6 +1710,29 @@ document.addEventListener('click', async (ev) => {
 
     case 'chat-toggle-plus-menu': {
       state.chat.plusMenuOpen = !state.chat.plusMenuOpen;
+      state.chat.projMenuOpen = false;
+      render();
+      break;
+    }
+
+    case 'chat-toggle-proj-menu': {
+      state.chat.projMenuOpen = !state.chat.projMenuOpen;
+      state.chat.plusMenuOpen = false;
+      render();
+      break;
+    }
+
+    case 'chat-select-new-project': {
+      const pid = target.getAttribute('data-id') || '';
+      state.chat.projMenuOpen = false;
+      if (pid) {
+        state.chat.activeThreadId = '';
+        state.chat.activeScope = 'project';
+        state.chat.activeProjectId = pid;
+        state.sidebarProjectExpanded[pid] = true;
+        state.chat.error = '';
+        loadCollabRequests(pid);
+      }
       render();
       break;
     }
@@ -10789,3 +10812,13 @@ document.addEventListener('mouseout', (ev) => {
     mvDrag = null;
   });
 })();
+
+if (typeof document !== 'undefined' && !window.__zywooChatProjMenuCloseBound) {
+  window.__zywooChatProjMenuCloseBound = true;
+  document.addEventListener('click', (ev) => {
+    if (!state.chat?.projMenuOpen) return;
+    if (ev.target && ev.target.closest && ev.target.closest('.chat-proj-dropdown')) return;
+    state.chat.projMenuOpen = false;
+    render();
+  });
+}

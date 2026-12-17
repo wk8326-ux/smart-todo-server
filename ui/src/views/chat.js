@@ -187,16 +187,36 @@ export function renderChatView() {
                     ><span class="chat-mode-seg-dot"></span>项目会话</button>
                   </div>
                   ${scope === 'project' && availableProjects.length > 0 ? `
-                    <select
-                      class="chat-mode-proj-select"
-                      data-field="chat-new-project"
-                      aria-label="选择绑定项目"
-                      title="选择要挂载上下文的项目"
-                    >
-                      ${availableProjects.map((p) => `
-                        <option value="${esc(p.id)}" ${p.id === projectId ? 'selected' : ''}>${esc(p.title)}</option>
-                      `).join('')}
-                    </select>
+                    <div class="chat-proj-dropdown ${c.projMenuOpen ? 'is-open' : ''}">
+                      <button
+                        type="button"
+                        class="chat-proj-trigger"
+                        data-action="chat-toggle-proj-menu"
+                        aria-haspopup="listbox"
+                        aria-expanded="${c.projMenuOpen ? 'true' : 'false'}"
+                        title="切换绑定项目"
+                      >
+                        <span class="chat-proj-trigger-label">${esc(project ? project.title : availableProjects[0].title)}</span>
+                        <span class="chat-proj-chevron">${icon('chevronDown')}</span>
+                      </button>
+                      ${c.projMenuOpen ? `
+                        <div class="chat-proj-menu" role="listbox" aria-label="选择绑定项目">
+                          ${availableProjects.map((p) => `
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected="${p.id === projectId ? 'true' : 'false'}"
+                              class="chat-proj-item ${p.id === projectId ? 'is-active' : ''}"
+                              data-action="chat-select-new-project"
+                              data-id="${esc(p.id)}"
+                            >
+                              <span class="chat-proj-item-label">${esc(p.title)}</span>
+                              ${p.id === projectId ? `<span class="chat-proj-check">${icon('checkSm')}</span>` : ''}
+                            </button>
+                          `).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
                   ` : ''}
                 </div>
               ` : ''}
