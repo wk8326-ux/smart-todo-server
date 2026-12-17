@@ -20,14 +20,18 @@ const result = await esbuild.build({
 });
 
 const jsCode = result.outputFiles[0].text;
+const tabulatorCssPath = path.join(__dirname, 'node_modules', 'tabulator-tables', 'dist', 'css', 'tabulator.min.css');
+const tabulatorBaseCss = fs.existsSync(tabulatorCssPath)
+  ? fs.readFileSync(tabulatorCssPath, 'utf8') + '\n'
+  : '';
 const stylesDir = path.join(__dirname, 'src', 'styles');
-const rawCss = fs.existsSync(stylesDir)
+const rawCss = tabulatorBaseCss + (fs.existsSync(stylesDir)
   ? fs.readdirSync(stylesDir)
       .filter((f) => f.endsWith('.css'))
       .sort()
       .map((f) => fs.readFileSync(path.join(stylesDir, f), 'utf8'))
       .join('\n')
-  : fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8');
+  : fs.readFileSync(path.join(__dirname, 'src', 'style.css'), 'utf8'));
 const cssResult = await esbuild.transform(rawCss, { loader: 'css', minify: true });
 const cssCode = cssResult.code;
 

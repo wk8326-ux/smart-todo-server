@@ -1,10 +1,11 @@
 import { App, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { icon } from './icons.js';
-import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, clearChatThreadUnread, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, markChatThreadUnread, renderMarkdownLite, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, getMasterColOrder, saveMasterColOrder, resetMasterColOrder, saveMasterColGroupConfig, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
+import { applyDocumentTheme, applySnapshot, buildDiscussionPreview, clearChatThreadUnread, copyText, formatElapsed, getProjects, getQuickTasks, getSnapshotSig, canEditSubTab, getSubTabPerm, hasBusinessAction, getTask, getTaskMode, imeGuard, isLanGuest, markChatThreadUnread, renderMarkdownLite, renderRenamePreviewLocal, resetProjectTransientViewState, getMasterColGroupConfig, resetMasterColGroupConfig, getMasterColOrder, saveMasterColOrder, resetMasterColOrder, saveMasterColGroupConfig, saveMasterHeaderFilterOpen, saveMasterHiddenCols, saveMasterFoldedGroups, saveRoomPoolWidth, saveSidebarWidth, saveTextareaHeight, showToast, state, syncChatConfigFromOptimizer, todayIso, toggleProjSummaryDefaultExpanded, toggleSidebarCollapsed } from './state.js';
 import { ensureProjectConfigDraft, renderDrawer, renderGlobalDropOverlay, renderLanLoginScreen, renderModal } from './views/overlays.js';
 import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
 import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, renderSheetDrawer, buildMasterExportPreset } from './views/chat.js';
+import { clearMasterGridHeaderFilters, destroyMasterGrid, mountOrUpdateMasterGrid, resetMasterGridLayout, updateMasterGridInPlace } from './views/master_grid.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
@@ -306,6 +307,22 @@ function render() {
     }
   }
   autoResizeChatInput();
+
+  // Mount or update native Tabulator grid when on project master sub-tab
+  const activeProj = state.activeView === 'project' && state.activeProjectId ? getTask(state.activeProjectId) : null;
+  const activeSub = activeProj ? (state.projectSubTab?.[activeProj.id] || 'overview') : '';
+  if (activeProj && activeSub === 'master' && document.getElementById('masterTabulatorHost')) {
+    mountOrUpdateMasterGrid(activeProj, {
+      showToast,
+      onNeedsReview: async (pid) => {
+        state.collabDrawer = { open: true, projectId: pid };
+        await loadCollabRequests(pid);
+        render();
+      },
+    });
+  } else {
+    destroyMasterGrid();
+  }
 }
 
 /* Refresh State with IME Protection */
@@ -354,7 +371,7 @@ async function refreshState(silent = true) {
     if (!silent || newSig !== prevSig || boardReloaded) {
       const ae = document.activeElement;
       const isFormInput = Boolean(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable));
-      const editingPersonal = isFormInput || Boolean(ae?.closest?.('.sb-card-editing, .suibi-composer, .cf-note-input, .lg-search-input, .lg-composer-input, .drawer-body input, .drawer-body textarea, .drawer-body select'));
+      const editingPersonal = isFormInput || Boolean(ae?.closest?.('.sb-card-editing, .suibi-composer, .cf-note-input, .lg-search-input, .lg-composer-input, .tabulator-editing, .tabulator-header-filter, .drawer-body input, .drawer-body textarea, .drawer-body select')) || Boolean(document.querySelector('.tabulator-popup-container, .tabulator-editing'));
       if (silent && (imeGuard.composing || editingPersonal)) {
         imeGuard.pendingRender = true;
       } else {
@@ -851,8 +868,13 @@ document.addEventListener('click', async (ev) => {
       const tgt = target.getAttribute('data-target') || '';
       const tid = target.getAttribute('data-id') || '';
       if (!tid) break;
-      if (tgt === 'master') state.masterSearch[tid] = '';
-      else if (tgt === 'trips') {
+      if (tgt === 'master') {
+        state.masterSearch[tid] = '';
+        const inp = document.querySelector(`input[data-field="master-search"][data-id="${tid}"]`);
+        if (inp) inp.value = '';
+        const proj = getTask(tid);
+        if (proj && updateMasterGridInPlace(proj)) break;
+      } else if (tgt === 'trips') {
         state.logisticsSearch[tid] = '';
         state.logisticsPage[tid] = 1;
       } else if (tgt === 'transfer') state.transferSearch[tid] = '';
@@ -1156,13 +1178,29 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'master-toggle-header-filter': {
+      saveMasterHeaderFilterOpen(state.masterHeaderFilterOpen === false);
+      render();
+      break;
+    }
+
+    case 'master-reset-grid-layout': {
+      const pid = target.getAttribute('data-id') || state.activeProjectId || '';
+      if (pid) {
+        resetMasterGridLayout(pid);
+        showToast('已恢复默认列宽与列顺序', 'check');
+        render();
+      }
+      break;
+    }
+
     case 'master-clear-all-col-filters': {
       const pid = target.getAttribute('data-id') || '';
       if (pid && state.masterColFilters[pid]) {
         state.masterColFilters[pid] = {};
       }
       state.masterColFilterOpen = null;
-      render();
+      clearMasterGridHeaderFilters();
       break;
     }
 
@@ -2358,6 +2396,8 @@ document.addEventListener('click', async (ev) => {
       const f = target.getAttribute('data-filter') || 'all';
       if (pid) {
         state.masterFilter[pid] = f;
+        const proj = getTask(pid);
+        if (proj && updateMasterGridInPlace(proj)) break;
         render();
       }
       break;
@@ -10518,8 +10558,11 @@ document.addEventListener('input', (ev) => {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {
       state.masterSearch[pid] = el.value;
-      render();
-      restoreFocus(`input[data-field="master-search"][data-id="${pid}"]`);
+      const proj = getTask(pid);
+      if (!proj || !updateMasterGridInPlace(proj)) {
+        render();
+        restoreFocus(`input[data-field="master-search"][data-id="${pid}"]`);
+      }
     }
   } else if (field === 'master-col-filter-search') {
     if (state.masterColFilterOpen) {

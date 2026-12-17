@@ -1,5 +1,13 @@
 import { icon } from '../icons.js';
-import { esc, getMasterColGroupConfig, getMasterColOrder, getProjects, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
+import { esc, getProjects, hasBusinessAction, getSubTabPerm, getTask, isLanGuest, renderMarkdownLite, state } from '../state.js';
+import {
+  buildEffectiveMasterGroupConfig,
+  buildMasterDataset,
+  MASTER_COL_GROUPS,
+  MASTER_COLUMNS,
+} from './master_data.js';
+
+export { MASTER_COL_GROUPS, MASTER_COLUMNS, buildEffectiveMasterGroupConfig };
 
 export const MODULE_LABELS = {
   dashboard: '项目态势',
@@ -727,603 +735,36 @@ export function renderChatView() {
   `;
 }
 
-export const MASTER_COL_GROUPS = [
-  { id: 'basic', label: '基础信息', short: '基础', keys: ['dept', 'gender', 'mobile', 'id_card', 'is_staff', 'vip_level', 'inviter'] },
-  { id: 'trips', label: '行程信息', short: '行程', keys: ['arr_date', 'arr_flight', 'arr_time', 'dep_date', 'dep_flight', 'dep_time'] },
-  { id: 'logistics', label: '住餐状态', short: '住餐', keys: ['hotel', 'diet', 'note'] },
-];
-
-export const MASTER_COLUMNS = [
-  { key: 'dept', label: '部门', group: 'basic' },
-  { key: 'gender', label: '性别', group: 'basic' },
-  { key: 'mobile', label: '手机号', group: 'basic' },
-  { key: 'id_card', label: '身份证号', group: 'basic' },
-  { key: 'is_staff', label: '人员类型', group: 'basic' },
-  { key: 'vip_level', label: '身份/VIP', group: 'basic' },
-  { key: 'inviter', label: '邀请人', group: 'basic' },
-  { key: 'arr_date', label: '去程日期', group: 'trips' },
-  { key: 'arr_flight', label: '去程航班', group: 'trips' },
-  { key: 'arr_time', label: '去程时刻', group: 'trips' },
-  { key: 'dep_date', label: '返程日期', group: 'trips' },
-  { key: 'dep_flight', label: '返程航班', group: 'trips' },
-  { key: 'dep_time', label: '返程时刻', group: 'trips' },
-  { key: 'hotel', label: '酒店/房号', group: 'logistics' },
-  { key: 'diet', label: '忌口', group: 'logistics' },
-  { key: 'note', label: '备注', group: 'logistics' },
-];
-
-const EMPTY_FILTER_VAL = '__EMPTY__';
 const ICON_COL_FILTER = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
 
-export function getMasterColRawValue(col, x) {
-  if (!col || !x) return '';
-  if (col.key === 'name') return String(x.g.name || '').trim();
-  if (col.extraName) {
-    const val = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? x.g.extra_fields[col.extraName] : '';
-    return String(val ?? '').trim();
-  }
-  switch (col.key) {
-    case 'dept': return String(x.g.dept || x.g.department || '').trim();
-    case 'gender': return String(x.g.gender || x.g.sex || '').trim();
-    case 'mobile': return String(x.phone || '').trim();
-    case 'id_card': return String(x.g.id_card || '').trim();
-    case 'is_staff': return Number(x.g.is_staff || 0) === 1 ? '员工' : '嘉宾';
-    case 'vip_level': return String(x.vipText || '').trim();
-    case 'inviter': return String(x.g.inviter || '').trim();
-    case 'arr_date': return String(x.arrDate || '').trim();
-    case 'arr_flight': return String(x.arrF || '').trim();
-    case 'arr_time': return String(x.arrTime || '').trim();
-    case 'dep_date': return String(x.depDate || '').trim();
-    case 'dep_flight': return String(x.depF || '').trim();
-    case 'dep_time': return String(x.depTime || '').trim();
-    case 'hotel': return String(x.hotelLbl || '').trim();
-    case 'diet': return String(x.diet || '').trim();
-    case 'note': {
-      const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
-      return String(efNote || x.g.note || x.g.remarks || '').trim();
-    }
-    default: return '';
-  }
-}
-
-export function buildEffectiveMasterGroupConfig(pid, allMasterCols) {
-  const saved = getMasterColGroupConfig(pid);
-  if (saved && Array.isArray(saved.groups)) {
-    const validIds = new Set(saved.groups.map((g) => g.id));
-    const colMap = saved.colMap && typeof saved.colMap === 'object' ? saved.colMap : {};
-    const groups = saved.groups.map((g) => ({
-      id: String(g.id),
-      label: String(g.label || g.id).trim() || String(g.id),
-      short: String(g.short || g.label || g.id).trim().slice(0, 4) || String(g.id),
-    }));
-    const cols = allMasterCols.map((c) => {
-      if (Object.prototype.hasOwnProperty.call(colMap, c.key)) {
-        const assigned = String(colMap[c.key] || '');
-        return { ...c, group: assigned && validIds.has(assigned) ? assigned : '' };
-      }
-      return { ...c, group: c.group && validIds.has(c.group) ? c.group : '' };
-    });
-    return { groups, cols, isCustom: true };
-  }
-  const groups = MASTER_COL_GROUPS.map((g) => ({ id: g.id, label: g.label, short: g.short || g.label.slice(0, 4) }));
-  const cols = allMasterCols.map((c) => ({ ...c, group: c.group || '' }));
-  return { groups, cols, isCustom: false };
-}
-
 export function renderMasterSubView(project) {
-  const pid = project.id;
-  const board = state.logisticsBoards?.[pid] || null;
-  const guests = Array.isArray(board?.guests) ? board.guests : [];
-  const trips = Array.isArray(board?.trips) ? board.trips : [];
-  const rooms = Array.isArray(board?.rooms) ? board.rooms : [];
-  const conflicts = Array.isArray(board?.conflicts) ? board.conflicts : [];
-  const syncAlerts = Array.isArray(board?.master_sync_alerts) ? board.master_sync_alerts : [];
-  const counts = board?.counts || { total: guests.length, missing_trip: 0, unassigned_room: 0, conflicts: 0 };
+  const dataset = buildMasterDataset(project);
+  const {
+    pid,
+    guests,
+    syncAlerts,
+    stats,
+    filterKey,
+    baseTotal,
+    rows,
+    allMasterCols,
+    visibleCols,
+    activeGroups,
+    foldedGroups,
+    hiddenSet,
+  } = dataset;
   const canEditMaster = hasBusinessAction('master.update');
   const canCreateMaster = hasBusinessAction('master.create');
-
-  const arrTripByGuest = {};
-  const depTripByGuest = {};
-  for (const tr of trips) {
-    if (!tr || !tr.guest_id) continue;
-    if (tr.direction === 'departure') depTripByGuest[tr.guest_id] = tr;
-    else arrTripByGuest[tr.guest_id] = tr;
-  }
-  const hotelNameById = {};
-  for (const h of (board?.hotels_config || board?.hotels || [])) {
-    if (h?.id && h?.name) hotelNameById[h.id] = h.name;
-  }
-  const roomByGuest = {};
-  for (const rm of rooms) {
-    const lbl = [rm.hotel_name || rm.hotel || hotelNameById[rm.hotel_id] || '', rm.room_no || ''].filter(Boolean).join(' · ');
-    for (const sl of (rm.slots || [])) {
-      if (sl.type === 'guest' && sl.guest_id) {
-        roomByGuest[sl.guest_id] = lbl || '已分房';
-      }
-    }
-  }
-  const conflictDescByGuest = {};
-  for (const c of conflicts) {
-    if (c && c.target_id) {
-      if (!conflictDescByGuest[c.target_id]) conflictDescByGuest[c.target_id] = [];
-      conflictDescByGuest[c.target_id].push(c.desc || c.message || '存在异常');
-    }
-  }
-
-  const enriched = guests.map((g) => {
-    const gid = g.guest_id || '';
-    const phone = String(g.mobile || g.phone || '').trim();
-    const arrTr = arrTripByGuest[gid] || null;
-    const depTr = depTripByGuest[gid] || null;
-    const arrDate = String(arrTr?.trip_date || g.arrival?.date || g.arr_date || '').trim();
-    const arrF = String(arrTr?.transport_no || g.arrival?.flight || g.arr_flight || '').trim();
-    const _cleanTripTime = (tr, fb) => {
-      const v = String(tr?.trip_time || fb || '').trim();
-      if (v && !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(v)) return v;
-      const eta = String(tr?.eta || '').trim();
-      const m = eta.match(/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\s+(.+)$/);
-      return (m && m[1] && !/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$/.test(m[1].trim())) ? m[1].trim() : '';
-    };
-    const arrTime = _cleanTripTime(arrTr, g.arrival?.time || g.arr_time || '');
-    const depDate = String(depTr?.trip_date || g.departure?.date || g.dep_date || '').trim();
-    const depF = String(depTr?.transport_no || g.departure?.flight || g.dep_flight || '').trim();
-    const depTime = _cleanTripTime(depTr, g.departure?.time || g.dep_time || '');
-    const hasTrip = Boolean(arrF || g.self_travel);
-    const hotelLbl = String(roomByGuest[gid] || g.hotel || g.hotel_name || hotelNameById[g.assigned_hotel_id] || '').trim();
-    const hasRoom = Boolean(hotelLbl);
-    const hasPhone = Boolean(phone);
-    const hasDept = Boolean(String(g.dept || g.department || '').trim());
-    const vipText = String(g.vip_level || g.role || g.title || '').trim();
-    const isVip = Boolean(g.is_vip || /vip|重要|领导/i.test(`${vipText} ${g.tags || ''}`));
-    const diet = String(g.diet_note || g.diet || '').trim();
-    const cfList = conflictDescByGuest[gid] || [];
-    const hasConflict = cfList.length > 0;
-    const isCancelled = (g.attendance_status || 'confirmed') === 'cancelled';
-
-    const missing = [];
-    if (!hasPhone) missing.push('缺手机');
-    if (!hasDept) missing.push('缺部门');
-    if (!isCancelled && !hasTrip) missing.push('缺航班');
-    if (!isCancelled && !hasRoom) missing.push('缺分房');
-    const score = 4 - missing.length;
-    return {
-      g, gid, phone, arrDate, arrF, arrTime, depDate, depF, depTime,
-      hasTrip, hotelLbl, hasRoom, hasPhone, isVip, vipText, diet,
-      hasConflict, cfTip: cfList.join('；'), isCancelled, missing, score,
-    };
-  });
-
-  const activeList = enriched.filter((x) => !x.isCancelled);
-  const statMissingTrip = activeList.filter((x) => !x.hasTrip).length;
-  const statMissingRoom = activeList.filter((x) => !x.hasRoom).length;
-  const statMissingPhone = activeList.filter((x) => !x.hasPhone).length;
-  const statVip = activeList.filter((x) => x.isVip).length;
-  const statDiet = activeList.filter((x) => Boolean(x.diet)).length;
-  const statConflict = activeList.filter((x) => x.hasConflict).length;
-  const cancelledList = enriched.filter((x) => x.isCancelled);
-  const statCancelled = cancelledList.length;
-
-  const filterKey = state.masterFilter?.[pid] || 'all';
-  const q = String(state.masterSearch?.[pid] || '').trim().toLowerCase();
-
-  const baseFiltered = enriched.filter((x) => {
-    const drill = state.dashboard.drillByProject?.[pid];
-    if (drill?.module === 'master' && !drill.ids.includes(x.g.guest_id)) return false;
-    if (filterKey === 'cancelled') {
-      if (!x.isCancelled) return false;
-    } else if (x.isCancelled) {
-      return false;
-    }
-    if (filterKey === 'missing_trip' && x.hasTrip) return false;
-    if (filterKey === 'missing_room' && x.hasRoom) return false;
-    if (filterKey === 'missing_phone' && x.hasPhone) return false;
-    if (filterKey === 'vip' && !x.isVip) return false;
-    if (filterKey === 'diet' && !x.diet) return false;
-    if (filterKey === 'conflict' && !x.hasConflict) return false;
-    if (q) {
-      const extraVals = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? Object.values(x.g.extra_fields).join(' ') : '';
-      const hay = `${x.g.name || ''} ${x.g.dept || x.g.department || ''} ${x.phone} ${x.arrF} ${x.depF} ${x.hotelLbl} ${x.g.inviter || ''} ${x.vipText} ${x.diet} ${x.g.source_note || ''} ${extraVals}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  const extraColNames = Array.isArray(board?.master_extra_columns)
-    ? board.master_extra_columns.map((c) => String(c || '').trim()).filter(Boolean)
-    : [];
-  const coreLabels = new Set(MASTER_COLUMNS.map((c) => c.label));
-  const dynamicExtraCols = extraColNames
-    .filter((lbl) => !coreLabels.has(lbl))
-    .map((lbl) => ({ key: `extra:${lbl}`, label: lbl, extraName: lbl }));
-  const rawAllMasterCols = [...MASTER_COLUMNS, ...dynamicExtraCols];
-  const { groups: activeGroups, cols: groupedMasterCols } = buildEffectiveMasterGroupConfig(pid, rawAllMasterCols);
-  const savedOrder = getMasterColOrder(pid);
-  const allMasterCols = (() => {
-    if (!savedOrder.length) return groupedMasterCols;
-    const byKey = new Map(groupedMasterCols.map((c) => [c.key, c]));
-    const ordered = [];
-    const seen = new Set();
-    for (const k of savedOrder) {
-      if (byKey.has(k) && !seen.has(k)) {
-        seen.add(k);
-        ordered.push(byKey.get(k));
-      }
-    }
-    for (const c of groupedMasterCols) {
-      if (!seen.has(c.key)) ordered.push(c);
-    }
-    return ordered;
-  })();
-
-  const colLookup = { name: { key: 'name', label: '姓名' } };
-  for (const c of allMasterCols) colLookup[c.key] = c;
-
-  const colFilters = state.masterColFilters?.[pid] && typeof state.masterColFilters[pid] === 'object'
-    ? state.masterColFilters[pid]
-    : {};
-  const activeColFilterKeys = Object.keys(colFilters).filter((k) => Array.isArray(colFilters[k]) && colLookup[k]);
-
-  const matchesColFilters = (x, skipColKey = '') => {
-    for (const fk of activeColFilterKeys) {
-      if (fk === skipColKey) continue;
-      const allowedVals = colFilters[fk];
-      const rawV = getMasterColRawValue(colLookup[fk], x);
-      const normV = rawV === '' ? EMPTY_FILTER_VAL : rawV;
-      if (!allowedVals.includes(normV)) return false;
-    }
-    return true;
-  };
-
-  let filtered = baseFiltered.filter((x) => matchesColFilters(x));
-  filtered.sort((a, b) => {
-    if (a.hasConflict !== b.hasConflict) return a.hasConflict ? -1 : 1;
-    if (a.score !== b.score) return a.score - b.score;
-    return String(a.g.name || '').localeCompare(String(b.g.name || ''), 'zh-Hans-CN');
-  });
-
-  const hiddenSet = new Set(Array.isArray(state.masterHiddenCols) ? state.masterHiddenCols : []);
-  const activeGroupIds = new Set(activeGroups.map((g) => g.id));
-  const foldedGroups = new Set(
-    (Array.isArray(state.masterFoldedGroups) ? state.masterFoldedGroups : []).filter((gid) => activeGroupIds.has(gid))
-  );
-  const visibleCols = allMasterCols.filter((c) => !hiddenSet.has(c.key));
   const colMenuOpen = Boolean(state.masterColMenuOpen);
-
-  // Build contiguous Excel outline segments from visibleCols + col.group
-  const outlineSegs = [];
-  const groupById = new Map(activeGroups.map((g) => [g.id, g]));
-  for (const col of visibleCols) {
-    const gid = col.group && groupById.has(col.group) ? col.group : '';
-    if (gid) {
-      const prev = outlineSegs[outlineSegs.length - 1];
-      if (prev && prev.type === 'group' && prev.groupId === gid) {
-        prev.cols.push(col);
-      } else {
-        const grp = groupById.get(gid);
-        outlineSegs.push({
-          type: 'group',
-          groupId: gid,
-          label: grp?.label || gid,
-          short: grp?.short || grp?.label || gid,
-          collapsed: foldedGroups.has(gid),
-          cols: [col],
-        });
-      }
-    } else {
-      outlineSegs.push({ type: 'col', col });
-    }
-  }
-
-  // Zero-width collapsed groups attach to adjacent visible column seams
-  const visibleSlots = [];
-  let pendingLeading = [];
-  for (const seg of outlineSegs) {
-    if (seg.type === 'group' && seg.collapsed) {
-      pendingLeading.push(seg);
-    } else {
-      visibleSlots.push({
-        seg,
-        leadingCollapsed: pendingLeading,
-        trailingCollapsed: [],
-      });
-      pendingLeading = [];
-    }
-  }
-  let stickyTrailingCollapsed = [];
-  if (pendingLeading.length > 0) {
-    if (visibleSlots.length > 0) {
-      visibleSlots[visibleSlots.length - 1].trailingCollapsed = pendingLeading;
-    } else {
-      stickyTrailingCollapsed = pendingLeading;
-    }
-  }
-
-  const activeVisibleGroupIds = Array.from(new Set(
-    outlineSegs.filter((s) => s.type === 'group').map((s) => s.groupId)
-  ));
-  const anyGroupExpanded = activeVisibleGroupIds.some((gid) => !foldedGroups.has(gid));
-  const allGroupsCollapsed = activeVisibleGroupIds.length > 0 && !anyGroupExpanded;
-
-  // Crisp stacked-square [-] / [+] SVG icons matching Excel outline boxes
-  const ICON_OUTLINE_COLLAPSE_ALL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="9.5" height="9.5" rx="1.5"/><path d="M5 6.75h3.5"/><path d="M5.5 14h6.5a2 2 0 0 0 2-2V5.5"/></svg>';
-  const ICON_OUTLINE_EXPAND_ALL = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="9.5" height="9.5" rx="1.5"/><path d="M5 6.75h3.5M6.75 5v3.5"/><path d="M5.5 14h6.5a2 2 0 0 0 2-2V5.5"/></svg>';
-
-  const renderSeamCluster = (list, side) => {
-    if (!list || list.length === 0) return '';
-    return `<span class="mv-seam-plus-cluster ${side === 'left' ? 'is-left' : 'is-right'}">${list.map((seg) =>
-      `<button type="button" class="mv-seam-plus-btn" data-action="master-toggle-col-group" data-group="${esc(seg.groupId)}" title="点击展开「${esc(seg.label)}」（${seg.cols.length} 列）" aria-label="展开${esc(seg.label)}">+</button>`
-    ).join('')}</span>`;
-  };
-
-  const openFilterState = state.masterColFilterOpen?.pid === pid ? state.masterColFilterOpen : null;
-  const openColKey = openFilterState?.colKey || '';
-  const openFilterSearch = String(openFilterState?.search || '').trim().toLowerCase();
-
-  const renderColFilterPopover = (col) => {
-    if (openColKey !== col.key) return '';
-    const crossRows = baseFiltered.filter((x) => matchesColFilters(x, col.key));
-    const countMap = new Map();
-    for (const x of crossRows) {
-      const rawV = getMasterColRawValue(col, x);
-      const normV = rawV === '' ? EMPTY_FILTER_VAL : rawV;
-      countMap.set(normV, (countMap.get(normV) || 0) + 1);
-    }
-    const entries = Array.from(countMap.entries()).sort((a, b) => {
-      if (a[0] === EMPTY_FILTER_VAL) return 1;
-      if (b[0] === EMPTY_FILTER_VAL) return -1;
-      if (b[1] !== a[1]) return b[1] - a[1];
-      return a[0].localeCompare(b[0], 'zh-Hans-CN');
-    });
-    const allVals = entries.map((e) => e[0]);
-    state._masterColFilterAllVals = { pid, colKey: col.key, allVals };
-    const draftVal = openFilterState?.hasDraft ? openFilterState.draft : colFilters[col.key];
-    const selectedSet = Array.isArray(draftVal) ? new Set(draftVal) : null;
-    const shownEntries = openFilterSearch
-      ? entries.filter(([v]) => (v === EMPTY_FILTER_VAL ? '(空白)' : v).toLowerCase().includes(openFilterSearch))
-      : entries;
-
-    return `
-      <div class="mv-col-filter-pop" data-stop-prop="1">
-        <div class="mv-cf-head">
-          <span class="mv-cf-title">筛选 · ${esc(col.label)}</span>
-          <span class="meta-caption tabular">${entries.length} 项</span>
-        </div>
-        <div class="mv-cf-search-wrap">
-          <input
-            type="text"
-            class="mv-cf-search"
-            data-field="master-col-filter-search"
-            data-id="${esc(pid)}"
-            data-col="${esc(col.key)}"
-            placeholder="搜索选项…"
-            value="${esc(openFilterState?.search || '')}"
-          />
-        </div>
-        <div class="mv-cf-quick">
-          <button type="button" class="mv-cf-qbtn" data-action="master-col-filter-select-all" data-id="${esc(pid)}" data-col="${esc(col.key)}">全选</button>
-          <button type="button" class="mv-cf-qbtn" data-action="master-col-filter-clear-all" data-id="${esc(pid)}" data-col="${esc(col.key)}">清空</button>
-          <button type="button" class="mv-cf-qbtn" data-action="master-col-filter-only-nonempty" data-id="${esc(pid)}" data-col="${esc(col.key)}">仅非空</button>
-          <button type="button" class="mv-cf-qbtn" data-action="master-col-filter-only-empty" data-id="${esc(pid)}" data-col="${esc(col.key)}">仅空白</button>
-        </div>
-        <div class="mv-cf-list">
-          ${shownEntries.length === 0 ? '<div class="mv-cf-empty">无匹配值</div>' : shownEntries.map(([v, cnt]) => {
-            const isChecked = selectedSet === null ? true : selectedSet.has(v);
-            const disp = v === EMPTY_FILTER_VAL ? '(空白)' : v;
-            return `
-              <div class="mv-cf-row">
-                <button
-                  type="button"
-                  class="mv-cf-opt ${isChecked ? 'is-checked' : ''} ${v === EMPTY_FILTER_VAL ? 'is-empty-opt' : ''}"
-                  data-action="master-col-filter-toggle-val"
-                  data-id="${esc(pid)}"
-                  data-col="${esc(col.key)}"
-                  data-val="${esc(v)}"
-                >
-                  <span class="mv-cf-chk">${isChecked ? icon('checkSm') : ''}</span>
-                  <span class="mv-cf-val" title="${esc(disp)}">${esc(disp)}</span>
-                  <span class="mv-cf-cnt tabular">${cnt}</span>
-                </button>
-                <button
-                  type="button"
-                  class="mv-cf-only-btn"
-                  data-action="master-col-filter-only-val"
-                  data-id="${esc(pid)}"
-                  data-col="${esc(col.key)}"
-                  data-val="${esc(v)}"
-                  title="仅筛选「${esc(disp)}」"
-                >仅看</button>
-              </div>
-            `;
-          }).join('')}
-        </div>
-        <div class="mv-cf-foot">
-          <button type="button" class="btn-ghost-xs" data-action="master-col-filter-reset-col" data-id="${esc(pid)}" data-col="${esc(col.key)}">重置此列</button>
-          <button type="button" class="btn-primary btn-xs" data-action="master-close-col-filter">完成</button>
-        </div>
-      </div>
-    `;
-  };
-
-  const renderFilterableTh = (col, extraClass = '', draggable = false) => {
-    const isFiltered = Array.isArray(colFilters[col.key]);
-    const isOpen = openColKey === col.key;
-    const dragAttrs = draggable
-      ? `draggable="true" data-mv-drag-type="col" data-mv-drag-id="${esc(col.key)}" data-id="${esc(pid)}"`
-      : '';
-    return `
-      <th class="${extraClass} ${draggable ? 'mv-col-draggable' : ''} lg-nowrap mv-th-filterable ${isOpen ? 'is-filter-open' : ''}" ${dragAttrs}>
-        <div class="mv-th-inner">
-          ${draggable ? '<span class="mv-drag-dots" aria-hidden="true">⋮⋮</span>' : ''}
-          <span class="mv-th-lbl">${esc(col.label)}</span>
-          <button
-            type="button"
-            class="mv-th-filter-btn ${isFiltered ? 'is-active' : ''} ${isOpen ? 'is-open' : ''}"
-            data-action="master-toggle-col-filter"
-            data-id="${esc(pid)}"
-            data-col="${esc(col.key)}"
-            title="按「${esc(col.label)}」筛选"
-            aria-label="按${esc(col.label)}筛选"
-          >${ICON_COL_FILTER}</button>
-        </div>
-        ${renderColFilterPopover(col)}
-      </th>
-    `;
-  };
+  const headerFilterOpen = state.masterHeaderFilterOpen !== false;
+  const masterQ = String(state.masterSearch?.[pid] || '');
+  const mobileMode = state.masterMobileMode === 'table' ? 'table' : 'cards';
 
   const triageBtn = (key, label, cnt, warn = false) => `
     <button type="button" class="tag-tab ${filterKey === key ? 'is-active' : ''} ${warn && cnt > 0 ? 'is-warn' : ''}" data-action="master-set-filter" data-id="${esc(pid)}" data-filter="${key}">
       <span>${label}</span><span class="cnt tabular">${cnt}</span>
     </button>
   `;
-  const masterQ = String(state.masterSearch?.[pid] || '');
-
-  const renderCell = (col, x) => {
-    if (col.isFoldedGroup) {
-      let summary = '—';
-      let isWarn = false;
-      if (col.groupId === 'trips') {
-        const parts = [x.arrF, x.depF].filter(Boolean);
-        summary = parts.length > 0 ? parts.join(' / ') : (x.g.self_travel ? '自行' : '待补');
-        isWarn = !x.hasTrip && !x.isCancelled;
-      } else if (col.groupId === 'basic') {
-        summary = String(x.g.dept || x.g.department || (x.phone ? x.phone.slice(-4) : '') || '—');
-      } else if (col.groupId === 'logistics') {
-        summary = x.hasRoom ? x.hotelLbl : (x.isCancelled ? '已退出' : '待分房');
-        isWarn = !x.hasRoom && !x.isCancelled;
-      } else {
-        const vals = [];
-        for (const gc of (col.groupCols || [])) {
-          const v = getMasterColRawValue(gc, x);
-          if (v) vals.push(v);
-          if (vals.length >= 2) break;
-        }
-        summary = vals.length > 0 ? vals.join(' · ') : '—';
-      }
-      return `
-        <td class="mv-folded-cell lg-nowrap">
-          <button
-            type="button"
-            class="mv-folded-chip ${isWarn ? 'is-warn' : ''}"
-            data-action="master-toggle-col-group"
-            data-group="${esc(col.groupId)}"
-            title="点击展开「${esc(col.fullLabel)}」（${col.count} 列）"
-          >${esc(summary)}</button>
-        </td>
-      `;
-    }
-    if (col.extraName) {
-      const val = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields[col.extraName] || '') : '';
-      return `<td class="master-note-cell" title="${esc(val)}">${val ? esc(val) : '<span class="meta-caption">—</span>'}</td>`;
-    }
-    switch (col.key) {
-      case 'dept': return `<td class="lg-nowrap">${esc(x.g.dept || x.g.department || '—')}</td>`;
-      case 'gender': return `<td class="lg-nowrap">${esc(x.g.gender || x.g.sex || '—')}</td>`;
-      case 'mobile': return `<td class="tabular lg-nowrap">${x.phone ? esc(x.phone) : '<span class="mv-miss-txt">待补</span>'}</td>`;
-      case 'id_card': return `<td class="tabular lg-nowrap">${esc(x.g.id_card || '—')}</td>`;
-      case 'is_staff': return `<td class="lg-nowrap">${Number(x.g.is_staff || 0) === 1 ? '<span class="mv-tag">员工</span>' : '<span class="meta-caption">嘉宾</span>'}</td>`;
-      case 'vip_level': return `<td class="lg-nowrap">${x.vipText ? `<span class="mv-tag ${x.isVip ? 'is-vip' : ''}">${esc(x.vipText)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
-      case 'inviter': return `<td class="lg-nowrap">${esc(x.g.inviter || '—')}${x.g.inviter_phone ? ` <span class="meta-caption tabular">${esc(x.g.inviter_phone)}</span>` : ''}</td>`;
-      case 'arr_date':
-      case 'arr_flight':
-      case 'arr_time':
-      case 'dep_date':
-      case 'dep_flight':
-      case 'dep_time': {
-        const isDep = col.key.startsWith('dep_');
-        const kind = col.key.slice(4);
-        const baseDate = isDep ? x.depDate : x.arrDate;
-        const rawFlight = String((isDep ? x.depF : x.arrF) || '').trim();
-        const rawTime = String((isDep ? x.depTime : x.arrTime) || '').trim();
-        const fSegs = rawFlight ? rawFlight.split(/[/；;]+/).map((s) => s.trim()).filter(Boolean) : [];
-        const tSegs = rawTime ? rawTime.split(/[/；;]+/).map((s) => s.trim()).filter(Boolean) : [];
-        const legCount = Math.max(fSegs.length, tSegs.length, 1);
-        const hasMulti = fSegs.length > 1 || tSegs.length > 1;
-        const _splitDT = (seg) => {
-          const s = String(seg || '').trim();
-          if (!s) return { date: '', time: '' };
-          const fm = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
-          if (fm) return { date: `${fm[1]}-${fm[2].padStart(2, '0')}-${fm[3].padStart(2, '0')}`, time: fm[4].trim() };
-          const sm = s.match(/^(\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
-          if (sm) {
-            const yr = String(baseDate || '').slice(0, 4) || String(new Date().getFullYear());
-            return { date: `${yr}-${sm[1].padStart(2, '0')}-${sm[2].padStart(2, '0')}`, time: sm[3].trim() };
-          }
-          return { date: '', time: s };
-        };
-        const _off = (tStr) => {
-          const s = String(tStr || '').trim();
-          const pm = s.match(/\(\+(\d+)\)/);
-          if (pm) return parseInt(pm[1], 10) || 0;
-          const ms = [...s.matchAll(/(\d{1,2}):(\d{2})/g)];
-          if (ms.length >= 2) {
-            const dM = parseInt(ms[0][1], 10) * 60 + parseInt(ms[0][2], 10);
-            const aM = parseInt(ms[ms.length - 1][1], 10) * 60 + parseInt(ms[ms.length - 1][2], 10);
-            if (aM < dM) return 1;
-          }
-          return 0;
-        };
-        const legs = Array.from({ length: legCount }, (_, idx) => {
-          const sp = _splitDT(tSegs[idx] || '');
-          const off = _off(sp.time);
-          const cleanT = sp.time && !/\(\+\d+\)/.test(sp.time) && off > 0 ? `${sp.time}(+${off})` : sp.time;
-          return {
-            date: sp.date || baseDate || '',
-            flight: fSegs[idx] || '',
-            time: cleanT,
-            off,
-            isPrimary: isDep ? idx === 0 : idx === legCount - 1,
-          };
-        });
-        if (!hasMulti) {
-          const lg = legs[0];
-          if (kind === 'date') {
-            const badge = lg.off > 0 ? `<span class="lg-day-plus">+${lg.off}</span>` : '';
-            return `<td class="tabular lg-nowrap">${esc(lg.date || '—')}${badge}</td>`;
-          }
-          if (kind === 'flight') {
-            return `<td class="tabular lg-nowrap">${lg.flight ? `<strong>${esc(lg.flight)}</strong>` : (isDep ? '<span class="meta-caption">—</span>' : '<span class="mv-miss-txt">待补</span>')}</td>`;
-          }
-          return `<td class="tabular lg-nowrap">${esc(lg.time || '—')}</td>`;
-        }
-        return `<td class="tabular lg-nowrap"><div class="lg-leg-list">${legs.map((lg) => {
-          const cls = lg.isPrimary ? 'is-primary' : 'is-transit';
-          if (kind === 'date') {
-            const badge = lg.off > 0 ? `<span class="lg-day-plus">+${lg.off}</span>` : '';
-            return `<div class="lg-leg-line ${cls}">${esc(lg.date || '—')}${badge}</div>`;
-          }
-          if (kind === 'flight') {
-            return `<div class="lg-leg-line ${cls}">${esc(lg.flight || '—')}</div>`;
-          }
-          return `<div class="lg-leg-line ${cls}">${esc(lg.time || '—')}</div>`;
-        }).join('')}</div></td>`;
-      }
-      case 'hotel': return `<td class="lg-nowrap">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</td>`;
-      case 'diet': return `<td class="lg-nowrap">${x.diet ? `<span class="mv-tag is-diet">${esc(x.diet)}</span>` : '<span class="meta-caption">—</span>'}</td>`;
-      case 'note': {
-        const efNote = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? (x.g.extra_fields['备注'] || '') : '';
-        const noteVal = efNote || x.g.source_note || x.g.note || x.g.remarks || '';
-        return `<td class="master-note-cell" title="${esc(noteVal)}">${esc(noteVal || '—')}</td>`;
-      }
-      default: return '<td>—</td>';
-    }
-  };
-
-  const baseTotal = filterKey === 'cancelled' ? cancelledList.length : activeList.length;
-  const renderFooterCell = (col) => {
-    if (col.isFoldedGroup) {
-      return `<td class="mv-tfoot-cell lg-nowrap"><span class="meta-caption tabular">${col.count} 列</span></td>`;
-    }
-    let filledCnt = 0;
-    for (const x of filtered) {
-      if (getMasterColRawValue(col, x) !== '') filledCnt += 1;
-    }
-    const emptyCnt = filtered.length - filledCnt;
-    return `
-      <td class="mv-tfoot-cell tabular lg-nowrap" title="${esc(col.label)}：已填 ${filledCnt}，空白 ${emptyCnt}">
-        <span class="mv-cnt-filled">已填 ${filledCnt}</span>${emptyCnt > 0 ? `<span class="mv-cnt-empty">空 ${emptyCnt}</span>` : ''}
-      </td>
-    `;
-  };
 
   const groupCfgOpen = state.masterGroupConfigOpen?.pid === pid;
   const renderGroupConfigModal = () => {
@@ -1333,16 +774,16 @@ export function renderMasterSubView(project) {
       <div class="modal-backdrop" data-action="master-close-group-config"></div>
       <div class="modal-card modal-card-wide mv-group-modal" role="dialog" aria-label="配置列组折叠" data-stop-prop="1">
         <div class="modal-head">
-          <h3>自定义折叠标签与列归属</h3>
+          <h3>自定义列分组与字段归属</h3>
           <button type="button" class="icon-btn-sm" data-action="master-close-group-config">${icon('close')}</button>
         </div>
         <div class="modal-body mv-grp-modal-body">
           <div class="mv-grp-section">
-            <div class="mv-grp-sec-title">折叠标签（点击可重命名，删除后该组字段转为常驻列）</div>
+            <div class="mv-grp-sec-title">列分组（点击可重命名，删除后该组字段转为常驻列）</div>
             <div class="mv-grp-tags-list">
               ${activeGroups.map((g) => {
                 const totalCnt = allMasterCols.filter((c) => c.group === g.id).length;
-                const visCnt = visibleCols.filter((c) => c.group === g.id).length;
+                const visCnt = allMasterCols.filter((c) => c.group === g.id && !hiddenSet.has(c.key)).length;
                 const hidCnt = totalCnt - visCnt;
                 return `
                   <div class="mv-grp-tag-row">
@@ -1367,11 +808,11 @@ export function renderMasterSubView(project) {
                 class="rm2-input mv-grp-new-inp"
                 data-field="master-new-group-name"
                 data-id="${esc(pid)}"
-                placeholder="新建折叠标签名称，如：票务信息"
+                placeholder="新建列分组名称，如：票务信息"
                 value="${esc(newGrpName)}"
                 maxlength="16"
               />
-              <button type="button" class="btn-secondary btn-xs" data-action="master-add-group" data-id="${esc(pid)}">+ 新建标签</button>
+              <button type="button" class="btn-secondary btn-xs" data-action="master-add-group" data-id="${esc(pid)}">+ 新建分组</button>
             </div>
           </div>
           <div class="mv-grp-section">
@@ -1393,7 +834,7 @@ export function renderMasterSubView(project) {
                     >${isHidden ? '已隐藏' : '显示'}</button>
                   </div>
                   <select class="mv-grp-select" data-action-change="master-assign-col-group" data-id="${esc(pid)}" data-col="${esc(c.key)}">
-                    <option value="" ${!c.group ? 'selected' : ''}>常驻（不折叠）</option>
+                    <option value="" ${!c.group ? 'selected' : ''}>常驻（不分组）</option>
                     ${activeGroups.map((g) => `<option value="${esc(g.id)}" ${c.group === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
                   </select>
                 </div>
@@ -1410,33 +851,30 @@ export function renderMasterSubView(project) {
     `;
   };
 
-  const mobileMode = state.masterMobileMode === 'table' ? 'table' : 'cards';
-
-  const renderMobileCard = (x) => {
-    const isStaff = Number(x.g.is_staff || 0) === 1;
-    const deptTxt = String(x.g.dept || x.g.department || '').trim();
-    const cleanTel = String(x.phone || '').replace(/[^\d+]/g, '');
+  const renderMobileCard = (r) => {
+    const g = r._g || {};
+    const isStaff = r.is_staff === '员工';
+    const cleanTel = String(r.mobile || '').replace(/[^\d+]/g, '');
     const shortMd = (d) => String(d || '').replace(/^\d{4}-/, '');
-    const arrParts = [x.arrF, [shortMd(x.arrDate), x.arrTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
-    const depParts = [x.depF, [shortMd(x.depDate), x.depTime].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
-    const extraObj = x.g.extra_fields && typeof x.g.extra_fields === 'object' ? x.g.extra_fields : {};
+    const arrParts = [r.arr_flight, [shortMd(r.arr_date), r.arr_time].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const depParts = [r.dep_flight, [shortMd(r.dep_date), r.dep_time].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const extraObj = g.extra_fields && typeof g.extra_fields === 'object' ? g.extra_fields : {};
     const extraEntries = Object.entries(extraObj).filter(([, v]) => String(v || '').trim() !== '');
-    const noteTxt = String(extraObj['备注'] || x.g.source_note || x.g.note || x.g.remarks || '').trim();
     return `
-      <article class="mv-mc ${x.hasConflict ? 'is-conflict' : ''} ${x.isCancelled ? 'is-cancelled' : ''}">
+      <article class="mv-mc ${r._hasConflict ? 'is-conflict' : ''} ${r._isCancelled ? 'is-cancelled' : ''}">
         <div class="mv-mc-head">
           <div class="mv-mc-title">
-            <strong class="mv-mc-name">${esc(x.g.name || '')}</strong>
+            <strong class="mv-mc-name">${esc(r.name)}</strong>
             <span class="mv-tag ${isStaff ? '' : 'is-subtle'}">${isStaff ? '员工' : '嘉宾'}</span>
-            ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
-            ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
-            ${x.isCancelled ? '<span class="mv-tag is-err">未成行</span>' : ''}
+            ${r._isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
+            ${r._hasConflict ? `<span class="mv-tag is-err" title="${esc(r._cfTip)}">冲突</span>` : ''}
+            ${r._isCancelled ? '<span class="mv-tag is-err">未成行</span>' : ''}
           </div>
         </div>
         <div class="mv-mc-sub">
-          <span class="mv-mc-dept">${esc(deptTxt || '未填部门')}</span>
-          ${x.phone
-            ? `<a class="mv-mc-tel tabular" href="tel:${esc(cleanTel)}">${esc(x.phone)}</a>`
+          <span class="mv-mc-dept">${esc(r.dept || '未填部门')}</span>
+          ${r.mobile
+            ? `<a class="mv-mc-tel tabular" href="tel:${esc(cleanTel)}">${esc(r.mobile)}</a>`
             : '<span class="mv-miss-txt">缺手机号</span>'}
         </div>
         <div class="mv-mc-grid">
@@ -1450,47 +888,57 @@ export function renderMasterSubView(project) {
           </div>
           <div class="mv-mc-item">
             <span class="mv-mc-k">住宿</span>
-            <span class="mv-mc-v">${x.hasRoom ? esc(x.hotelLbl) : '<span class="mv-miss-txt">待分房</span>'}</span>
+            <span class="mv-mc-v">${r._hasRoom ? esc(r.hotel) : '<span class="mv-miss-txt">待分房</span>'}</span>
           </div>
-          ${x.diet ? `
+          ${r.diet ? `
             <div class="mv-mc-item">
               <span class="mv-mc-k">忌口</span>
-              <span class="mv-mc-v"><span class="mv-tag is-diet">${esc(x.diet)}</span></span>
+              <span class="mv-mc-v"><span class="mv-tag is-diet">${esc(r.diet)}</span></span>
             </div>
           ` : ''}
         </div>
-        ${(extraEntries.length > 0 || noteTxt) ? `
+        ${(extraEntries.length > 0 || r.note) ? `
           <details class="mv-mc-more">
-            <summary>更多字段 (${extraEntries.length + (noteTxt && !extraObj['备注'] ? 1 : 0)})</summary>
+            <summary>更多字段 (${extraEntries.length + (r.note && !extraObj['备注'] ? 1 : 0)})</summary>
             <div class="mv-mc-extra-list">
               ${extraEntries.map(([ek, ev]) => `<div class="mv-mc-extra-row"><span>${esc(ek)}</span><strong>${esc(ev)}</strong></div>`).join('')}
-              ${noteTxt && !extraObj['备注'] ? `<div class="mv-mc-extra-row"><span>备注</span><strong>${esc(noteTxt)}</strong></div>` : ''}
+              ${r.note && !extraObj['备注'] ? `<div class="mv-mc-extra-row"><span>备注</span><strong>${esc(r.note)}</strong></div>` : ''}
             </div>
           </details>
         ` : ''}
         <div class="mv-mc-foot">
-          ${canEditMaster && x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">彻底清除</button>` : ''}
-          ${canEditMaster && !x.isCancelled ? `<button type="button" class="btn-secondary btn-xs" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">编辑</button>` : ''}
-          ${!x.isCancelled ? `<button type="button" class="btn-ghost-xs" data-action="master-propose-collab" data-id="${esc(pid)}" data-entity="${esc(`${x.g.name || ''}${deptTxt ? `（${deptTxt}）` : ''}`)}">协同</button>` : ''}
-          ${hasBusinessAction('master.remove') && !x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">移出</button>` : ''}
+          ${canEditMaster && r._isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(r._gid)}">彻底清除</button>` : ''}
+          ${canEditMaster && !r._isCancelled ? `<button type="button" class="btn-secondary btn-xs" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="${esc(r._gid)}">编辑</button>` : ''}
+          ${!r._isCancelled ? `<button type="button" class="btn-ghost-xs" data-action="master-propose-collab" data-id="${esc(pid)}" data-entity="${esc(`${r.name}${r.dept ? `（${r.dept}）` : ''}`)}">协同</button>` : ''}
+          ${hasBusinessAction('master.remove') && !r._isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(r._gid)}">移出</button>` : ''}
         </div>
       </article>
     `;
   };
+
+  const activeGroupPills = activeGroups
+    .map((g) => {
+      const cnt = allMasterCols.filter((c) => c.group === g.id && !hiddenSet.has(c.key)).length;
+      if (cnt === 0) return '';
+      const isShown = !foldedGroups.has(g.id);
+      return `<button type="button" class="mv-group-pill ${isShown ? 'is-shown' : ''}" data-action="master-toggle-col-group" data-group="${esc(g.id)}" title="${isShown ? `点击折叠「${esc(g.label)}」` : `点击展开「${esc(g.label)}」`}"><span>${esc(g.label)}</span><span class="mv-gp-cnt tabular">${cnt}</span></button>`;
+    })
+    .filter(Boolean)
+    .join('');
 
   return `
     <div class="master-view is-mobile-${mobileMode}">
       <section class="l2-toolbar mv-triage-bar" aria-label="汇总表筛选与搜索">
         <div class="l2-left">
           <div class="tag-tabs" role="tablist">
-            ${triageBtn('all', '全部', activeList.length, false)}
-            ${triageBtn('missing_trip', '待补航班', statMissingTrip, true)}
-            ${triageBtn('missing_room', '待分房', statMissingRoom, true)}
-            ${triageBtn('missing_phone', '缺手机', statMissingPhone, true)}
-            ${statConflict > 0 ? triageBtn('conflict', '有冲突', statConflict, true) : ''}
-            ${statVip > 0 ? triageBtn('vip', '重要嘉宾', statVip, false) : ''}
-            ${statDiet > 0 ? triageBtn('diet', '特殊忌口', statDiet, false) : ''}
-            ${statCancelled > 0 ? triageBtn('cancelled', '已退出', statCancelled, false) : ''}
+            ${triageBtn('all', '全部', stats.all, false)}
+            ${triageBtn('missing_trip', '待补航班', stats.missing_trip, true)}
+            ${triageBtn('missing_room', '待分房', stats.missing_room, true)}
+            ${triageBtn('missing_phone', '缺手机', stats.missing_phone, true)}
+            ${stats.conflict > 0 ? triageBtn('conflict', '有冲突', stats.conflict, true) : ''}
+            ${stats.vip > 0 ? triageBtn('vip', '重要嘉宾', stats.vip, false) : ''}
+            ${stats.diet > 0 ? triageBtn('diet', '特殊忌口', stats.diet, false) : ''}
+            ${stats.cancelled > 0 ? triageBtn('cancelled', '已退出', stats.cancelled, false) : ''}
           </div>
         </div>
         <div class="l2-right">
@@ -1505,7 +953,7 @@ export function renderMasterSubView(project) {
               value="${esc(masterQ)}"
               aria-label="搜索汇总表"
             />
-            ${masterQ ? `<button type="button" class="search-clear" data-action="clear-sub-search" data-target="master" data-id="${esc(pid)}" aria-label="清空">${icon('close')}</button>` : ''}
+            <button type="button" class="search-clear" data-action="clear-sub-search" data-target="master" data-id="${esc(pid)}" aria-label="清空" style="${masterQ ? '' : 'display:none'}">${icon('close')}</button>
           </div>
           ${canEditMaster && syncAlerts.length > 0 ? `
             <button type="button" class="lg-act-btn is-warn-soft" data-action="resolve-all-sync-alerts" data-id="${esc(pid)}" data-tip="确认并消除全部 ${syncAlerts.length} 条历史同步变动提醒">
@@ -1516,6 +964,12 @@ export function renderMasterSubView(project) {
             <button type="button" class="mv-mseg-btn ${mobileMode === 'cards' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="cards">卡片</button>
             <button type="button" class="mv-mseg-btn ${mobileMode === 'table' ? 'is-active' : ''}" data-action="master-set-mobile-mode" data-mode="table">表格</button>
           </div>
+          <button type="button" class="ui-btn ${headerFilterOpen ? 'is-active' : ''}" data-action="master-toggle-header-filter" data-tip="开关原生表头筛选行（支持按列模糊筛与下拉多选）">
+            ${ICON_COL_FILTER}<span>列筛选</span>
+          </button>
+          <button type="button" id="masterClearHdrFilterBtn" class="ui-btn is-warn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}" data-tip="清空所有表头列筛选条件" style="display:none">
+            ${ICON_COL_FILTER}<span>清筛选<span class="mv-clr-cnt"></span></span>
+          </button>
           <div class="menu-wrap master-col-wrap">
             <button type="button" class="ui-btn ${colMenuOpen ? 'is-active' : ''}" data-action="master-toggle-col-menu" data-tip="勾选显示或隐藏汇总表列（含原表全部字段）">
               ${icon('sliders')}<span>列显示${hiddenSet.size > 0 ? ` (${visibleCols.length}/${allMasterCols.length})` : ''}</span>
@@ -1538,14 +992,9 @@ export function renderMasterSubView(project) {
               </div>
             </div>
           </div>
-          <button type="button" class="ui-btn" data-action="master-open-group-config" data-id="${esc(pid)}" data-tip="创建或调整 Excel 列分组">
+          <button type="button" class="ui-btn" data-action="master-open-group-config" data-id="${esc(pid)}" data-tip="创建或调整列分组">
             ${icon('sliders')}<span>分组</span>
           </button>
-          ${activeColFilterKeys.length > 0 ? `
-            <button type="button" class="ui-btn is-warn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}" data-tip="清空所有列筛选条件">
-              ${ICON_COL_FILTER}<span>清筛选(${activeColFilterKeys.length})</span>
-            </button>
-          ` : ''}
           <button type="button" class="ui-btn" data-action="open-master-export" data-id="${esc(pid)}" data-tip="选择导出列字段与顺序（默认对齐导入原表表头）">
             ${icon('exportUp')}<span>导出</span>
           </button>
@@ -1568,184 +1017,41 @@ export function renderMasterSubView(project) {
       </section>
 
       <div class="ws-content">
-      <div class="mv-mobile-cards" aria-label="移动端人员卡片列表">
-        ${filtered.length === 0 ? `
-          <div class="collab-empty">
-            <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无匹配人员。'}</p>
-            ${activeColFilterKeys.length > 0 ? `<div class="db-empty-actions"><button type="button" class="ui-btn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">清空列筛选 (${activeColFilterKeys.length})</button></div>` : ''}
+        <div class="mv-mobile-cards" aria-label="移动端人员卡片列表">
+          ${rows.length === 0 ? `
+            <div class="collab-empty">
+              <p>${guests.length === 0 ? '当前项目尚未导入汇总表数据。' : '当前筛选条件下无匹配人员。'}</p>
+            </div>
+          ` : `
+            <div class="mv-mobile-summary-bar tabular">
+              <span>${rows.length !== baseTotal ? `筛选 <strong>${rows.length}</strong> / 共 ${baseTotal} 人` : `共 <strong>${rows.length}</strong> 人`}</span>
+            </div>
+            <div class="mv-mc-list">
+              ${rows.slice(0, 300).map((r) => renderMobileCard(r)).join('')}
+            </div>
+          `}
+        </div>
+
+        ${guests.length > 0 ? `
+          <div class="mv-group-strip">
+            <div class="mv-group-pills">${activeGroupPills}</div>
+            <div class="mv-group-pills">
+              <span class="mv-grid-hint">${canEditMaster ? '点击表头排序 · 拖动列边调宽 · 双击单元格原地编辑' : '点击表头排序 · 拖动列边调宽 · 拖动表头换序'}</span>
+              <button type="button" class="btn-ghost-xs" data-action="master-reset-grid-layout" data-id="${esc(pid)}" title="恢复默认列宽与列顺序">重置布局</button>
+            </div>
           </div>
-        ` : `
-          <div class="mv-mobile-summary-bar tabular">
-            <span>${filtered.length !== baseTotal ? `筛选 <strong>${filtered.length}</strong> / 共 ${baseTotal} 人` : `共 <strong>${filtered.length}</strong> 人`}</span>
-            ${filtered.length > 300 ? '<span class="meta-caption">展示前 300 条</span>' : ''}
-          </div>
-          <div class="mv-mc-list">
-            ${filtered.slice(0, 300).map((x) => renderMobileCard(x)).join('')}
-          </div>
-        `}
-      </div>
-      <div class="master-table-wrap">
-        ${guests.length === 0 ? `
-          <div class="collab-empty">
-            <p>当前项目尚未导入汇总表数据。</p>
-            <div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>
-          </div>
-        ` : `
-          <table class="master-table master-full-table">
-            <thead>
-              ${activeVisibleGroupIds.length > 0 ? `
-                <tr class="mv-outline-row">
-                  <th class="master-sticky-name ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}">
-                    <div class="mv-level-wrap">
-                      <button
-                        type="button"
-                        class="mv-level-btn ${allGroupsCollapsed ? 'is-collapsed-all' : ''}"
-                        data-action="master-toggle-all-groups"
-                        data-id="${esc(pid)}"
-                        data-groups="${esc(activeVisibleGroupIds.join(','))}"
-                        title="${allGroupsCollapsed ? '展开全部列分组' : '折叠全部列分组'}"
-                        aria-label="${allGroupsCollapsed ? '展开全部列分组' : '折叠全部列分组'}"
-                      >${allGroupsCollapsed ? ICON_OUTLINE_EXPAND_ALL : ICON_OUTLINE_COLLAPSE_ALL}</button>
-                    </div>
-                    ${renderSeamCluster(stickyTrailingCollapsed, 'right')}
-                  </th>
-                  ${visibleSlots.map((slot) => {
-                    const { seg, leadingCollapsed, trailingCollapsed } = slot;
-                    const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
-                    if (seg.type === 'col') {
-                      return `<th class="mv-outline-blank ${seamCls}">${renderSeamCluster(leadingCollapsed, 'left')}${renderSeamCluster(trailingCollapsed, 'right')}</th>`;
-                    }
-                    return `<th class="mv-outline-group ${seamCls}" colspan="${seg.cols.length}" draggable="true" data-mv-drag-type="group" data-mv-drag-id="${esc(seg.groupId)}" data-id="${esc(pid)}" title="拖拽横线可整组换位；点击右侧 [-] 折叠「${esc(seg.label)}」">
-                      ${renderSeamCluster(leadingCollapsed, 'left')}
-                      <div class="mv-bracket-wrap">
-                        <span class="mv-bracket-arm-left"></span>
-                        <button
-                          type="button"
-                          class="mv-bracket-label-btn"
-                          data-action="master-toggle-col-group"
-                          data-group="${esc(seg.groupId)}"
-                          title="点击折叠「${esc(seg.label)}」"
-                          aria-label="折叠${esc(seg.label)}"
-                        >
-                          <span>${esc(seg.label)}</span>
-                          <span class="mv-bracket-caret" aria-hidden="true">▾</span>
-                        </button>
-                        <span class="mv-bracket-arm-right"></span>
-                      </div>
-                      ${renderSeamCluster(trailingCollapsed, 'right')}
-                    </th>`;
-                  }).join('')}
-                  <th class="master-sticky-ops mv-outline-ops"></th>
-                </tr>
-              ` : ''}
-              <tr class="mv-header-row">
-                ${renderFilterableTh(colLookup.name, `master-sticky-name ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}`, false)}
-                ${visibleSlots.map((slot) => {
-                  const { seg, leadingCollapsed, trailingCollapsed } = slot;
-                  if (seg.type === 'col') {
-                    const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
-                    return renderFilterableTh(seg.col, seamCls, true);
-                  }
-                  return seg.cols.map((c, idx) => {
-                    const isFirst = idx === 0;
-                    const isLast = idx === seg.cols.length - 1;
-                    const cls = `${isFirst ? 'mv-grp-edge-left' : ''} ${isLast ? 'mv-grp-edge-right' : ''} ${isFirst && leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${isLast && trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`;
-                    return renderFilterableTh(c, cls, true);
-                  }).join('');
-                }).join('')}
-                <th class="master-sticky-ops" style="text-align:right;">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${filtered.length === 0 ? `
-                <tr>
-                  <td colspan="${visibleCols.length + 2}" class="mv-empty-td">
-                    <div class="collab-empty mv-inline-empty">
-                      <p>当前筛选条件下无异常或匹配人员。</p>
-                      ${activeColFilterKeys.length > 0 ? `<div class="db-empty-actions"><button type="button" class="ui-btn" data-action="master-clear-all-col-filters" data-id="${esc(pid)}">清空列筛选 (${activeColFilterKeys.length})</button></div>` : ''}
-                    </div>
-                  </td>
-                </tr>
-              ` : filtered.slice(0, 300).map((x) => `
-                <tr class="${x.hasConflict ? 'is-conflict-row' : ''} ${x.isCancelled ? 'is-cancelled-row' : ''}">
-                  <td class="master-sticky-name lg-nowrap ${stickyTrailingCollapsed.length ? 'mv-seam-edge-right' : ''}">
-                    <div class="mv-name-cell">
-                      <strong>${esc(x.g.name || '')}</strong>
-                      ${x.isVip ? '<span class="mv-tag is-vip">VIP</span>' : ''}
-                      ${x.hasConflict ? `<span class="mv-tag is-err" title="${esc(x.cfTip)}">冲突</span>` : ''}
-                    </div>
-                  </td>
-                  ${visibleSlots.map((slot) => {
-                    const { seg, leadingCollapsed, trailingCollapsed } = slot;
-                    if (seg.type === 'col') {
-                      const rawTd = renderCell(seg.col, x);
-                      const seamCls = `${leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`.trim();
-                      if (!seamCls) return rawTd;
-                      if (rawTd.includes('class="')) return rawTd.replace('class="', `class="${seamCls} `);
-                      return rawTd.replace('<td', `<td class="${seamCls}"`);
-                    }
-                    return seg.cols.map((c, idx) => {
-                      const isFirst = idx === 0;
-                      const isLast = idx === seg.cols.length - 1;
-                      const edgeCls = `${isFirst ? 'mv-grp-edge-left' : ''} ${isLast ? 'mv-grp-edge-right' : ''} ${isFirst && leadingCollapsed.length ? 'mv-seam-edge-left' : ''} ${isLast && trailingCollapsed.length ? 'mv-seam-edge-right' : ''}`.trim();
-                      const rawTd = renderCell(c, x);
-                      if (!edgeCls) return rawTd;
-                      if (rawTd.includes('class="')) return rawTd.replace('class="', `class="${edgeCls} `);
-                      return rawTd.replace('<td', `<td class="${edgeCls}"`);
-                    }).join('');
-                  }).join('')}
-                  <td class="master-sticky-ops lg-nowrap" style="text-align:right;">
-                    ${canEditMaster && x.isCancelled ? `
-                      <button
-                        type="button"
-                        class="btn-ghost-danger btn-xs"
-                        data-action="master-remove"
-                        data-id="${esc(pid)}"
-                        data-gid="${esc(x.gid)}"
-                        data-tip="彻底清除并归档此已退出人员（不再出现在导出与列表中）"
-                      >彻底清除</button>
-                    ` : ''}
-                    ${canEditMaster && !x.isCancelled ? `
-                      <button
-                        type="button"
-                        class="btn-ghost-xs"
-                        data-action="open-master-edit"
-                        data-id="${esc(pid)}"
-                        data-gid="${esc(x.gid)}"
-                        data-tip="权威编辑并直接同步至各模块"
-                      >编辑</button>
-                    ` : ''}
-                    ${hasBusinessAction('master.remove') && !x.isCancelled ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${esc(pid)}" data-gid="${esc(x.gid)}">移出</button>` : ''}
-                    ${!x.isCancelled ? `
-                      <button
-                        type="button"
-                        class="btn-ghost-xs"
-                        data-action="master-propose-collab"
-                        data-id="${esc(pid)}"
-                        data-entity="${esc(`${x.g.name || ''}${x.g.dept ? `（${x.g.dept}）` : ''}`)}"
-                        data-tip="发起变更协同知会"
-                      >协同</button>
-                    ` : ''}
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-            <tfoot class="mv-tfoot">
-              <tr>
-                <td class="master-sticky-name mv-tfoot-name tabular lg-nowrap">
-                  ${filtered.length !== baseTotal
-                    ? `<strong>筛选 ${filtered.length}</strong><span class="meta-caption"> / ${baseTotal} 人</span>`
-                    : `<strong>共 ${filtered.length} 人</strong>`}
-                </td>
-                ${visibleSlots.map((slot) => slot.seg.type === 'col' ? renderFooterCell(slot.seg.col) : slot.seg.cols.map((c) => renderFooterCell(c)).join('')).join('')}
-                <td class="master-sticky-ops mv-tfoot-ops lg-nowrap" style="text-align:right;">
-                  ${filtered.length > 300 ? '<span class="meta-caption">展示前 300 条</span>' : ''}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        `}
-      </div>
+        ` : ''}
+
+        <div class="master-table-wrap ${guests.length > 0 ? 'is-tabulator-wrap' : ''}">
+          ${guests.length === 0 ? `
+            <div class="collab-empty">
+              <p>当前项目尚未导入汇总表数据。</p>
+              <div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>
+            </div>
+          ` : `
+            <div id="masterTabulatorHost" class="master-grid-host" data-pid="${esc(pid)}"></div>
+          `}
+        </div>
       </div>
       ${renderGroupConfigModal()}
     </div>

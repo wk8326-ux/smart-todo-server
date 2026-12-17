@@ -215,6 +215,21 @@ export const state = {
     }
   })(),
   masterColMenuOpen: false,
+  masterHeaderFilterOpen: (() => {
+    try {
+      const raw = localStorage.getItem('zywoo_master_hdr_filter_v1');
+      if (raw !== null) return raw === '1';
+    } catch {}
+    return true;
+  })(),
+  masterColWidths: (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('zywoo_master_col_widths_v1') || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  })(),
   masterColFilters: {},
   masterColFilterOpen: null,
   masterGroupConfigOpen: null,
@@ -1157,6 +1172,44 @@ export function resetMasterColGroupConfig(pid) {
   }
   try {
     localStorage.setItem('zywoo_master_col_group_configs_v1', JSON.stringify(state.masterColGroupConfigs || {}));
+  } catch {}
+}
+
+export function saveMasterHeaderFilterOpen(open) {
+  state.masterHeaderFilterOpen = Boolean(open);
+  try {
+    localStorage.setItem('zywoo_master_hdr_filter_v1', state.masterHeaderFilterOpen ? '1' : '0');
+  } catch {}
+}
+
+export function getMasterColWidths(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  const map = state.masterColWidths?.[key];
+  return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+}
+
+export function saveMasterColWidth(pid, colKey, width) {
+  if (!colKey || !Number.isFinite(width) || width < 48) return;
+  const key = getMasterGroupScopeKey(pid);
+  if (!state.masterColWidths || typeof state.masterColWidths !== 'object') {
+    state.masterColWidths = {};
+  }
+  if (!state.masterColWidths[key] || typeof state.masterColWidths[key] !== 'object') {
+    state.masterColWidths[key] = {};
+  }
+  state.masterColWidths[key][colKey] = Math.round(width);
+  try {
+    localStorage.setItem('zywoo_master_col_widths_v1', JSON.stringify(state.masterColWidths));
+  } catch {}
+}
+
+export function resetMasterColWidths(pid) {
+  const key = getMasterGroupScopeKey(pid);
+  if (state.masterColWidths && key in state.masterColWidths) {
+    delete state.masterColWidths[key];
+  }
+  try {
+    localStorage.setItem('zywoo_master_col_widths_v1', JSON.stringify(state.masterColWidths || {}));
   } catch {}
 }
 

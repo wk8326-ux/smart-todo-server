@@ -1,0 +1,361 @@
+/* === Native Tabulator Theme (mapped 1:1 to Workdesk multi-theme tokens) === */
+
+.master-view .ws-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mv-group-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 2px 2px 0;
+}
+
+.mv-group-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mv-group-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-btn);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.mv-group-pill:hover {
+  background: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+.mv-group-pill.is-shown {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.mv-group-pill .mv-gp-cnt {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.mv-grid-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+  user-select: none;
+}
+
+.master-table-wrap.is-tabulator-wrap {
+  overflow: hidden !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius-lg, 10px);
+  background: var(--bg-card);
+}
+
+.master-grid-host {
+  width: 100%;
+  height: calc(100vh - 208px);
+  min-height: 400px;
+}
+
+/* Core Tabulator shell */
+.master-grid-host.tabulator {
+  background-color: var(--bg-card);
+  border: none;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-1);
+}
+
+/* Header */
+.master-grid-host.tabulator .tabulator-header {
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col {
+  background-color: var(--bg-surface);
+  border-right: 1px solid var(--hairline);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-sortable:hover {
+  background-color: var(--bg-btn-hover);
+  color: var(--text-1);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-col-group > .tabulator-col-content {
+  padding: 5px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--hairline);
+  background-color: var(--bg-elevated);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col .tabulator-col-content {
+  padding: 7px 10px;
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col .tabulator-col-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-sortable .tabulator-col-sorter .tabulator-arrow {
+  border-bottom-color: var(--text-3);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort="ascending"] .tabulator-col-sorter .tabulator-arrow {
+  border-bottom-color: var(--accent);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-sortable[aria-sort="descending"] .tabulator-col-sorter .tabulator-arrow {
+  border-top-color: var(--accent);
+}
+
+/* Header filter inputs */
+.master-grid-host.tabulator .tabulator-header-filter {
+  margin-top: 5px;
+}
+
+.master-grid-host.tabulator .tabulator-header-filter input,
+.master-grid-host.tabulator .tabulator-header-filter select {
+  width: 100%;
+  height: 26px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-input);
+  color: var(--text-1);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+
+.master-grid-host.tabulator .tabulator-header-filter input::placeholder {
+  color: var(--text-3);
+}
+
+.master-grid-host.tabulator .tabulator-header-filter input:focus,
+.master-grid-host.tabulator .tabulator-header-filter select:focus {
+  border-color: var(--accent);
+}
+
+/* Table body & rows */
+.master-grid-host.tabulator .tabulator-tableholder {
+  background-color: var(--bg-card);
+}
+
+.master-grid-host.tabulator .tabulator-tableholder .tabulator-table {
+  background-color: var(--bg-card);
+  color: var(--text-1);
+}
+
+.master-grid-host.tabulator .tabulator-row {
+  background-color: var(--bg-card);
+  border-bottom: 1px solid var(--hairline);
+  min-height: 38px;
+}
+
+.master-grid-host.tabulator .tabulator-row.tabulator-row-even {
+  background-color: var(--bg-card);
+}
+
+.master-grid-host.tabulator .tabulator-row.tabulator-selectable:hover {
+  background-color: var(--bg-card-hover);
+}
+
+.master-grid-host.tabulator .tabulator-row.is-conflict-row {
+  background-color: color-mix(in srgb, var(--danger) 7%, var(--bg-card));
+}
+
+.master-grid-host.tabulator .tabulator-row.is-conflict-row .tabulator-cell:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.master-grid-host.tabulator .tabulator-row.is-cancelled-row {
+  opacity: 0.62;
+}
+
+.master-grid-host.tabulator .tabulator-row .tabulator-cell {
+  padding: 7px 10px;
+  border-right: 1px solid var(--hairline);
+  vertical-align: middle;
+  line-height: 1.45;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Frozen left/right columns */
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-frozen,
+.master-grid-host.tabulator .tabulator-row .tabulator-cell.tabulator-frozen,
+.master-grid-host.tabulator .tabulator-footer .tabulator-calcs-holder .tabulator-row .tabulator-cell.tabulator-frozen {
+  background-color: var(--bg-card);
+}
+
+.master-grid-host.tabulator .tabulator-header .tabulator-col.tabulator-frozen {
+  background-color: var(--bg-surface);
+}
+
+.master-grid-host.tabulator .tabulator-row.tabulator-selectable:hover .tabulator-cell.tabulator-frozen {
+  background-color: var(--bg-card-hover);
+}
+
+.master-grid-host.tabulator .tabulator-col.tabulator-frozen-left,
+.master-grid-host.tabulator .tabulator-cell.tabulator-frozen-left {
+  border-right: 1px solid var(--border-strong);
+  box-shadow: 4px 0 10px rgba(0, 0, 0, 0.14);
+}
+
+.master-grid-host.tabulator .tabulator-col.tabulator-frozen-right,
+.master-grid-host.tabulator .tabulator-cell.tabulator-frozen-right {
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -4px 0 10px rgba(0, 0, 0, 0.14);
+}
+
+/* Editable cells */
+.master-grid-host.tabulator .tabulator-row .tabulator-cell.mv-editable-cell {
+  cursor: text;
+}
+
+.master-grid-host.tabulator .tabulator-row .tabulator-cell.tabulator-editing {
+  padding: 2px 4px;
+  border: 1.5px solid var(--accent) !important;
+  background-color: var(--bg-input) !important;
+  box-shadow: 0 0 0 2px var(--accent-bg);
+}
+
+.master-grid-host.tabulator .tabulator-row .tabulator-cell.tabulator-editing input {
+  width: 100%;
+  height: 100%;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-1);
+  font-size: 13px;
+  outline: none;
+}
+
+.master-grid-host.tabulator .tabulator-row .tabulator-cell.is-cell-saving {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* Ops cell alignment */
+.master-grid-host.tabulator .tabulator-cell.mv-ops-cell {
+  justify-content: flex-end;
+}
+
+.mv-ops-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* Footer summary row (bottomCalc) */
+.master-grid-host.tabulator .tabulator-footer {
+  background-color: var(--bg-surface);
+  border-top: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-weight: 500;
+  padding: 0;
+}
+
+.master-grid-host.tabulator .tabulator-footer .tabulator-calcs-holder {
+  background-color: var(--bg-surface);
+  border: none;
+}
+
+.master-grid-host.tabulator .tabulator-footer .tabulator-calcs-holder .tabulator-row {
+  background-color: var(--bg-surface);
+  min-height: 34px;
+  border-bottom: none;
+}
+
+.master-grid-host.tabulator .tabulator-footer .tabulator-calcs-holder .tabulator-row .tabulator-cell {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.master-grid-host.tabulator .tabulator-footer .tabulator-calcs-holder .tabulator-row .tabulator-cell.tabulator-frozen {
+  background-color: var(--bg-surface);
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+/* Native list filter & editor dropdown popup */
+.tabulator-popup-container {
+  background-color: var(--bg-popover) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 8px !important;
+  box-shadow: var(--shadow-float) !important;
+  color: var(--text-1) !important;
+  z-index: 950 !important;
+  padding: 4px !important;
+}
+
+.tabulator-edit-list {
+  font-size: 12.5px;
+  color: var(--text-1);
+  max-height: 260px;
+}
+
+.tabulator-edit-list .tabulator-edit-list-item {
+  padding: 5px 10px;
+  border-radius: 5px;
+  color: var(--text-1);
+}
+
+.tabulator-edit-list .tabulator-edit-list-item:hover,
+.tabulator-edit-list .tabulator-edit-list-item.focused {
+  background-color: var(--bg-btn-hover) !important;
+  color: var(--text-1) !important;
+}
+
+.tabulator-edit-list .tabulator-edit-list-item.active {
+  background-color: var(--accent-bg) !important;
+  color: var(--accent-text) !important;
+}
+
+.tabulator-edit-list .tabulator-edit-list-placeholder {
+  color: var(--text-3);
+  padding: 8px 10px;
+}
+
+.mv-tab-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .master-grid-host {
+    height: calc(100vh - 230px);
+    min-height: 360px;
+  }
+  .mv-grid-hint {
+    display: none;
+  }
+}
