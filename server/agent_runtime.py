@@ -27,14 +27,16 @@ import secrets
 import sqlite3
 import threading
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Literal
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 import httpx
 try:
+    from pydantic import BaseModel, Field
     from pydantic_ai import Agent, ModelRetry, RunContext
+    from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.exceptions import UsageLimitExceeded
     from pydantic_ai.messages import (
         FunctionToolCallEvent,
@@ -2287,13 +2289,69 @@ def _batch_upsert_master_guests_impl(
         return {"error": str(exc), "skipped_count": len(skipped), "skipped": skipped[:30]}
 
 
+if AI_RUNTIME_AVAILABLE:
+    class RoomPrefItem(BaseModel):
+        guest_names: list[str] = Field(default_factory=list, description="人员姓名列表，如 ['胡世武', '王芳']")
+        guest_ids: list[str] = Field(default_factory=list, description="可选，精确指定人员 guest_id 列表")
+        guest_name: str = Field(default="", description="单人姓名简写")
+        guest_id: str = Field(default="", description="单人 guest_id 简写")
+        mode: Literal["paired", "solo", "default"] | None = Field(
+            default=None,
+            description="paired=同住绑定(2人+), solo=必须单住, default=恢复默认可拼房",
+        )
+        room_type_pref: str | None = Field(default=None, description="房型软偏好：''(不限)/大床/标间/套房")
+        unbind: bool = Field(default=False, description="是否解除同住绑定")
+else:
+    RoomPrefItem = dict[str, Any]  # type: ignore[misc,assignment]
+
+
+async def _prep_write_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    deps = ctx.deps
+    if not deps.is_admin and deps.ai_access != "propose":
+        return None
+    return tool_def
+
+
+async def _prep_master_edit_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    deps = ctx.deps
+    if not deps.is_admin and deps.ai_access != "propose":
+        return None
+    acts = set(capabilities(deps.account, is_admin=deps.is_admin)["actions"])
+    if not (acts & {"master.create", "master.update", "master.remove"}):
+        return None
+    return tool_def
+
+
+async def _prep_rooms_assign_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    deps = ctx.deps
+    if not deps.is_admin and deps.ai_access != "propose":
+        return None
+    if "rooms.assign" not in capabilities(deps.account, is_admin=deps.is_admin)["actions"]:
+        return None
+    return tool_def
+
+
+async def _prep_attachment_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    if not ctx.deps.thread_attachments:
+        return None
+    return tool_def
+
+
 def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
         retries=2,
     )
 
-    @agent.tool
+    @agent.tool(prepare=_prep_write_tool)
     def prepare_business_plan(ctx: RunContext[WorkdeskAgentDeps], kind: str, data: dict[str, Any], project_id: str = '', notification_mode: str = 'notify') -> dict[str, Any]:
         """预检住宿/接送机/餐食结构化计划（总表写入请勿调此工具，改用 apply_reconcile_job 或 batch_upsert_master_guests_tool）。kind: room_assign、transfer_action(action,payload)、meal_update(meal_id,guest_ids)。room_assign 支持 guest_ids、staff_hotel_id/client_hotel_id、hotel_by_guest、room_type_by_guest、room_type、check_in/check_out、cohabit_groups。返回需审核时不可自行批准。"""
         d=ctx.deps
@@ -2313,7 +2371,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 return _raise_recoverable_retry(f"参数校验未通过：{msg}。请按合法字段修正后重试。")
             return {'error': msg}
 
-    @agent.tool
+    @agent.tool(prepare=_prep_write_tool)
     def execute_business_plan(ctx: RunContext[WorkdeskAgentDeps], plan_id: str, project_id: str = '') -> dict[str, Any]:
         """执行已预检的日常低风险计划。高危、复杂或破例只返回需人工审核；没有批准参数。"""
         d=ctx.deps
@@ -2719,7 +2777,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             project_id=project_id,
         )
 
-    @agent.tool
+    @agent.tool(prepare=_prep_master_edit_tool)
     def apply_reconcile_job(
         ctx: RunContext[WorkdeskAgentDeps],
         reconcile_job_id: str,
@@ -2895,7 +2953,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             }
         return {"query": q, "matches": matches}
 
-    @agent.tool
+    @agent.tool(prepare=_prep_master_edit_tool)
     def upsert_master_guest_tool(
         ctx: RunContext[WorkdeskAgentDeps],
         name: str,
@@ -3060,7 +3118,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             return {'error':str(exc)}
 
 
-    @agent.tool
+    @agent.tool(prepare=_prep_master_edit_tool)
     def batch_upsert_master_guests_tool(
         ctx: RunContext[WorkdeskAgentDeps],
         guests: list[dict[str, Any]],
@@ -3077,7 +3135,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             project_id=project_id,
         )
 
-    @agent.tool
+    @agent.tool(prepare=_prep_master_edit_tool)
     def remove_master_guest_tool(
         ctx: RunContext[WorkdeskAgentDeps],
         name: str,
@@ -3137,7 +3195,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         except (ValueError, PermissionError) as exc:
             return {'error':str(exc)}
 
-    @agent.tool
+    @agent.tool(prepare=_prep_write_tool)
     def propose_change_request(
         ctx: RunContext[WorkdeskAgentDeps],
         summary: str,
@@ -3198,19 +3256,14 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             "message": "已发布至右侧变更协同流，相关模块负责人可一键标记跟进。",
         }
 
-    @agent.tool
+    @agent.tool(prepare=_prep_rooms_assign_tool)
     def set_guest_room_preferences(
         ctx: RunContext[WorkdeskAgentDeps],
-        items: list[dict[str, Any]],
+        items: list[RoomPrefItem],
         project_id: str = "",
     ) -> dict[str, Any]:
         """批量设置人员的前置住宿偏好（同住绑定、必须单住、恢复默认、指定房型）。
-        - items 为列表，每项支持字段：
-          * guest_names: 人员姓名列表（如 ["胡世武", "王芳"] 或 ["赵国庆"]），也可传 guest_ids
-          * mode: "paired"（同住绑定，传 2 人及以上自动绑定为一体且免性别冲突）| "solo"（必须单住，入房自动锁余床）| "default"（切回默认/可拼房，同时解除同住）
-          * room_type_pref: 可选，""（不限）| "大床" | "标间" | "套房"（或项目已有房型名）
-          * unbind: 可选 bool，true 表示解除同住绑定
-        - 若未传 mode 但 guest_names 包含 2 人及以上且未传 unbind=true，自动按 mode="paired" 绑定同住。
+        - 若未传 mode 但包含 2 人及以上且未传 unbind=true，自动按 mode="paired" 绑定同住。
         - 示例：[{"guest_names": ["胡世武", "王芳"], "mode": "paired", "room_type_pref": "大床"}, {"guest_names": ["赵国庆"], "mode": "solo", "room_type_pref": "套房"}]
         """
         deps = ctx.deps
@@ -3240,8 +3293,12 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
 
         results: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
-        for idx, it in enumerate(items):
-            if not isinstance(it, dict):
+        for idx, raw_it in enumerate(items):
+            if hasattr(raw_it, "model_dump"):
+                it = raw_it.model_dump(exclude_unset=True)
+            elif isinstance(raw_it, dict):
+                it = raw_it
+            else:
                 errors.append({"index": idx, "error": "条目格式无效"})
                 continue
             raw_ids = [str(x).strip() for x in (it.get("guest_ids") or []) if str(x).strip()]
@@ -3308,6 +3365,13 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             except Exception as exc:
                 errors.append({"index": idx, "names": resolved_names, "error": str(exc)})
 
+        if results:
+            deps.tool_events.append({
+                "kind": "room_pref_updated",
+                "tool": "set_guest_room_preferences",
+                "status": "done",
+                "updated_count": len(results),
+            })
         return {
             "ok": len(errors) == 0,
             "updated_count": len(results),
@@ -3638,7 +3702,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'
         - 表格导出（xlsx/csv）：传 headers（表头列表）和 rows（二维行数据）；xlsx 还支持多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
         - 文本导出（md/txt）：传 content 文本内容
-        - 返回 download_url 后，请在最终回复中用 Markdown 链接 [下载 文件名](download_url) 提示用户，前端也会自动渲染下载卡片。"""
+        - 工具返回的 `download_url` 字段为真实路径（如 `/api/chat/download/xxxx`）；前端会自动渲染底部下载卡片，若在正文附上链接请务必使用返回的真实路径，切勿写字面量占位符。"""
         deps = ctx.deps
         ext = str(fmt or "").strip().lower().lstrip(".")
         if not ext and "." in str(filename or ""):
@@ -3781,7 +3845,7 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
             }
             (base_dir / f"{file_id}.meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             download_url = f"/api/chat/download/{file_id}"
-            return {
+            file_result = {
                 "ok": True,
                 "as_of": _now_as_of(),
                 "file_id": file_id,
@@ -3790,13 +3854,27 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
                 "size": f_size,
                 "row_count": row_count,
                 "download_url": download_url,
-                "tip": f"文件已生成。请在回复中附上下载链接 [{safe_base}]({download_url})，前端也会自动渲染下载卡片。",
+                "tip": f"文件已生成。前端会自动渲染底部下载卡片；如需在正文中展示链接，请严格使用真实路径 [{safe_base}]({download_url})。",
             }
+            deps.tool_events.append({
+                "kind": "tool_call",
+                "tool": "generate_chat_file",
+                "status": "done",
+                "result": {
+                    "file_id": file_id,
+                    "filename": safe_base,
+                    "format": ext,
+                    "size": f_size,
+                    "row_count": row_count,
+                    "download_url": download_url,
+                },
+            })
+            return file_result
         except Exception as exc:
             out_path.unlink(missing_ok=True)
             return {"ok": False, "as_of": _now_as_of(), "error": f"文件生成失败：{exc}"}
 
-    @agent.tool
+    @agent.tool(prepare=_prep_attachment_tool)
     def read_chat_attachment(
         ctx: RunContext[WorkdeskAgentDeps],
         filename: str = "",
@@ -4239,7 +4317,7 @@ def _extract_safe_upstream_hint(exc: Exception) -> str:
         raw = str(exc or "")
     # Scrub URLs and potential secret tokens before returning to client
     raw = re.sub(r"https?://\S+", "", raw)
-    raw = re.sub(r"(?i)(sk-[a-z0-9_-]{8,}|bearer\s+\S+|api[_-]?key\s*[:=]\s*\S+)", "[redacted]", raw)
+    raw = re.sub(r"(?i)(sk-[a-z0-9_-]{4,}|bearer\s+\S+|api[_-]?key\s*[:=]\s*\S+)", "[redacted]", raw)
     raw = re.sub(r"\s+", " ", raw).strip()
     return raw[:100]
 
@@ -4274,7 +4352,7 @@ def _public_agent_error(exc: Exception) -> tuple[str, str]:
         return "upstream_bad_request", f"上游模型拒绝了本次请求（HTTP {status}{suffix}）。"
     if status in (500, 502, 503, 504):
         return "upstream_unavailable", f"上游模型网关异常（HTTP {status}），请稍后重试。"
-    return "upstream_error", f"模型调用异常（{type(exc).__name__}{': ' + hint if hint else ''}），请稍后重试。"
+    return "upstream_error", "模型服务调用异常，请稍后重试。"
 
 
 SSE_HEARTBEAT_SECONDS = 1.0
@@ -4492,11 +4570,33 @@ def stream_workdesk_agent(
                                                         pass
                                                 step_log.append(_summarize_tool_step(tname, res_content))
                                                 called_tool_names.append(tname)
-                                                deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
+                                                if not (
+                                                    tname == "generate_chat_file"
+                                                    and deps.tool_events
+                                                    and deps.tool_events[-1].get("tool") == "generate_chat_file"
+                                                    and isinstance(deps.tool_events[-1].get("result"), dict)
+                                                ):
+                                                    deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
                                                 emit({"type": "tool_done", "tool": tname})
 
                             res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
                             final_text = "".join(chunks).strip() or res_out
+                            # Auto-heal literal placeholder ](download_url) if the model copied it verbatim
+                            gen_urls = [
+                                str(ev["result"]["download_url"])
+                                for ev in deps.tool_events
+                                if ev.get("tool") == "generate_chat_file"
+                                and isinstance(ev.get("result"), dict)
+                                and ev["result"].get("download_url")
+                            ]
+                            if gen_urls and "](download_url)" in final_text:
+                                url_iter = iter(gen_urls)
+                                last_u = gen_urls[-1]
+                                final_text = re.sub(
+                                    r"\]\(download_url\)",
+                                    lambda _m: f"]({next(url_iter, last_u)})",
+                                    final_text,
+                                )
                             usage_dict = _usage_to_dict(agent_run.usage)
 
                     if model_override is None:

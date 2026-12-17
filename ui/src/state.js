@@ -957,6 +957,13 @@ export async function copyText(text, toastMsg = '已复制') {
 function _mdInline(raw) {
   let s = esc(raw);
   s = s.replace(/`([^`]+)`/g, '<code class="md-code">$1</code>');
+  s = s.replace(
+    /\[([^\]]+)\]\(((?:\/api\/chat\/download\/[a-f0-9]{16,32}|https?:\/\/[^\s)]+))\)/g,
+    (_, label, url) => {
+      const isDl = url.startsWith('/api/chat/download/');
+      return `<a class="md-link" href="${url}"${isDl ? ' download' : ''} target="_blank" rel="noopener">${label}</a>`;
+    }
+  );
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   return s;
 }
