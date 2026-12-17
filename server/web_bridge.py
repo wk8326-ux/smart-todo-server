@@ -3001,7 +3001,7 @@ class LocalWebBridge:
                                     plan_b = service_b.execute(pid_b, plan_b['id'], human_review=can_direct_approve, **actor_b)
                             bridge._record_audit(action='business.'+parsed.path.rsplit('/',1)[-1], status=plan_b['status'], actor_id=str(actor_b['account'].get('id') or 'local_admin'), task_id=pid_b, detail={'plan_id':plan_b['id'],'kind':plan_b['kind']})
                             # Thread Sync: write compact system receipt into chat thread when direct-confirming or rolling back
-                            if thid_b and parsed.path in {'/api/business/review', '/api/business/rollback'} and getattr(bridge, 'chat_store', None) is not None:
+                            if thid_b and parsed.path in {'/api/business/review', '/api/business/rollback'} and getattr(bridge, '_chat_store', None) is not None:
                                 try:
                                     acct_id_b = str(sess_b.get('account_id') or (actor_b['account'].get('id') or '__local_admin__'))
                                     if parsed.path == '/api/business/rollback':

@@ -1233,8 +1233,9 @@ document.addEventListener('click', async (ev) => {
         }
         if (!state.chat.planDecisions) state.chat.planDecisions = {};
         state.chat.planDecisions[planId] = decision === 'approve' ? 'applied' : 'rejected';
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
         showToast(decision === 'approve' ? '已确认执行并落库' : '已驳回该变更计划', 'ok');
-        loadLogisticsBoard(pid, true);
+        if (!data.logistics_board) loadLogisticsBoard(pid, true);
         loadCollabRequests(pid);
         if (thid) loadChatMessages(thid);
       } catch (err) {
@@ -1268,8 +1269,9 @@ document.addEventListener('click', async (ev) => {
         state.chat.planDecisions[planId] = 'rolled_back';
         const rs = data.rollback_summary || {};
         const skipMsg = rs.skipped_dirty_count > 0 ? `（跳过被他人修改 ${rs.skipped_dirty_count} 人）` : '';
+        if (data.logistics_board) state.logisticsBoards[pid] = data.logistics_board;
         showToast(`已撤销回滚 ${rs.restored_count || 0} 人${skipMsg}`, 'ok');
-        loadLogisticsBoard(pid, true);
+        if (!data.logistics_board) loadLogisticsBoard(pid, true);
         loadCollabRequests(pid);
         if (thid) loadChatMessages(thid);
         render();
@@ -10017,6 +10019,22 @@ if (typeof document !== 'undefined' && !window.__zywooChatVisBound) {
       }
     }
   });
+}
+
+async function loadLogisticsBoard(projectId, force = false) {
+  const pid = String(projectId || '').trim();
+  if (!pid) return null;
+  if (!force && state.logisticsBoards?.[pid]) return state.logisticsBoards[pid];
+  try {
+    const view = state.projectSubTab?.[pid] || 'master';
+    const res = await callAppTool('app_get_logistics_board', { task_id: pid, view });
+    if (res?.structuredContent?.logistics_board) {
+      state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+      render();
+      return state.logisticsBoards[pid];
+    }
+  } catch (_) {}
+  return null;
 }
 
 async function loadCollabRequests(projectId) {
