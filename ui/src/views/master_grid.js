@@ -18,29 +18,19 @@ import {
   buildMasterDataset,
   formatTripCell,
 } from './master_data.js';
+import {
+  closeRowActionMenu,
+  countFilledBottomCalc,
+  ICON_MORE_VERTICAL,
+  listHeaderFilterFunc,
+  makeListHeaderFilterParams,
+  openRowActionMenu,
+  zhSorter,
+} from './tabulator_base.js';
 
 // --- Active Tabulator instance & state preservation across full renders ---
 let _activeGrid = null;
 const _preservedViewByProject = new Map();
-
-function zhSorter(a, b) {
-  const sa = String(a ?? '').trim();
-  const sb = String(b ?? '').trim();
-  if (!sa && !sb) return 0;
-  if (!sa) return 1;
-  if (!sb) return -1;
-  return sa.localeCompare(sb, 'zh-Hans-CN', { numeric: true });
-}
-
-function listHeaderFilterFunc(headerValue, rowValue) {
-  if (headerValue == null || headerValue === '') return true;
-  const rv = String(rowValue ?? '').trim();
-  if (Array.isArray(headerValue)) {
-    if (headerValue.length === 0) return true;
-    return headerValue.some((hv) => (hv === '__EMPTY__' ? rv === '' : rv === String(hv)));
-  }
-  return headerValue === '__EMPTY__' ? rv === '' : rv === String(headerValue);
-}
 
 function buildColumnDefs(dataset, opts) {
   const { pid, visibleCols, activeGroups } = dataset;
@@ -52,16 +42,6 @@ function buildColumnDefs(dataset, opts) {
     if (!canEditMaster) return false;
     const d = cell.getRow().getData();
     return Boolean(d && !d._isCancelled);
-  };
-
-  const countFilledCalc = (values) => {
-    const total = values.length;
-    let filled = 0;
-    for (const v of values) {
-      if (String(v ?? '').trim() !== '') filled += 1;
-    }
-    const empty = total - filled;
-    return empty > 0 ? `已填 ${filled} · 空 ${empty}` : `已填 ${filled}`;
   };
 
   const nameCol = {
@@ -92,7 +72,7 @@ function buildColumnDefs(dataset, opts) {
       resizable: true,
       sorter: zhSorter,
       cssClass: col.tabular ? 'tabular' : '',
-      bottomCalc: countFilledCalc,
+      bottomCalc: countFilledBottomCalc,
       tooltip: (e, cell) => {
         const v = String(cell.getValue() ?? '').trim();
         return v.length > 14 ? v : false;
@@ -102,15 +82,7 @@ function buildColumnDefs(dataset, opts) {
     if (headerFilterOpen) {
       if (col.filterKind === 'list') {
         def.headerFilter = 'list';
-        def.headerFilterParams = {
-          valuesLookup: true,
-          clearable: true,
-          multiselect: true,
-          autocomplete: true,
-          listOnEmpty: true,
-          sort: 'asc',
-          emptyPlaceholder: '(空白)',
-        };
+        def.headerFilterParams = makeListHeaderFilterParams();
         def.headerFilterFunc = listHeaderFilterFunc;
         def.headerFilterPlaceholder = '多选筛选…';
       } else {
@@ -201,36 +173,66 @@ function buildColumnDefs(dataset, opts) {
   }
 
   const opsCol = {
-    title: '操作',
+    title: '',
     field: '_ops',
     frozen: true,
-    width: 148,
-    minWidth: 112,
-    hozAlign: 'right',
-    headerHozAlign: 'right',
+    width: 46,
+    minWidth: 44,
+    maxWidth: 52,
+    hozAlign: 'center',
+    headerHozAlign: 'center',
     headerSort: false,
     resizable: false,
-    cssClass: 'mv-ops-cell',
+    cssClass: 'mv-ops-cell is-compact-ops',
     formatter: (cell) => {
       const d = cell.getRow().getData();
       if (!d) return '';
-      const gid = esc(d._gid);
-      const pidEsc = esc(pid);
-      const entity = esc(`${d.name || ''}${d.dept ? `（${d.dept}）` : ''}`);
+      if (d._isCancelled && !canEditMaster) return '<span class="meta-caption">—</span>';
+      return `<button type="button" class="mv-row-more-btn" aria-label="更多操作" title="操作">${ICON_MORE_VERTICAL}</button>`;
+    },
+    cellClick: (ev, cell) => {
+      const btn = ev.target?.closest?.('.mv-row-more-btn');
+      if (!btn) return;
+      ev.stopPropagation();
+      const d = cell.getRow().getData();
+      if (!d) return;
+      const entity = `${d.name || ''}${d.dept ? `（${d.dept}）` : ''}`;
+      const items = [];
       if (d._isCancelled) {
-        return canEditMaster
-          ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${pidEsc}" data-gid="${gid}" data-tip="彻底清除并归档此已退出人员">彻底清除</button>`
-          : '<span class="meta-caption">—</span>';
+        if (canEditMaster) {
+          items.push({
+            label: '彻底清除',
+            action: 'master-remove',
+            danger: true,
+            attrs: { id: pid, gid: d._gid },
+            tip: '彻底清除并归档此已退出人员',
+          });
+        }
+      } else {
+        if (canEditMaster) {
+          items.push({
+            label: '编辑信息',
+            action: 'open-master-edit',
+            attrs: { id: pid, gid: d._gid },
+            tip: '编辑完整信息并同步至各模块',
+          });
+        }
+        items.push({
+          label: '发起协同',
+          action: 'master-propose-collab',
+          attrs: { id: pid, entity },
+          tip: '发起变更协同知会',
+        });
+        if (canRemoveMaster) {
+          items.push({
+            label: '移出名单',
+            action: 'master-remove',
+            danger: true,
+            attrs: { id: pid, gid: d._gid },
+          });
+        }
       }
-      const parts = [];
-      if (canEditMaster) {
-        parts.push(`<button type="button" class="btn-ghost-xs" data-action="open-master-edit" data-id="${pidEsc}" data-gid="${gid}" data-tip="编辑完整信息并同步至各模块">编辑</button>`);
-      }
-      if (canRemoveMaster) {
-        parts.push(`<button type="button" class="btn-ghost-danger btn-xs" data-action="master-remove" data-id="${pidEsc}" data-gid="${gid}">移出</button>`);
-      }
-      parts.push(`<button type="button" class="btn-ghost-xs" data-action="master-propose-collab" data-id="${pidEsc}" data-entity="${entity}" data-tip="发起变更协同知会">协同</button>`);
-      return `<div class="mv-ops-wrap">${parts.join('')}</div>`;
+      openRowActionMenu(btn, items);
     },
   };
 
@@ -384,6 +386,7 @@ function captureGridViewState() {
 }
 
 export function destroyMasterGrid() {
+  closeRowActionMenu();
   if (!_activeGrid) return;
   captureGridViewState();
   try {

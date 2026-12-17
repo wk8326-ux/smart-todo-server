@@ -1163,71 +1163,8 @@ function renderScatterTable(projectId, model) {
       ${model.scatterItems.length === 0 ? `
         <div class="meta-caption" style="padding:14px 16px;">当前暂无零散或特殊例外人员</div>
       ` : `
-        <div class="lg-table-wrap">
-          <table class="lg-table">
-            <thead>
-              <tr>
-                <th>日期</th>
-                <th>方向</th>
-                <th>航班/站点</th>
-                <th>姓名 / 手机</th>
-                <th>酒店</th>
-                <th>邀请人</th>
-                <th>处理方式</th>
-                <th>派车/备注</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${model.scatterItems.map((it) => {
-                const invTxt = fmtInviterText(it.guest);
-                const mob = String(it.guest.mobile || '').trim();
-                const isBlockLevel = !it.isOverride && Boolean(it.mode);
-                return `
-                <tr>
-                  <td class="tabular lg-nowrap">${esc(fmtShortDay(it.day))}</td>
-                  <td class="lg-nowrap">${it.direction === 'arrival' ? '接机' : '送机'}</td>
-                  <td class="lg-nowrap">
-                    <button type="button" class="tf-link-btn tabular" data-action="tf-drill-block" data-id="${esc(projectId)}" data-day="${esc(it.day)}" data-block="${esc(it.blockId)}" data-tip="定位到该批次">${esc(it.code)}</button>
-                    <div class="meta-caption">${esc(it.station)}</div>
-                  </td>
-                  <td class="lg-nowrap">
-                    <div><strong>${esc(it.guest.name)}</strong>${Number(it.guest.is_staff || 0) === 1 ? ' <span class="tf-role-tag">员工</span>' : ''}</div>
-                    ${mob ? `<div class="meta-caption tabular">${esc(mob)}</div>` : (it.guest.dept ? `<div class="meta-caption">${esc(it.guest.dept)}</div>` : '')}
-                  </td>
-                  <td class="lg-nowrap">${it.hotel ? `<span class="tf-hotel-mini">${esc(it.hotel)}</span>` : '<span class="meta-caption">未分店</span>'}</td>
-                  <td class="lg-nowrap">${invTxt ? `<span class="tf-host-inline tabular">${esc(invTxt)}</span>` : '<span class="meta-caption">—</span>'}</td>
-                  <td class="lg-nowrap">
-                    <select class="tf-guest-sel" ${!canEdit ? 'disabled' : ''} data-tf-guest-ov="1" data-id="${esc(projectId)}" data-block="${esc(it.blockId)}" data-gid="${esc(it.guestId)}">
-                      ${isBlockLevel
-                        ? (it.blockCount === 1
-                          ? `<option value="clear_block">待安排（清除）</option>`
-                          : `<option value="follow" selected>跟随批次(${esc(MODE_META[it.mode]?.short || it.mode)})</option>`)
-                        : `<option value="follow" ${!it.mode ? 'selected' : ''}>待安排</option>`}
-                      <option value="self" ${it.mode === 'self' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>自行安排</option>
-                      <option value="car" ${it.mode === 'car' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>单独派车</option>
-                      <option value="host" ${it.mode === 'host' && (!isBlockLevel || it.blockCount === 1) ? 'selected' : ''}>交由邀请人</option>
-                    </select>
-                  </td>
-                  <td class="tf-scatter-note-cell">
-                    ${it.mode && canEdit ? `
-                      <input
-                        type="text"
-                        class="tf-input tf-ov-note-input"
-                        data-tf-guest-note="1"
-                        data-id="${esc(projectId)}"
-                        data-block="${esc(it.blockId)}"
-                        data-gid="${esc(it.guestId)}"
-                        data-mode="${esc(it.mode)}"
-                        value="${esc(it.note || '')}"
-                        placeholder="${it.mode === 'car' ? '车牌/司机电话' : '备注'}"
-                      />
-                    ` : `<span class="meta-caption">${esc(it.note || it.reason)}</span>`}
-                  </td>
-                </tr>
-              `;
-              }).join('')}
-            </tbody>
-          </table>
+        <div class="scatter-table-wrap is-tabulator-wrap">
+          <div id="transferScatterTabulatorHost" class="workdesk-tabulator scatter-grid-host" data-pid="${esc(projectId)}"></div>
         </div>
       `}
     </div>

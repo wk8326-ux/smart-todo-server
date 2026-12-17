@@ -1049,7 +1049,7 @@ export function renderMasterSubView(project) {
               <div class="db-empty-actions">${canEditMaster ? `<button type="button" class="ui-btn" data-action="open-sheet-import" data-id="${esc(pid)}" data-module="master">${icon('paperclip')}导入主表</button>` : ''}${canCreateMaster ? `<button type="button" class="ui-btn" data-action="open-master-edit" data-id="${esc(pid)}" data-gid="">${icon('plus')}新增人员</button>` : ''}</div>
             </div>
           ` : `
-            <div id="masterTabulatorHost" class="master-grid-host" data-pid="${esc(pid)}"></div>
+            <div id="masterTabulatorHost" class="workdesk-tabulator master-grid-host" data-pid="${esc(pid)}"></div>
           `}
         </div>
       </div>
@@ -1983,17 +1983,8 @@ export function renderSheetDrawer() {
           ` : rows.length === 0 ? `
             <div class="collab-empty">暂无表单记录。</div>
           ` : `
-            <div class="sheet-table-scroll">
-              <table class="master-table sheet-drawer-table">
-                <thead>
-                  <tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr>
-                </thead>
-                <tbody>
-                  ${rows.slice(0, 200).map((r) => `
-                    <tr>${cols.map((c) => `<td>${esc(r[c] ?? '')}</td>`).join('')}</tr>
-                  `).join('')}
-                </tbody>
-              </table>
+            <div class="sheet-table-wrap is-tabulator-wrap">
+              <div id="sheetDrawerTabulatorHost" class="workdesk-tabulator sheet-grid-host" data-pid="${esc(sd.projectId || '')}" data-module="${esc(sd.module || '')}"></div>
             </div>
           `}
         </div>

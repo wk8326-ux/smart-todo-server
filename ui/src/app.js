@@ -6,6 +6,9 @@ import { renderProjectView } from './views/project.js';
 import { renderQuickView } from './views/quick.js';
 import { MASTER_COL_GROUPS, MASTER_COLUMNS, renderChatView, renderCollabDrawer, renderSheetDrawer, buildMasterExportPreset } from './views/chat.js';
 import { clearMasterGridHeaderFilters, destroyMasterGrid, mountOrUpdateMasterGrid, resetMasterGridLayout, updateMasterGridInPlace } from './views/master_grid.js';
+import { clearTripsGridHeaderFilters, destroyTripsGrid, mountOrUpdateTripsGrid, updateTripsGridInPlace } from './views/trips_grid.js';
+import { destroySheetDrawerGrid, destroyTransferScatterGrid, mountOrUpdateSheetDrawerGrid, mountOrUpdateTransferScatterGrid, updateSheetDrawerGridInPlace } from './views/extra_grids.js';
+import { closeRowActionMenu } from './views/tabulator_base.js';
 import { getEffectiveHotels } from './views/logistics.js';
 import { getMealUI, getActiveSeatingConfig, getDayPlan, getMealPresets, MEAL_SLOTS } from './views/meals.js';
 import { buildDispatchWechatText, buildTransferModel, getBlockDraft } from './views/transfers.js';
@@ -201,6 +204,7 @@ window.addEventListener('scroll', hideTip, true);
 /* Core Render */
 function render() {
   hideTip();
+  closeRowActionMenu();
   const root = document.getElementById('appRoot');
   if (!root) return;
   if (state.isStandaloneWeb && !state.auth?.loaded) {
@@ -308,7 +312,7 @@ function render() {
   }
   autoResizeChatInput();
 
-  // Mount or update native Tabulator grid when on project master sub-tab
+  // Mount or update native Tabulator grids across Master / Trips / Transfers Scatter / Sheet Drawer
   const activeProj = state.activeView === 'project' && state.activeProjectId ? getTask(state.activeProjectId) : null;
   const activeSub = activeProj ? (state.projectSubTab?.[activeProj.id] || 'overview') : '';
   if (activeProj && activeSub === 'master' && document.getElementById('masterTabulatorHost')) {
@@ -322,6 +326,25 @@ function render() {
     });
   } else {
     destroyMasterGrid();
+  }
+
+  const tripsMode = activeProj ? (state.tripsViewMode?.[activeProj.id] || 'cards') : 'cards';
+  if (activeProj && activeSub === 'trips' && tripsMode === 'table' && document.getElementById('tripsTabulatorHost')) {
+    mountOrUpdateTripsGrid(activeProj);
+  } else {
+    destroyTripsGrid();
+  }
+
+  if (activeProj && activeSub === 'transfers' && document.getElementById('transferScatterTabulatorHost')) {
+    mountOrUpdateTransferScatterGrid(activeProj);
+  } else {
+    destroyTransferScatterGrid();
+  }
+
+  if (state.sheetDrawer?.open && !state.sheetDrawer?.loading && document.getElementById('sheetDrawerTabulatorHost')) {
+    mountOrUpdateSheetDrawerGrid();
+  } else {
+    destroySheetDrawerGrid();
   }
 }
 
@@ -4439,6 +4462,7 @@ document.addEventListener('click', async (ev) => {
       state.logisticsFlightFilter[tid] = '';
       state.logisticsTransferFilter[tid] = '';
       state.logisticsPage[tid] = 1;
+      clearTripsGridHeaderFilters();
       render();
       break;
     }
@@ -8522,6 +8546,10 @@ window.addEventListener('focus', () => {
         state.logisticsSearch[tid] = el.value;
         state.logisticsPage = state.logisticsPage || {};
         state.logisticsPage[tid] = 1;
+        const proj = getTask(tid);
+        if (proj && (state.tripsViewMode?.[tid] || 'cards') === 'table' && updateTripsGridInPlace(proj)) {
+          return;
+        }
         render();
         const refocused = document.querySelector(`input[data-lg-search-id="${tid}"]`);
         if (refocused) {
@@ -10552,8 +10580,10 @@ document.addEventListener('input', (ev) => {
   };
   if (field === 'sheet-drawer-search') {
     state.sheetDrawer.search = el.value;
-    render();
-    restoreFocus('input[data-field="sheet-drawer-search"]');
+    if (!updateSheetDrawerGridInPlace()) {
+      render();
+      restoreFocus('input[data-field="sheet-drawer-search"]');
+    }
   } else if (field === 'master-search') {
     const pid = el.getAttribute('data-id') || '';
     if (pid) {

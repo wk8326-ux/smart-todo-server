@@ -2326,8 +2326,6 @@ export function renderLogisticsSubView(project, activeTab) {
     const tfFilter = state.logisticsTransferFilter?.[project.id] || '';
     const searchQ = (state.logisticsSearch?.[project.id] || '').trim().toLowerCase();
     const hasColFilter = Boolean(deptFilter || dateFilter || flightFilter || tfFilter);
-    const pageSize = Number(state.logisticsPageSize?.[project.id] ?? 50);
-    const curPage = Math.max(1, Number(state.logisticsPage?.[project.id] || 1));
 
     const tripMap = dir === 'departure' ? depTripByGuest : arrTripByGuest;
     const tfMap = dir === 'departure' ? dropoffByGuest : pickupByGuest;
@@ -2383,10 +2381,6 @@ export function renderLogisticsSubView(project, activeTab) {
       return true;
     });
 
-    const totalFiltered = filtered.length;
-    const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(totalFiltered / pageSize)) : 1;
-    const safePage = Math.min(curPage, totalPages);
-    const pagedRows = pageSize > 0 ? filtered.slice((safePage - 1) * pageSize, safePage * pageSize) : filtered;
     const dirTransfers = transfers.filter((t) => (dir === 'departure' ? t.direction === 'dropoff' : t.direction !== 'dropoff'));
 
     const colMap = { ...(board.trip_column_map || {}), ...(state.logisticsColMapDraft?.[project.id] || {}) };
@@ -2708,184 +2702,8 @@ export function renderLogisticsSubView(project, activeTab) {
         `;
       })()}
 
-      <div class="md-table-wrap lg-table-scroll" style="${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'display:none;' : ''}">
-        <table class="md-table lg-table is-sticky">
-          <thead>
-            <tr>
-              <th>姓名</th>
-              <th>
-                <select class="lg-th-select ${deptFilter ? 'is-filtered' : ''}" data-lg-dept-id="${esc(project.id)}" title="按部门筛选">
-                  <option value="">部门 ▾</option>
-                  ${allDepts.map((d) => `<option value="${esc(d)}" ${deptFilter === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
-                </select>
-              </th>
-              <th>
-                <select class="lg-th-select ${dateFilter ? 'is-filtered' : ''}" data-lg-date-id="${esc(project.id)}" title="按${dirLabel}日期筛选">
-                  <option value="">${dirLabel}日期 ▾</option>
-                  ${allDates.map((d) => `<option value="${esc(d)}" ${dateFilter === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
-                </select>
-              </th>
-              <th>
-                <select class="lg-th-select ${flightFilter ? 'is-filtered' : ''}" data-lg-flight-id="${esc(project.id)}" title="按航班状态筛选">
-                  <option value="">航班/车次 ▾</option>
-                  <option value="clean" ${flightFilter === 'clean' ? 'selected' : ''}>已识别</option>
-                  <option value="pending_ticket" ${flightFilter === 'pending_ticket' ? 'selected' : ''}>待出票</option>
-                  <option value="dirty" ${flightFilter === 'dirty' ? 'selected' : ''}>待清洗</option>
-                  <option value="empty" ${flightFilter === 'empty' ? 'selected' : ''}>未填</option>
-                </select>
-              </th>
-              <th>时间</th>
-              <th>出发-到达</th>
-              <th>联系 / 邀请人</th>
-              ${canEditTrips ? '<th>状态</th>' : ''}
-              <th class="lg-th-center">备注</th>
-              ${canEditTrips ? '<th class="lg-th-center">操作</th>' : ''}
-            </tr>
-          </thead>
-          <tbody>
-            ${pagedRows.length ? pagedRows.map((r) => {
-              const rk = (r.tr?.remark || '').trim();
-              const rw = (r.tr?.raw_text || '').trim();
-              const noteTip = rk && rw && rk !== rw ? `备注：${rk} ｜ 原文：${rw}` : (rk || rw);
-              const routeVal = (r.tr?.route || r.tr?.terminal || '').trim();
-              const legs = Array.isArray(r.tr?.legs) ? r.tr.legs : [];
-              const hasMultiLegs = legs.length > 1;
-              const _addDays = (ymd, delta) => {
-                const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || '').trim());
-                if (!m || !delta) return ymd || '';
-                const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(delta)));
-                return d.toISOString().slice(0, 10);
-              };
-              const _legOffset = (seg) => {
-                const s = String(seg || '').trim();
-                if (!s) return 0;
-                const ex = /\(\+(\d+)\)|(?<![0-9:])\+(\d+)\b/.exec(s);
-                if (ex) { const v = parseInt(ex[1] || ex[2] || '0', 10); if (v >= 0 && v <= 7) return v; }
-                const ms = Array.from(s.matchAll(/(\d{1,2})[:：](\d{2})/g));
-                if (ms.length >= 2) {
-                  const dM = parseInt(ms[0][1], 10) * 60 + parseInt(ms[0][2], 10);
-                  const aM = parseInt(ms[ms.length - 1][1], 10) * 60 + parseInt(ms[ms.length - 1][2], 10);
-                  if (aM < dM) return 1;
-                }
-                return 0;
-              };
-              const _fmtTimeSeg = (seg) => {
-                const s = String(seg || '').trim();
-                if (!s || /\(\+\d+\)/.test(s)) return s;
-                const off = _legOffset(s);
-                return off > 0 ? `${s}(+${off})` : s;
-              };
-              const _splitSegDateAndTime = (seg, baseDate) => {
-                const s = String(seg || '').trim();
-                if (!s) return { date: '', time: '' };
-                const fullM = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
-                if (fullM) {
-                  return {
-                    date: `${fullM[1]}-${fullM[2].padStart(2, '0')}-${fullM[3].padStart(2, '0')}`,
-                    time: fullM[4].trim(),
-                  };
-                }
-                const shortM = s.match(/^(\d{1,2})[-/.](\d{1,2})\s+(.+)$/);
-                if (shortM) {
-                  const yr = String(baseDate || '').slice(0, 4) || String(new Date().getFullYear());
-                  return {
-                    date: `${yr}-${shortM[1].padStart(2, '0')}-${shortM[2].padStart(2, '0')}`,
-                    time: shortM[3].trim(),
-                  };
-                }
-                return { date: '', time: s };
-              };
-              const rawTimeStr = String(r.tr?.trip_time || '').trim();
-              const timeSegs = rawTimeStr ? rawTimeStr.split(/[/；;]+/).map((x) => x.trim()).filter(Boolean) : [];
-              const parsedTimeSegs = timeSegs.map((seg, idx) => {
-                const baseD = (legs[idx] && legs[idx].date) || r.tr?.trip_date || '';
-                const sp = _splitSegDateAndTime(seg, baseD);
-                return { date: sp.date, time: _fmtTimeSeg(sp.time) };
-              });
-              const displayTimeStr = parsedTimeSegs.length ? parsedTimeSegs.map((x) => x.time).filter(Boolean).join(' / ') : '';
-              const dateCellHtml = hasMultiLegs
-                ? `<div class="lg-leg-list">${legs.map((lg, idx) => {
-                    const segInfo = parsedTimeSegs[idx] || { date: '', time: '' };
-                    const effDate = segInfo.date || lg.date || '';
-                    const off = _legOffset(segInfo.time);
-                    const arrD = off > 0 && effDate ? _addDays(effDate, off) : '';
-                    const badge = off > 0 ? `<span class="lg-day-plus" data-tip="跨天到达：${esc(arrD || `+${off}天`)}">+${off}</span>` : '';
-                    return `<div class="lg-leg-line ${lg.is_primary ? 'is-primary' : 'is-transit'}">${esc(effDate || '—')}${badge}</div>`;
-                  }).join('')}</div>`
-                : (() => {
-                    const seg0 = parsedTimeSegs[0] || { date: '', time: rawTimeStr };
-                    const dStr = seg0.date || r.tr?.trip_date || '';
-                    const off = _legOffset(seg0.time);
-                    const arrD = off > 0 && dStr ? _addDays(dStr, off) : '';
-                    const badge = off > 0 ? `<span class="lg-day-plus" data-tip="跨天到达：${esc(arrD || `+${off}天`)}">+${off}</span>` : '';
-                    return `${esc(dStr || '—')}${badge}`;
-                  })();
-              const timeCellHtml = hasMultiLegs && parsedTimeSegs.length >= legs.length
-                ? `<div class="lg-leg-list">${legs.map((lg, idx) => `<div class="lg-leg-line ${lg.is_primary ? 'is-primary' : 'is-transit'}">${esc((parsedTimeSegs[idx] && parsedTimeSegs[idx].time) || '—')}</div>`).join('')}</div>`
-                : esc(displayTimeStr || '—');
-              const routeSegs = routeVal ? String(routeVal).split(/[/；;]+/).map((x) => x.trim()).filter(Boolean) : [];
-              const routeCellHtml = hasMultiLegs && routeSegs.length >= legs.length
-                ? `<div class="lg-leg-list">${legs.map((lg, idx) => `<div class="lg-leg-line ${lg.is_primary ? 'is-primary' : 'is-transit'}">${esc(routeSegs[idx] || '—')}</div>`).join('')}</div>`
-                : esc(routeVal || '—');
-              const isSelfNo = /^(自驾|自行前往|自行安排|包车|大巴|当地|无需接送)$/.test(String(r.tr?.transport_no || '').trim());
-              const noCellHtml = hasMultiLegs
-                ? `<div class="lg-leg-list">${legs.map((lg) => `<div class="lg-leg-line ${lg.is_primary ? 'is-primary' : 'is-transit'}">${esc(lg.code || '—')}</div>`).join('')}</div>`
-                : (r.tr?.transport_no
-                  ? (isSelfNo ? `<span class="lg-self-tag">${esc(r.tr.transport_no)}</span>` : esc(r.tr.transport_no))
-                  : (r.isDirty ? '<span class="lg-dirty-tag">待清洗</span>' : (r.isPendingTicket ? '<span class="lg-pending-tag">待出票</span>' : '<span class="meta-caption">未填</span>')));
-              return `
-              <tr class="${r.att === 'cancelled' ? 'is-cancelled-row' : ''} ${r.hasConflict ? 'is-conflict-row' : ''}">
-                <td class="lg-nowrap">
-                  ${r.hasConflict ? `<span class="lg-dot" style="background:${esc(colors.conflict)};margin-right:4px;" data-tip="${esc(r.cfTip)}"></span>` : ''}
-                  <strong>${esc(r.g.name)}</strong>
-                </td>
-                <td class="lg-nowrap">${esc(r.g.dept || '—')}</td>
-                <td class="tabular lg-nowrap">${dateCellHtml}</td>
-                <td class="tabular lg-nowrap">${noCellHtml}</td>
-                <td class="tabular lg-nowrap">${timeCellHtml}</td>
-                <td class="lg-route-cell" ${routeVal ? `data-tip="${esc(routeVal)}"` : ''}>${routeCellHtml}</td>
-                <td class="lg-nowrap tabular">
-                  ${r.g.mobile ? `<div class="lg-sub-line">${esc(r.g.mobile)}</div>` : ''}
-                  ${r.g.inviter ? `<div class="meta-caption">邀：${esc(r.g.inviter)}${r.g.inviter_phone ? ` ${esc(r.g.inviter_phone)}` : ''}</div>` : (!r.g.mobile ? '<span class="meta-caption">—</span>' : '')}
-                </td>
-                ${canEditTrips ? `
-                  <td class="lg-nowrap">
-                    <select class="tf-guest-sel" data-att-guest="${esc(r.g.guest_id)}" data-id="${esc(project.id)}">
-                      <option value="confirmed" ${r.att === 'confirmed' ? 'selected' : ''}>正常</option>
-                      <option value="delayed" ${r.att === 'delayed' ? 'selected' : ''}>晚到</option>
-                      <option value="cancelled" ${r.att === 'cancelled' ? 'selected' : ''}>未成行</option>
-                    </select>
-                  </td>
-                ` : ''}
-                <td class="lg-remark-ico-cell">
-                  ${noteTip ? `<span class="lg-remark-ico" data-tip="${esc(noteTip)}">${icon('file')}</span>` : '<span class="meta-caption">—</span>'}
-                </td>
-                ${canEditTrips ? `
-                  <td class="lg-nowrap" style="text-align:center;">
-                    <button type="button" class="btn-ghost-xs" data-action="open-trip-edit-modal" data-id="${esc(project.id)}" data-gid="${esc(r.g.guest_id)}" data-dir="${esc(dir)}" data-tip="手动修正该人员的${esc(dirLabel)}信息">${icon('edit')}</button>
-                  </td>
-                ` : ''}
-              </tr>
-              `;
-            }).join('') : `<tr><td colspan="${canEditTrips ? 10 : 8}" class="meta-caption" style="text-align:center;padding:16px;">当前筛选条件下暂无人员</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="lg-pager" style="${(state.tripsViewMode?.[project.id] || 'cards') === 'cards' ? 'display:none;' : ''}">
-        <span class="meta-caption tabular">显示 ${pagedRows.length} / 共 ${totalFiltered} 人</span>
-        <div class="lg-pager-ctrl">
-          <select class="lg-select" data-lg-pagesize-id="${esc(project.id)}">
-            <option value="50" ${pageSize === 50 ? 'selected' : ''}>50条/页</option>
-            <option value="100" ${pageSize === 100 ? 'selected' : ''}>100条/页</option>
-            <option value="0" ${pageSize === 0 ? 'selected' : ''}>全部</option>
-          </select>
-          ${totalPages > 1 ? `
-            <button type="button" class="btn-ghost-xs" ${safePage <= 1 ? 'disabled' : ''} data-action="set-logistics-page" data-id="${esc(project.id)}" data-page="${safePage - 1}">上一页</button>
-            <span class="meta-caption tabular">${safePage} / ${totalPages}</span>
-            <button type="button" class="btn-ghost-xs" ${safePage >= totalPages ? 'disabled' : ''} data-action="set-logistics-page" data-id="${esc(project.id)}" data-page="${safePage + 1}">下一页</button>
-          ` : ''}
-        </div>
+      <div class="trips-table-wrap is-tabulator-wrap" style="${tripsMode === 'cards' ? 'display:none;' : ''}">
+        <div id="tripsTabulatorHost" class="workdesk-tabulator trips-grid-host" data-pid="${esc(project.id)}" data-dir="${esc(dir)}"></div>
       </div>
       </div>
 
