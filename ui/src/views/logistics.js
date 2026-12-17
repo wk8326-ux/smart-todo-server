@@ -650,7 +650,7 @@ function renderRoomsV2(project, board, guestMap) {
     if (roleFilter === 'staff' && Number(g.is_staff || 0) !== 1) return false;
     if (roleFilter === 'client' && Number(g.is_staff || 0) === 1) return false;
     if (searchQ) {
-      const hay = `${g.name}${getIdLast4(g)} ${g.dept || ''}`.toLowerCase();
+      const hay = `${g.name || ''} ${getIdLast4(g)} ${g.mobile || ''} ${g.dept || ''}`.toLowerCase();
       if (!hay.includes(searchQ)) return false;
     }
     return true;
@@ -661,7 +661,7 @@ function renderRoomsV2(project, board, guestMap) {
         const loc = locMap[g.guest_id];
         if (!loc) return false;
         if (activeHotelId && loc.hotelId && loc.hotelId !== activeHotelId) return false;
-        const hay = `${g.name}${getIdLast4(g)} ${g.dept || ''}`.toLowerCase();
+        const hay = `${g.name || ''} ${getIdLast4(g)} ${g.mobile || ''} ${g.dept || ''}`.toLowerCase();
         return hay.includes(searchQ);
       })
     : [];
@@ -671,7 +671,7 @@ function renderRoomsV2(project, board, guestMap) {
         const loc = locMap[g.guest_id];
         const inOtherHotel = (ghid && ghid !== activeHotelId) || (loc && loc.hotelId && loc.hotelId !== activeHotelId);
         if (!inOtherHotel) return false;
-        const hay = `${g.name}${getIdLast4(g)} ${g.dept || ''}`.toLowerCase();
+        const hay = `${g.name || ''} ${getIdLast4(g)} ${g.mobile || ''} ${g.dept || ''}`.toLowerCase();
         return hay.includes(searchQ);
       })
     : [];
@@ -1366,7 +1366,7 @@ function renderRoomsV2(project, board, guestMap) {
         .filter((x) => x.guest_id !== targetG.guest_id && x.status !== 'cancelled')
         .filter((x) => {
           if (!q) return true;
-          return `${x.name || ''} ${x.dept || ''} ${x.mobile || ''}`.toLowerCase().includes(q);
+          return `${x.name || ''} ${x.dept || ''} ${x.mobile || ''} ${getIdLast4(x)}`.toLowerCase().includes(q);
         })
         .sort((a, b) => {
           const sa = (selPartnerSet.has(a.guest_id) ? 0 : 10)
@@ -1410,7 +1410,7 @@ function renderRoomsV2(project, board, guestMap) {
                   ` : ''}
                   <input type="text" id="rm2PrefPartnerSearch" class="rm2-input" value="${esc(pm.search || '')}" placeholder="搜姓名或部门选择同住人…" />
                   <div class="rm2-pref-partner-list">
-                    ${candidates.slice(0, 60).map((cg) => {
+                    ${(q ? candidates : candidates.slice(0, 80)).map((cg) => {
                       const isSelP = selPartnerSet.has(cg.guest_id);
                       const cDot = cg.gender === '男' ? 'male' : 'female';
                       const cHid = getGuestHotelId(cg);

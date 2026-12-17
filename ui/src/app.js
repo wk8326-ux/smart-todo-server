@@ -7737,7 +7737,7 @@ document.addEventListener('compositionstart', () => {
 document.addEventListener('compositionend', (ev) => {
   imeGuard.composing = false;
   const el = ev.target;
-  if (el && el.matches && el.matches('input[data-lg-search-id], input[data-rm2-search-id], input[data-field="master-search"], input[data-field="meals-search"], input[data-field="transfer-search"], input[data-field="sheet-drawer-search"], input[data-field="todo-search"]')) {
+  if (el && el.matches && el.matches('input[data-lg-search-id], input[data-rm2-search-id], #rm2PickerInput, #rm2PrefPartnerSearch, input[data-field="master-search"], input[data-field="meals-search"], input[data-field="transfer-search"], input[data-field="sheet-drawer-search"], input[data-field="todo-search"]')) {
     imeGuard.pendingRender = false;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return;
@@ -8826,7 +8826,7 @@ window.addEventListener('focus', () => {
       return;
     }
     if (el.matches('input[data-rm2-search-id]')) {
-      if (ev.isComposing || imeGuard.composing) return;
+      if (e.isComposing || imeGuard.composing) return;
       const tid = el.getAttribute('data-rm2-search-id');
       if (tid) {
         const rawVal = el.value;
@@ -8897,6 +8897,7 @@ window.addEventListener('focus', () => {
       return;
     }
     if (el.id === 'rm2PickerInput' && state.roomPickerModal) {
+      if (e.isComposing || imeGuard.composing) return;
       state.roomPickerModal.query = el.value;
       render();
       const ref = document.getElementById('rm2PickerInput');
@@ -8904,6 +8905,7 @@ window.addEventListener('focus', () => {
       return;
     }
     if (el.id === 'rm2PrefPartnerSearch' && state.roomPrefModal) {
+      if (e.isComposing || imeGuard.composing) return;
       state.roomPrefModal.search = el.value;
       render();
       const ref = document.getElementById('rm2PrefPartnerSearch');
