@@ -9,6 +9,7 @@ Design constraints:
   model tiering, SQLite FTS5 rule lookup, conversation compaction, and token usage accounting.
 """
 from __future__ import annotations
+from agent_sandbox import HAS_MONTY, execute_sandbox_data_script
 from business_policy import capabilities, require as require_business
 from business_service import BusinessService
 from llm_failover import DEFAULT_COOLDOWN_MINUTES, LLM_CIRCUIT_BREAKER, is_channel_failure
@@ -74,7 +75,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
-    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；导出「按夜在住统计+套房/大床房/标间房型拆分+同住合并单元格明细表」直接调用 generate_chat_file(filename='...', preset='room_demand_nightly')（由后端直接精准计算并生成带合并单元格的 Excel，严禁手算或手拼上百行 rows）；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；导出「按夜在住统计+套房/大床房/标间房型拆分+同住合并单元格明细表」直接调用 generate_chat_file(filename='...', preset='room_demand_nightly')；**遇到任何其他复杂统计、多表交叉分析、附件数据加工或自定义样式/合并单元格 Excel 导出，必须使用 run_data_script 在 Monty 安全沙箱内写 Python 一次算完并调用 save_excel/save_text 导出（严禁手算上百人或手拼上百行 JSON rows）**；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
     "  - 示例1（当日两段联程）：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00', arr_route='北京首都-哈尔滨 / 哈尔滨-黑河'\n"
     "  - 示例2（隔夜中转，首程 12-19 飞中转地、次程 12-20 抵活动地）：arr_date='2026-12-20', arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:25 / 12-20 08:00-10:25', arr_route='北京大兴-哈尔滨太平 / 哈尔滨太平-黑河'（按实际短日期写，不要写 (-1)）\n"
@@ -2345,6 +2346,14 @@ async def _prep_attachment_tool(
     return tool_def
 
 
+async def _prep_sandbox_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    if not HAS_MONTY:
+        return None
+    return tool_def
+
+
 def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
     agent: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
@@ -3901,6 +3910,36 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
         except Exception as exc:
             out_path.unlink(missing_ok=True)
             return {"ok": False, "as_of": _now_as_of(), "error": f"文件生成失败：{exc}"}
+
+    @agent.tool(prepare=_prep_sandbox_tool)
+    def run_data_script(
+        ctx: RunContext[WorkdeskAgentDeps],
+        code: str,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """在 Monty 安全只读沙箱中执行 Python 数据分析、交叉核对与自定义报表导出（绝不修改业务数据库，支持 math/collections/datetime/json/re，限时 8 秒）。
+        沙箱内置以下受控外部函数（已自动做 RBAC 权限校验与手机号/证件号脱敏）：
+        - get_guests(include_cancelled=False) -> list[dict]（含姓名/部门/性别/属性/住宿偏好/行程日期与航班/入住离店窗）
+        - get_rooms_data() -> dict（hotels/rooms/room_stays/windows/timeline_days）
+        - get_transfers_and_meals() -> dict（transfers/meals）
+        - read_attachment_table(filename="", sheet="", limit=2000) -> dict（读取本对话含历史消息上传的表格附件：headers/rows/sheets）
+        - save_excel(filename, sheets) -> dict（生成带样式的 .xlsx 并自动推送前端下载卡片！sheets 元素为 {"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}）
+        - save_text(filename, content, fmt="md") -> dict（导出 md/txt/csv 并推送下载卡片）
+        脚本最后一个表达式的值将作为 result 返回（请返回精简统计摘要与 download_url，勿把几百行原始明细直接作为 result 返回）。"""
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, project_id)
+        if err and not _collect_thread_attachments(deps):
+            return {"ok": False, "error": err}
+        out = execute_sandbox_data_script(
+            deps=deps,
+            project_id=pid or "",
+            code=code,
+            collect_attachments_fn=_collect_thread_attachments,
+            now_as_of_fn=_now_as_of,
+        )
+        if not out.get("ok") and out.get("error_type") == "syntax_error":
+            return _raise_recoverable_retry(f"{out.get('error')}。请修正 Python 语法后重试。")
+        return out
 
     @agent.tool(prepare=_prep_attachment_tool)
     def read_chat_attachment(

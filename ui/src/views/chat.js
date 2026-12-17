@@ -312,6 +312,7 @@ export function renderChatView() {
                             get_project_change_log: '项目变更审计日志',
                             lookup_transport_schedule: '航班/车次时刻查询',
                             generate_chat_file: '生成导出文件',
+                            run_data_script: '沙箱数据加工与制表',
                           };
                           const foldedTools = [];
                           let totalToolCalls = 0;
@@ -364,6 +365,14 @@ export function renderChatView() {
                                     <span class="chat-tool-dot"></span>
                                     <span>已发布${esc(crLbl)}：<strong>${esc(tc.target_entity || '')}</strong> · ${esc(tc.summary || '')}</span>
                                     ${tc.project_id ? `<button type="button" class="btn-ghost-xs" data-action="open-collab-drawer" data-id="${esc(tc.project_id)}">查看协同流</button>` : ''}
+                                  </div>
+                                `;
+                              }
+                              if (tc.kind === 'room_pref_updated') {
+                                return `
+                                  <div class="chat-tool-pill">
+                                    <span class="chat-tool-dot"></span>
+                                    <span>已更新住宿偏好：<strong>${esc(String(tc.updated_count || 0))} 项</strong></span>
                                   </div>
                                 `;
                               }
