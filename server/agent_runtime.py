@@ -150,7 +150,7 @@ from agent.shared import (  # noqa: E402,F401
     mask_phone,
 )
 from agent.summary import _get_module_summary_impl  # noqa: E402,F401
-from agent.tools_files import register_file_tools  # noqa: E402
+from agent.tools_files import register_ephemeral_tools, register_file_tools  # noqa: E402
 from agent.tools_read import register_read_tools  # noqa: E402
 from agent.tools_write import register_write_tools  # noqa: E402
 
@@ -168,32 +168,24 @@ def _build_agent() -> Agent[WorkdeskAgentDeps, str]:
 
 _WORKDESK_AGENT = _build_agent() if AI_RUNTIME_AVAILABLE else None
 
+_EPHEMERAL_SYSTEM_PROMPT = (
+    "你是「zywoo工作节点」通用办公助手（临时会话，未绑定具体活动项目），请使用简体中文直接、准确、高质量地完成用户任务。\n"
+    "【擅长场景】发言稿/讲话稿/通知文案撰写与文字润色加工、散装表格清洗/统计/对比汇总、结构化文件导出、航班/高铁时刻查询。\n"
+    "【工具使用原则】\n"
+    "1. 纯写作、润色、总结或直接问答无需调用工具，直接输出高质量正文；仅当用户要求保存成文件时调用 `generate_chat_file` 生成下载卡片。\n"
+    "2. 若对话上传了附件，先用 `read_chat_attachment(mode='schema')` 看结构，或直接用 `run_data_script` 在 Monty 安全沙箱中用 `read_attachment_table` 一次性完成统计汇总、两表比对并用 `save_excel`/`save_text` 导出带样式文件。\n"
+    "3. 查询指定航班号或车次号时刻时调用 `lookup_transport_schedule`。\n"
+    "4. 临时会话不读取也不修改任何活动项目数据库；如用户问到某个具体活动项目的总表/住宿/接送数据，请礼貌提示对方切入对应项目对话即可。"
+)
+
+
 def _build_ephemeral_agent() -> Agent[WorkdeskAgentDeps, str]:
     eph: Agent[WorkdeskAgentDeps, str] = Agent(
         deps_type=WorkdeskAgentDeps,
-        instructions="你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。如用户上传了附件，可调用 read_chat_attachment 读取与检索。",
+        instructions=_EPHEMERAL_SYSTEM_PROMPT,
         retries=2,
     )
-
-    @eph.tool
-    def read_chat_attachment(
-        ctx: RunContext[WorkdeskAgentDeps],
-        filename: str = "",
-        query: str = "",
-        sheet: str = "",
-        offset: int = 0,
-        limit: int = 30,
-    ) -> dict[str, Any]:
-        """读取或检索用户在本对话中上传的附件（支持 .xls/.xlsx/.xlsm/.csv/.docx/.pdf/.txt/.md/.json）。"""
-        return _read_chat_attachment_tool_impl(
-            ctx.deps,
-            filename=filename,
-            query=query,
-            sheet=sheet,
-            offset=offset,
-            limit=limit,
-        )
-
+    register_ephemeral_tools(eph)
     return eph
 
 
@@ -741,8 +733,8 @@ def stream_workdesk_agent(
                         inflight_tools: dict[str, tuple[float, str, str]] = {}
                         active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
                         run_instructions = instructions if deps.project_id else (
-                            "你是「zywoo工作节点」轻量助手，请使用简体中文直接、准确、简洁地回答用户问题。"
-                            + (" 请仔细思考并核对边界条件。" if effort == "deep" else (" 请尽量精炼回答。" if effort == "fast" else ""))
+                            _EPHEMERAL_SYSTEM_PROMPT
+                            + ("\n请仔细思考并核对边界条件。" if effort == "deep" else ("\n请尽量精炼回答。" if effort == "fast" else ""))
                         )
                         async with active_agent.iter(
                             effective_prompt,

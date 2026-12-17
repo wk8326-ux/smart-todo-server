@@ -384,3 +384,89 @@ gs = get_guests()
         assert len(report["messages"]) == 2
         assert len(report["turns"]) == 1
         assert report["turns"][0]["tool_traces"][0]["tool_name"] == "run_data_script"
+
+
+def test_ephemeral_agent_general_office_tools():
+    if not (HAS_MONTY and HAS_PYDANTIC_AI):
+        return
+    import asyncio
+    from server.agent_runtime import _EPHEMERAL_AGENT
+
+    tools = _EPHEMERAL_AGENT._function_toolset.tools
+    assert set(tools.keys()) == {
+        "read_chat_attachment",
+        "run_data_script",
+        "generate_chat_file",
+        "lookup_transport_schedule",
+    }
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        thr = cs.create_thread(owner_account_id="admin1", owner_username="admin", scope="ephemeral", project_id="")
+
+        # 1. Without attachments, read_chat_attachment is dynamically hidden via prepare
+        deps_empty = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id="",
+            thread_id=thr["thread_id"],
+        )
+        ctx_empty = SimpleNamespace(deps=deps_empty)
+        att_tool = tools["read_chat_attachment"]
+        prep_none = asyncio.run(att_tool.prepare(ctx_empty, att_tool.tool_def))
+        assert prep_none is None
+
+        # 2. generate_chat_file works without project_id (e.g. speech draft markdown export)
+        gen_fn = tools["generate_chat_file"].function
+        md_res = gen_fn(ctx_empty, filename="领导致辞发言稿.md", fmt="md", content="# 领导致辞\n\n各位来宾大家好！")
+        assert md_res["ok"] is True, md_res
+        assert md_res["download_url"].startswith("/api/chat/download/")
+
+        # 3. run_data_script handles ad-hoc uploaded Excel & blocks project DB access
+        staged_dir = Path(getattr(st, "staging_dir", Path(td) / "data" / "staging"))
+        staged_dir.mkdir(parents=True, exist_ok=True)
+        att_path = staged_dir / "adhoc_sales.xlsx"
+        wb_in = openpyxl.Workbook()
+        ws_in = wb_in.active
+        ws_in.append(["区域", "金额"])
+        ws_in.append(["华北", 1200])
+        ws_in.append(["华北", 800])
+        ws_in.append(["华东", 1500])
+        wb_in.save(att_path)
+        cs.add_message(
+            thr["thread_id"],
+            owner_account_id="admin1",
+            role="user",
+            content="帮我按区域汇总这份表格并导出 Excel",
+            attachments=[{"name": "adhoc_sales.xlsx", "stage_path": str(att_path)}],
+        )
+        prep_visible = asyncio.run(att_tool.prepare(ctx_empty, att_tool.tool_def))
+        assert prep_visible is not None
+
+        run_fn = tools["run_data_script"].function
+        out_ok = run_fn(
+            ctx_empty,
+            code="""
+import collections
+tbl = read_attachment_table("adhoc_sales.xlsx")
+sums = collections.defaultdict(int)
+for r in tbl["records"]:
+    sums[r["区域"]] += int(r["金额"])
+rows = [[k, v] for k, v in sorted(sums.items())]
+f = save_excel("区域金额汇总.xlsx", [{"name": "汇总", "headers": ["区域", "总金额"], "rows": rows}])
+{"sums": dict(sums), "file": f}
+""",
+        )
+        assert out_ok["ok"] is True, out_ok
+        assert out_ok["result"]["sums"] == {"华东": 1500, "华北": 2000}
+        assert out_ok["result"]["file"]["download_url"].startswith("/api/chat/download/")
+
+        # Project DB access inside ephemeral sandbox must fail cleanly
+        out_deny = run_fn(ctx_empty, code="get_guests()")
+        assert out_deny["ok"] is False
+        assert "未指定项目" in str(out_deny.get("error") or "")
