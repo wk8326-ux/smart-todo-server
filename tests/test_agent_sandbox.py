@@ -573,3 +573,100 @@ res
         assert out["result"]["胡玉龙"]["arr_flight"] == ""
         assert out["result"]["胡玉龙"]["has_mobile"] is True
         assert out["result"]["胡玉龙"]["has_id_card"] is True
+
+
+def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
+    if not HAS_PYDANTIC_AI:
+        return
+    import domains.logistics as lg_mod
+    from server.agent_runtime import _EPHEMERAL_AGENT
+
+    assert "lookup_transport_schedule" in _WORKDESK_AGENT._function_toolset.tools
+    assert "lookup_transport_schedule" in _EPHEMERAL_AGENT._function_toolset.tools
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        st.save_logistics_worker_config(
+            worker_url="https://flight-worker.example.invalid",
+            worker_token="ftok",
+            train_worker_url="https://train-worker.example.invalid",
+            train_worker_token="ttok",
+        )
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id="",
+        )
+        ctx = SimpleNamespace(deps=deps)
+        search_fn = _EPHEMERAL_AGENT._function_toolset.tools["lookup_transport_schedule"].function
+
+        captured: list[tuple[str, dict]] = []
+
+        def fake_route(w_url, w_tok, orig, dest, dt, **kw):
+            captured.append(("route", {"orig": orig, "dest": dest, "dt": dt, **kw}))
+            return {
+                "ok": True,
+                "date": dt,
+                "matched_date": "2026-12-19",
+                "matched_weekday": "Thursday",
+                "is_estimated": True,
+                "flights": [
+                    {"code": "CA1527", "airline": "中国国航", "dep_station": "北京首都", "arr_station": "上海虹桥", "dep_time": "14:30", "arr_time": "16:45"},
+                ],
+            }
+
+        def fake_airport(w_url, w_tok, ap, btype, dt, **kw):
+            captured.append(("airport", {"ap": ap, "btype": btype, "dt": dt, **kw}))
+            return {
+                "ok": True,
+                "type": "arrivals",
+                "date": dt,
+                "matched_date": dt,
+                "is_estimated": False,
+                "flights": [
+                    {"code": "MU5613", "airline": "东方航空", "dep_station": "哈尔滨太平", "arr_station": "黑河瑷珲", "dep_time": "12:20", "arr_time": "13:50"},
+                ],
+            }
+
+        def fake_tickets(w_url, w_tok, orig, dest, dt, **kw):
+            captured.append(("tickets", {"orig": orig, "dest": dest, "dt": dt, **kw}))
+            return {
+                "ok": True,
+                "status": True,
+                "date": dt,
+                "trains": [
+                    {
+                        "code": "G27",
+                        "from_station_name": "北京南",
+                        "to_station_name": "上海虹桥",
+                        "start_time": "19:00",
+                        "arrive_time": "23:18",
+                        "duration": "04:18",
+                        "can_buy": True,
+                        "seats": {"business": "3", "first_class": "有", "second_class": "有", "hard_seat": None, "no_seat": "--"},
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(lg_mod, "_call_flight_worker_route", fake_route)
+        monkeypatch.setattr(lg_mod, "_call_flight_worker_airport", fake_airport)
+        monkeypatch.setattr(lg_mod, "_call_train_worker_tickets", fake_tickets)
+
+        r1 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date="2026-12-24", dep_after="14:00")
+        assert r1["ok"] is True and r1["is_estimated"] is True and r1["total_count"] == 1
+        assert r1["flights"][0]["code"] == "CA1527"
+        assert "同星期几" in r1["note"]
+
+        r2 = search_fn(ctx, mode="flight_airport", origin="黑河", board_type="arrivals", trip_date="2026-12-20")
+        assert r2["ok"] is True and r2["board_type"] == "arrivals" and r2["flights"][0]["code"] == "MU5613"
+
+        r3 = search_fn(ctx, mode="train_tickets", origin="北京", destination="上海", trip_date="2026-12-24", train_types="G,D", only_available=True)
+        assert r3["ok"] is True and r3["total_count"] == 1
+        assert r3["trains"][0]["code"] == "G27"
+        assert r3["trains"][0]["seats"] == {"商务座": "3", "一等座": "有", "二等座": "有"}
+        assert len(captured) == 3

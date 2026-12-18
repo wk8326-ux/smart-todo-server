@@ -23,7 +23,7 @@ from agent.shared import (
     _raise_recoverable_retry,
     _resolve_project_id,
 )
-from agent.tools_read import _lookup_transport_schedule_impl
+from agent.tools_read import _lookup_transport_schedule_impl, _search_transport_routes_impl
 from agent_sandbox import execute_sandbox_data_script
 
 try:
@@ -461,17 +461,57 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     @agent.tool
     def lookup_transport_schedule(
         ctx: RunContext[WorkdeskAgentDeps],
-        transport_no: str,
+        transport_no: str = "",
         trip_date: str = "",
+        mode: str = "",
+        origin: str = "",
+        destination: str = "",
+        dep_after: str = "",
+        dep_before: str = "",
+        carrier: str = "",
+        train_types: str = "",
+        only_available: bool = False,
+        board_type: str = "departures",
+        include_codeshare: bool = False,
+        limit: int = 40,
         nocache: bool = False,
     ) -> dict[str, Any]:
-        """只读查询指定航班号或火车车次在某日的起降/发到时刻与站点信息（复用系统航班 Worker 与 12306 接口）。
-        - transport_no: 航班号或车次号（如 'CZ6257'、'CA1234'、'G123'）
-        - trip_date: 日期 'YYYY-MM-DD'，留空默认今天（北京时间）
-        - 仅支持按具体航班号/车次号查询，不支持按起终点城市搜索全天航线。"""
-        return _lookup_transport_schedule_impl(
+        """一站式查询航班与 12306 高铁/火车时刻及实时余票：
+        - 已知航班号/车次号：传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`；
+        - 按起终点查全天航班：传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文城市如 '北京'/'上海'，可选 `dep_after`/`dep_before`/`carrier`）；
+        - 按单机场查进出港：传 `mode='flight_airport'` + `origin` + `board_type='arrivals'|'departures'` + `trip_date`；
+        - 查 12306 车次与实时余票：传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（可选 `dep_after`/`dep_before`/`train_types='G,D'`/`only_available=True`）。"""
+        if str(transport_no or "").strip() and not str(mode or "").strip():
+            return _lookup_transport_schedule_impl(
+                ctx.deps,
+                transport_no=transport_no,
+                trip_date=trip_date,
+                nocache=nocache,
+            )
+        eff_mode = str(mode or "").strip().lower()
+        if not eff_mode:
+            eff_mode = "flight_route" if (origin and destination) else "flight_airport"
+        if eff_mode in ("flight", "route", "flights"):
+            eff_mode = "flight_route"
+        elif eff_mode in ("airport", "arrivals", "departures"):
+            if eff_mode in ("arrivals", "departures"):
+                board_type = eff_mode
+            eff_mode = "flight_airport"
+        elif eff_mode in ("train", "trains", "12306", "ticket", "tickets"):
+            eff_mode = "train_tickets"
+        return _search_transport_routes_impl(
             ctx.deps,
-            transport_no=transport_no,
+            mode=eff_mode,
+            origin=origin,
+            destination=destination,
             trip_date=trip_date,
+            dep_after=dep_after,
+            dep_before=dep_before,
+            carrier=carrier,
+            train_types=train_types,
+            only_available=only_available,
+            board_type=board_type,
+            include_codeshare=include_codeshare,
+            limit=limit,
             nocache=nocache,
         )

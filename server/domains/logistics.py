@@ -1424,6 +1424,187 @@ def _call_train_worker_lookup(
         return {"ok": False, "error": str(exc)}
 
 
+def _call_flight_worker_route(
+    worker_url: str,
+    worker_token: str,
+    origin: str,
+    destination: str,
+    trip_date: str,
+    *,
+    dep_after: str = "",
+    dep_before: str = "",
+    carrier: str = "",
+    include_codeshare: bool = False,
+    nocache: bool = False,
+    proxy_url: str = "",
+    insecure_ssl: bool = False,
+) -> dict[str, Any]:
+    base = str(worker_url or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "error": "未配置航班 Worker 地址"}
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="航班 Worker 地址")
+    opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
+    headers = {"User-Agent": "zywoo-workdesk/2.0.0"}
+    tok = str(worker_token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+        headers["X-Auth-Token"] = tok
+    params: dict[str, str] = {
+        "from": str(origin or "").strip(),
+        "to": str(destination or "").strip(),
+        "date": str(trip_date or "").strip(),
+    }
+    if dep_after:
+        params["dep_after"] = str(dep_after).strip()
+    if dep_before:
+        params["dep_before"] = str(dep_before).strip()
+    if carrier:
+        params["carrier"] = str(carrier).strip().upper()
+    if include_codeshare:
+        params["codeshare"] = "1"
+    if nocache:
+        params["nocache"] = "1"
+    qs = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"{base}/route?{qs}", headers=headers, method="GET")
+    try:
+        with opener.open(req, timeout=30) as resp:
+            data = json.loads(read_bounded(resp, max_bytes=4 * 1024 * 1024).decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {"ok": False, "error": "航班 Worker 返回格式异常"}
+    except urllib.error.HTTPError as he:
+        body = ""
+        try:
+            body = read_bounded(he, max_bytes=65536).decode("utf-8", errors="replace")
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                if he.code == 404 and str(parsed.get("error")) == "Not Found":
+                    return {"ok": False, "error": "当前航班 Worker 尚未更新至支持 /route 的版本，请先将新版 flight.js 部署到 Cloudflare Worker。"}
+                return {"ok": False, "error": str(parsed["error"]), "status": he.code}
+        except Exception:
+            pass
+        if he.code == 404:
+            return {"ok": False, "error": "当前航班 Worker 尚未更新至支持 /route 的版本，请先将新版 flight.js 部署到 Cloudflare Worker。"}
+        return {"ok": False, "error": f"航班 Worker 请求失败（HTTP {he.code}）{': ' + body[:160] if body else ''}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"航班 Worker 请求异常：{exc}"}
+
+
+def _call_flight_worker_airport(
+    worker_url: str,
+    worker_token: str,
+    airport: str,
+    board_type: str,
+    trip_date: str,
+    *,
+    dep_after: str = "",
+    dep_before: str = "",
+    carrier: str = "",
+    include_codeshare: bool = False,
+    nocache: bool = False,
+    proxy_url: str = "",
+    insecure_ssl: bool = False,
+) -> dict[str, Any]:
+    base = str(worker_url or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "error": "未配置航班 Worker 地址"}
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="航班 Worker 地址")
+    opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
+    headers = {"User-Agent": "zywoo-workdesk/2.0.0"}
+    tok = str(worker_token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+        headers["X-Auth-Token"] = tok
+    btype = "arrivals" if str(board_type or "").strip().lower() in ("arrivals", "arr", "in", "进港", "到达") else "departures"
+    params: dict[str, str] = {
+        "airport": str(airport or "").strip(),
+        "type": btype,
+        "date": str(trip_date or "").strip(),
+    }
+    if dep_after:
+        params["dep_after"] = str(dep_after).strip()
+    if dep_before:
+        params["dep_before"] = str(dep_before).strip()
+    if carrier:
+        params["carrier"] = str(carrier).strip().upper()
+    if include_codeshare:
+        params["codeshare"] = "1"
+    if nocache:
+        params["nocache"] = "1"
+    qs = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"{base}/airport?{qs}", headers=headers, method="GET")
+    try:
+        with opener.open(req, timeout=30) as resp:
+            data = json.loads(read_bounded(resp, max_bytes=4 * 1024 * 1024).decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {"ok": False, "error": "航班 Worker 返回格式异常"}
+    except urllib.error.HTTPError as he:
+        if he.code == 404:
+            return {"ok": False, "error": "当前航班 Worker 尚未更新至支持 /airport 的版本，请先将新版 flight.js 部署到 Cloudflare Worker。"}
+        return {"ok": False, "error": f"航班 Worker 请求失败（HTTP {he.code}）"}
+    except Exception as exc:
+        return {"ok": False, "error": f"航班 Worker 请求异常：{exc}"}
+
+
+def _call_train_worker_tickets(
+    worker_url: str,
+    worker_token: str,
+    origin: str,
+    destination: str,
+    trip_date: str,
+    *,
+    dep_after: str = "",
+    dep_before: str = "",
+    train_types: str = "",
+    only_available: bool = False,
+    purpose: str = "ADULT",
+    proxy_url: str = "",
+    insecure_ssl: bool = False,
+) -> dict[str, Any]:
+    base = str(worker_url or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "error": "未配置 12306 Worker 地址"}
+    is_srv = os.environ.get("WORKDESK_SERVER_MODE", "").strip() == "1"
+    validate_outbound_url(base, allow_http=not is_srv, label="12306 Worker 地址")
+    opener = _build_urllib_opener(proxy_url, insecure_ssl=insecure_ssl)
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    tok = str(worker_token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+        headers["X-Auth-Token"] = tok
+    params: dict[str, str] = {
+        "date": str(trip_date or "").strip(),
+        "from": str(origin or "").strip(),
+        "to": str(destination or "").strip(),
+        "purpose": str(purpose or "ADULT").strip().upper(),
+    }
+    if dep_after:
+        params["dep_after"] = str(dep_after).strip()
+    if dep_before:
+        params["dep_before"] = str(dep_before).strip()
+    if train_types:
+        params["train_types"] = str(train_types).strip().upper()
+    if only_available:
+        params["only_available"] = "1"
+    qs = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"{base}/tickets?{qs}", headers=headers, method="GET")
+    try:
+        with opener.open(req, timeout=25) as resp:
+            data = json.loads(read_bounded(resp, max_bytes=4 * 1024 * 1024).decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {"ok": False, "error": "12306 Worker 返回格式异常"}
+    except urllib.error.HTTPError as he:
+        body = ""
+        try:
+            body = read_bounded(he, max_bytes=65536).decode("utf-8", errors="replace")
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                return {"ok": False, "error": str(parsed["error"]), "status": he.code}
+        except Exception:
+            pass
+        return {"ok": False, "error": f"12306 Worker 请求失败（HTTP {he.code}）{': ' + body[:160] if body else ''}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"12306 Worker 请求异常：{exc}"}
+
+
 def _lookup_train_12306(train_code: str, trip_date: str) -> dict[str, Any] | None:
     """Direct domestic lookup on 12306 public train schedule endpoints (no login/cookie required)."""
     code = str(train_code or "").strip().upper()

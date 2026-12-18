@@ -211,6 +211,236 @@ def _lookup_transport_schedule_impl(
         }
 
 
+_SEAT_LABELS_CN = {
+    "business": "商务座",
+    "first_class": "一等座",
+    "second_class": "二等座",
+    "advanced_soft_sleeper": "高级软卧",
+    "soft_sleeper": "软卧",
+    "dongwo": "动卧",
+    "hard_sleeper": "硬卧",
+    "soft_seat": "软座",
+    "hard_seat": "硬座",
+    "no_seat": "无座",
+}
+
+
+def _compact_train_seats(raw_seats: Any) -> dict[str, str]:
+    if not isinstance(raw_seats, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, cn in _SEAT_LABELS_CN.items():
+        v = str(raw_seats.get(k) or "").strip()
+        if v and v != "--":
+            out[cn] = v
+    return out
+
+
+def _search_transport_routes_impl(
+    deps: WorkdeskAgentDeps,
+    *,
+    mode: str = "flight_route",
+    origin: str = "",
+    destination: str = "",
+    trip_date: str = "",
+    dep_after: str = "",
+    dep_before: str = "",
+    carrier: str = "",
+    train_types: str = "",
+    only_available: bool = False,
+    board_type: str = "departures",
+    include_codeshare: bool = False,
+    limit: int = 40,
+    nocache: bool = False,
+) -> dict[str, Any]:
+    m_key = str(mode or "flight_route").strip().lower()
+    if m_key not in {"flight_route", "flight_airport", "train_tickets"}:
+        return {"ok": False, "error": f"不支持的查询模式 '{m_key}'，可选 flight_route / flight_airport / train_tickets"}
+
+    dt = str(trip_date or "").strip()
+    if not dt:
+        dt = _now_as_of()[:10]
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+        return {"ok": False, "error": f"日期格式需为 YYYY-MM-DD，收到：{dt}"}
+
+    orig = str(origin or "").strip()
+    dest = str(destination or "").strip()
+    cap = max(1, min(int(limit or 40), 100))
+
+    dedup_hit = _check_read_dedup(deps, "search_transport_routes", {
+        "mode": m_key,
+        "origin": orig,
+        "destination": dest,
+        "trip_date": dt,
+        "dep_after": str(dep_after or "").strip(),
+        "dep_before": str(dep_before or "").strip(),
+        "carrier": str(carrier or "").strip().upper(),
+        "train_types": str(train_types or "").strip().upper(),
+        "only_available": bool(only_available),
+        "board_type": str(board_type or "").strip().lower(),
+        "include_codeshare": bool(include_codeshare),
+        "nocache": bool(nocache),
+    })
+    if dedup_hit is not None:
+        return dedup_hit
+
+    try:
+        from domains.logistics import (
+            _call_flight_worker_airport,
+            _call_flight_worker_route,
+            _call_train_worker_tickets,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"行程查询模块暂不可用：{exc}", "as_of": _now_as_of()}
+
+    lg_store = getattr(deps.storage, "logistics", None)
+    cfg = (
+        lg_store.get_worker_config(include_secret=True)
+        if (lg_store is not None and hasattr(lg_store, "get_worker_config"))
+        else {}
+    )
+    proxy_url = str(cfg.get("proxy_url") or "")
+    insecure_ssl = bool(cfg.get("insecure_ssl", True))
+
+    if m_key == "flight_route":
+        if not orig or not dest:
+            return {"ok": False, "error": "查询航线航班请同时提供出发地 origin 与目的地 destination（如 origin='北京', destination='上海'）"}
+        worker_url = str(cfg.get("worker_url") or "").strip()
+        if not worker_url:
+            return {"ok": False, "error": "系统尚未配置航班查询 Worker 地址，请联系管理员在设置中配置。", "as_of": _now_as_of()}
+        raw = _call_flight_worker_route(
+            worker_url,
+            str(cfg.get("worker_token") or ""),
+            orig,
+            dest,
+            dt,
+            dep_after=dep_after,
+            dep_before=dep_before,
+            carrier=carrier,
+            include_codeshare=include_codeshare,
+            nocache=nocache,
+            proxy_url=proxy_url,
+            insecure_ssl=insecure_ssl,
+        )
+        if not raw.get("ok"):
+            return {"ok": False, "as_of": _now_as_of(), "error": str(raw.get("error") or "航班航线查询失败")}
+        all_flights = raw.get("flights") if isinstance(raw.get("flights"), list) else []
+        shown = all_flights[:cap]
+        return {
+            "ok": True,
+            "as_of": _now_as_of(),
+            "mode": "flight_route",
+            "origin": orig,
+            "destination": dest,
+            "date": str(raw.get("date") or dt),
+            "matched_date": str(raw.get("matched_date") or dt),
+            "matched_weekday": str(raw.get("matched_weekday") or ""),
+            "is_estimated": bool(raw.get("is_estimated")),
+            "total_count": len(all_flights),
+            "showing_count": len(shown),
+            "truncated": len(all_flights) > len(shown),
+            "flights": shown,
+            "note": (
+                f"目标日期 {dt} 超出实时 3 天窗口，已按同星期几（{raw.get('matched_date')}）航季班表返回参考时刻。"
+                if raw.get("is_estimated")
+                else ""
+            ),
+        }
+
+    if m_key == "flight_airport":
+        ap = orig or dest
+        if not ap:
+            return {"ok": False, "error": "查询机场进出港动态请提供机场或城市名称（origin，如 '黑河'、'PEK'）"}
+        worker_url = str(cfg.get("worker_url") or "").strip()
+        if not worker_url:
+            return {"ok": False, "error": "系统尚未配置航班查询 Worker 地址，请联系管理员在设置中配置。", "as_of": _now_as_of()}
+        raw = _call_flight_worker_airport(
+            worker_url,
+            str(cfg.get("worker_token") or ""),
+            ap,
+            board_type,
+            dt,
+            dep_after=dep_after,
+            dep_before=dep_before,
+            carrier=carrier,
+            include_codeshare=include_codeshare,
+            nocache=nocache,
+            proxy_url=proxy_url,
+            insecure_ssl=insecure_ssl,
+        )
+        if not raw.get("ok"):
+            return {"ok": False, "as_of": _now_as_of(), "error": str(raw.get("error") or "机场航班动态查询失败")}
+        all_flights = raw.get("flights") if isinstance(raw.get("flights"), list) else []
+        shown = all_flights[:cap]
+        return {
+            "ok": True,
+            "as_of": _now_as_of(),
+            "mode": "flight_airport",
+            "airport": ap,
+            "board_type": str(raw.get("type") or board_type),
+            "date": str(raw.get("date") or dt),
+            "matched_date": str(raw.get("matched_date") or dt),
+            "is_estimated": bool(raw.get("is_estimated")),
+            "total_count": len(all_flights),
+            "showing_count": len(shown),
+            "truncated": len(all_flights) > len(shown),
+            "flights": shown,
+            "note": (
+                f"目标日期 {dt} 超出实时 3 天窗口，已按同星期几（{raw.get('matched_date')}）航季班表返回参考。"
+                if raw.get("is_estimated")
+                else ""
+            ),
+        }
+
+    # mode == "train_tickets"
+    if not orig or not dest:
+        return {"ok": False, "error": "查询 12306 车次与余票请同时提供出发地 origin 与目的地 destination（如 origin='北京', destination='上海'）"}
+    train_w_url = str(cfg.get("train_worker_url") or "").strip()
+    if not train_w_url:
+        return {"ok": False, "error": "系统尚未配置 12306 Worker 地址，请联系管理员在设置中配置。", "as_of": _now_as_of()}
+    raw = _call_train_worker_tickets(
+        train_w_url,
+        str(cfg.get("train_worker_token") or ""),
+        orig,
+        dest,
+        dt,
+        dep_after=dep_after,
+        dep_before=dep_before,
+        train_types=train_types,
+        only_available=only_available,
+        proxy_url=proxy_url,
+        insecure_ssl=insecure_ssl,
+    )
+    if not (raw.get("ok") or raw.get("status")):
+        return {"ok": False, "as_of": _now_as_of(), "error": str(raw.get("error") or "12306 余票查询失败")}
+    raw_trains = raw.get("trains") if isinstance(raw.get("trains"), list) else []
+    compact_trains = [
+        {
+            "code": str(t.get("code") or ""),
+            "from": str(t.get("from_station_name") or t.get("from_station_code") or ""),
+            "to": str(t.get("to_station_name") or t.get("to_station_code") or ""),
+            "start_time": str(t.get("start_time") or ""),
+            "arrive_time": str(t.get("arrive_time") or ""),
+            "duration": str(t.get("duration") or ""),
+            "can_buy": bool(t.get("can_buy")),
+            "seats": _compact_train_seats(t.get("seats")),
+        }
+        for t in raw_trains[:cap]
+    ]
+    return {
+        "ok": True,
+        "as_of": _now_as_of(),
+        "mode": "train_tickets",
+        "origin": orig,
+        "destination": dest,
+        "date": str(raw.get("date") or dt),
+        "total_count": len(raw_trains),
+        "showing_count": len(compact_trains),
+        "truncated": len(raw_trains) > len(compact_trains),
+        "trains": compact_trains,
+    }
+
+
 def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     @agent.tool
     def search_guests(
@@ -876,17 +1106,58 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     @agent.tool
     def lookup_transport_schedule(
         ctx: RunContext[WorkdeskAgentDeps],
-        transport_no: str,
+        transport_no: str = "",
         trip_date: str = "",
+        mode: str = "",
+        origin: str = "",
+        destination: str = "",
+        dep_after: str = "",
+        dep_before: str = "",
+        carrier: str = "",
+        train_types: str = "",
+        only_available: bool = False,
+        board_type: str = "departures",
+        include_codeshare: bool = False,
+        limit: int = 40,
         nocache: bool = False,
     ) -> dict[str, Any]:
-        """只读查询指定航班号或火车车次在某日的起降/发到时刻与站点信息（复用系统航班 Worker 与 12306 接口，绝不修改任何业务表）。
-        - transport_no: 航班号或车次号（如 'CZ6257'、'CA1234'、'G123'、'D25'）
-        - trip_date: 日期 'YYYY-MM-DD'，留空默认今天（北京时间）
-        - 注意：当前仅支持按具体航班号/车次号查询，不支持按起终点城市搜索全天航线。"""
-        return _lookup_transport_schedule_impl(
+        """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表）。支持 4 种场景：
+        1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
+        2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场并过滤代码共享；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
+        3. 【按单机场查进/出港航班】传 `mode='flight_airport'` + `origin`（机场或城市名如 '黑河'/'PEK'）+ `board_type='arrivals'|'departures'` + `trip_date`。
+        4. 【查 12306 站到站车次与实时余票】传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（支持中文城市或站名如 '北京'/'北京南'/'上海'；可选 `dep_after`/`dep_before`、`train_types='G,D'`、`only_available=True` 仅看有余票）。
+        - 若返回的航班结果带 `is_estimated=True`，请在回复中清晰说明“因超出 3 天实时窗口，已按同星期几航季班表参考”。"""
+        if str(transport_no or "").strip() and not str(mode or "").strip():
+            return _lookup_transport_schedule_impl(
+                ctx.deps,
+                transport_no=transport_no,
+                trip_date=trip_date,
+                nocache=nocache,
+            )
+        eff_mode = str(mode or "").strip().lower()
+        if not eff_mode:
+            eff_mode = "flight_route" if (origin and destination) else "flight_airport"
+        if eff_mode in ("flight", "route", "flights"):
+            eff_mode = "flight_route"
+        elif eff_mode in ("airport", "arrivals", "departures"):
+            if eff_mode in ("arrivals", "departures"):
+                board_type = eff_mode
+            eff_mode = "flight_airport"
+        elif eff_mode in ("train", "trains", "12306", "ticket", "tickets"):
+            eff_mode = "train_tickets"
+        return _search_transport_routes_impl(
             ctx.deps,
-            transport_no=transport_no,
+            mode=eff_mode,
+            origin=origin,
+            destination=destination,
             trip_date=trip_date,
+            dep_after=dep_after,
+            dep_before=dep_before,
+            carrier=carrier,
+            train_types=train_types,
+            only_available=only_available,
+            board_type=board_type,
+            include_codeshare=include_codeshare,
+            limit=limit,
             nocache=nocache,
         )

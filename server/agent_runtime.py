@@ -92,7 +92,8 @@ _STATIC_SYSTEM_PROMPT = (
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
     "2. 核对出票/行程差异：直接调 reconcile_table_with_master(source='attachment', sheet=...) -> 直接读取 ticket_and_trip_audit 中的四类差异清单呈现给用户，无需手动翻页拼接。\n"
     "3. 断点续传：若上一轮有【已保留本轮中断前进度】，用户回复「继续」时直接承接未完成步骤，不重复已落库批次。\n"
-    "4. 统计与导出分工：按夜住宿房型需求统计及同住合并单元格明细 → 直接调 generate_chat_file(filename=..., preset='room_demand_nightly')；短文本或 ≤20 行简单小表 → generate_chat_file；其他任意多维交叉统计、附件加工或自定义样式/合并单元格 Excel → 一步直调 run_data_script（沙箱内直接调 get_guests / read_attachment_table / save_excel 完成）。"
+    "4. 统计与导出分工：按夜住宿房型需求统计及同住合并单元格明细 → 直接调 generate_chat_file(filename=..., preset='room_demand_nightly')；短文本或 ≤20 行简单小表 → generate_chat_file；其他任意多维交叉统计、附件加工或自定义样式/合并单元格 Excel → 一步直调 run_data_script（沙箱内直接调 get_guests / read_attachment_table / save_excel 完成）。\n"
+    "5. 航班与 12306 查询：统一调用 lookup_transport_schedule（已知编号传 transport_no；查起终点全天航班传 mode='flight_route'；查单机场进出港传 mode='flight_airport'；查 12306 车次与实时余票传 mode='train_tickets'）。"
 )
 
 
@@ -174,7 +175,7 @@ _EPHEMERAL_SYSTEM_PROMPT = (
     "【工具使用原则】\n"
     "1. 纯写作、润色、总结或直接问答无需调用工具，直接输出高质量正文；仅当用户要求保存成文件时调用 `generate_chat_file` 生成下载卡片。\n"
     "2. 若对话上传了附件，先用 `read_chat_attachment(mode='schema')` 看结构，或直接用 `run_data_script` 在 Monty 安全沙箱中用 `read_attachment_table` 一次性完成统计汇总、两表比对并用 `save_excel`/`save_text` 导出带样式文件。\n"
-    "3. 查询指定航班号或车次号时刻时调用 `lookup_transport_schedule`。\n"
+    "3. 查询航班或 12306 时刻/余票统一调用 `lookup_transport_schedule`（传 `transport_no` 查具体编号；传 `mode='flight_route'`/`'flight_airport'`/`'train_tickets'` 按城市/机场/日期自由查询全天班次与实时余票）。\n"
     "4. 临时会话不读取也不修改任何活动项目数据库；如用户问到某个具体活动项目的总表/住宿/接送数据，请礼貌提示对方切入对应项目对话即可。"
 )
 
