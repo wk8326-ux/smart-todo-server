@@ -385,6 +385,53 @@ gs = get_guests()
         assert len(report["turns"]) == 1
         assert report["turns"][0]["tool_traces"][0]["tool_name"] == "run_data_script"
 
+        # Add a second turn and verify single-turn (msg_id) export returns ONLY the second turn
+        import time as _time
+        _time.sleep(1.1)
+        cs.add_message(thr["thread_id"], owner_account_id="admin1", role="user", content="第二轮提问：查北京到上海高铁")
+        m2_asst = cs.add_message(
+            thr["thread_id"],
+            owner_account_id="admin1",
+            role="assistant",
+            content="第二轮回答：已查到 46 趟高铁。",
+            tool_calls=[{"tool": "lookup_transport_schedule", "status": "done"}],
+        )
+        turn_id_2 = "turn_test_002"
+        cs.record_turn_log(
+            turn_id=turn_id_2,
+            thread_id=thr["thread_id"],
+            account_id="admin1",
+            project_id=pid,
+            user_prompt_preview="第二轮提问：查北京到上海高铁",
+            model="test-model",
+            effort="balanced",
+            tool_names=["lookup_transport_schedule"],
+            input_tokens=500,
+            output_tokens=100,
+            latency_ms=888,
+            status="done",
+        )
+        cs.record_tool_trace(
+            thread_id=thr["thread_id"],
+            turn_id=turn_id_2,
+            account_id="admin1",
+            project_id=pid,
+            tool_name="lookup_transport_schedule",
+            args_preview="train_tickets",
+            result_bytes=1200,
+            latency_ms=210,
+            is_error=False,
+        )
+        single = cs.get_agent_observability_report(days=30, limit=50, thread_id=thr["thread_id"], msg_id=m2_asst["msg_id"])
+        assert single["single_turn"] is True
+        assert single["msg_id"] == m2_asst["msg_id"]
+        assert single["user_message"]["content"] == "第二轮提问：查北京到上海高铁"
+        assert single["assistant_message"]["content"] == "第二轮回答：已查到 46 趟高铁。"
+        assert len(single["messages"]) == 2
+        assert len(single["turns"]) == 1
+        assert single["turns"][0]["turn_id"] == turn_id_2
+        assert single["turns"][0]["tool_traces"][0]["tool_name"] == "lookup_transport_schedule"
+
 
 def test_ephemeral_agent_general_office_tools():
     if not (HAS_MONTY and HAS_PYDANTIC_AI):

@@ -1822,6 +1822,21 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'chat-export-turn-trace': {
+      const tid = target.getAttribute('data-thread-id') || '';
+      const mid = target.getAttribute('data-msg-id') || '';
+      if (!mid) break;
+      const url = `/api/ops/agent-traces?thread_id=${encodeURIComponent(tid)}&msg_id=${encodeURIComponent(mid)}&format=jsonl&days=365&limit=500`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `agent_turn_${mid}.jsonl`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('已开始导出本轮问答日志', 'check');
+      break;
+    }
+
     case 'chat-archive-thread': {
       ev.stopPropagation();
       const thid = target.getAttribute('data-thread-id') || '';

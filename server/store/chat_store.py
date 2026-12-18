@@ -1092,35 +1092,50 @@ class ChatStore:
         status: str = "all",
         limit: int = 100,
         thread_id: str = "",
+        msg_id: str = "",
     ) -> dict[str, Any]:
         tid_f = str(thread_id or "").strip()
-        days_n = max(1, min(int(days or 7), 365 if tid_f else 90))
+        mid_f = str(msg_id or "").strip()
+        days_n = max(1, min(int(days or 7), 365 if (tid_f or mid_f) else 90))
         lim = max(1, min(int(limit or 100), 500))
         since_ts = int(time.time()) - days_n * 86400
-        clauses = []
-        params: list[Any] = []
-        if tid_f:
-            clauses.append("thread_id = ?")
-            params.append(tid_f)
-        else:
-            clauses.append("created_at >= ?")
-            params.append(since_ts)
-        st_f = str(status or "all").strip().lower()
-        if st_f and st_f != "all":
-            if st_f == "error":
-                clauses.append("status != 'done'")
-            else:
-                clauses.append("status = ?")
-                params.append(st_f)
-        where = "WHERE " + " AND ".join(clauses)
-        order_dir = "ASC" if tid_f else "DESC"
         thread_meta: dict[str, Any] | None = None
         thread_messages: list[dict[str, Any]] = []
+        single_user_msg: dict[str, Any] | None = None
+        single_asst_msg: dict[str, Any] | None = None
+
         with self._lock, self._connect() as conn:
+            if mid_f and not tid_f:
+                mrow_tid = conn.execute(
+                    "SELECT thread_id FROM chat_messages WHERE msg_id = ?",
+                    (mid_f,),
+                ).fetchone()
+                if mrow_tid:
+                    tid_f = str(mrow_tid["thread_id"] or "").strip()
+
+            clauses = []
+            params: list[Any] = []
+            if tid_f:
+                clauses.append("thread_id = ?")
+                params.append(tid_f)
+            else:
+                clauses.append("created_at >= ?")
+                params.append(since_ts)
+            st_f = str(status or "all").strip().lower()
+            if st_f and st_f != "all":
+                if st_f == "error":
+                    clauses.append("status != 'done'")
+                else:
+                    clauses.append("status = ?")
+                    params.append(st_f)
+            where = "WHERE " + " AND ".join(clauses)
+            order_dir = "ASC" if tid_f else "DESC"
+
             turn_rows = conn.execute(
                 f"SELECT * FROM agent_turn_logs {where} ORDER BY created_at {order_dir} LIMIT ?",
                 [*params, lim],
             ).fetchall()
+
             if tid_f:
                 trow = conn.execute(
                     "SELECT thread_id, scope, project_id, owner_username, title, model, effort, created_at, updated_at FROM chat_threads WHERE thread_id = ?",
@@ -1129,22 +1144,100 @@ class ChatStore:
                 if trow:
                     thread_meta = dict(trow)
                 mrows = conn.execute(
-                    "SELECT msg_id, role, content, model, effort, status, created_at FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC LIMIT 200",
+                    "SELECT msg_id, role, content, attachments_json, tool_calls_json, model, effort, status, created_at FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300",
                     (tid_f,),
                 ).fetchall()
+                parsed_msgs: list[dict[str, Any]] = []
                 for mr in mrows:
                     md = dict(mr)
-                    md["content"] = str(md.get("content") or "")[:8000]
-                    thread_messages.append(md)
+                    md["content"] = str(md.get("content") or "")[:16000 if mid_f else 8000]
+                    raw_att = md.pop("attachments_json", "[]")
+                    raw_tc = md.pop("tool_calls_json", "[]")
+                    if mid_f:
+                        try:
+                            atts = json.loads(raw_att or "[]")
+                            md["attachments"] = [
+                                {k: a.get(k) for k in ("name", "size", "mime") if k in a}
+                                for a in (atts if isinstance(atts, list) else [])
+                                if isinstance(a, dict)
+                            ]
+                        except Exception:
+                            md["attachments"] = []
+                        try:
+                            tcs = json.loads(raw_tc or "[]")
+                            md["tool_calls"] = tcs if isinstance(tcs, list) else []
+                        except Exception:
+                            md["tool_calls"] = []
+                    parsed_msgs.append(md)
+
+                if mid_f:
+                    asst_idx = next((i for i, m in enumerate(parsed_msgs) if str(m.get("msg_id") or "") == mid_f), -1)
+                    if asst_idx >= 0:
+                        single_asst_msg = parsed_msgs[asst_idx]
+                        for j in range(asst_idx - 1, -1, -1):
+                            if parsed_msgs[j].get("role") == "user":
+                                single_user_msg = parsed_msgs[j]
+                                break
+                        thread_messages = [m for m in (single_user_msg, single_asst_msg) if m is not None]
+                        # Match the single agent_turn_logs row belonging to this exact turn
+                        asst_ts = int(single_asst_msg.get("created_at") or 0)
+                        user_ts = int((single_user_msg or {}).get("created_at") or asst_ts)
+                        in_window = [
+                            r for r in turn_rows
+                            if (user_ts - 2) <= int(r["created_at"] or 0) <= (asst_ts + 15)
+                        ]
+                        matched_turn_row = None
+                        if in_window:
+                            matched_turn_row = min(in_window, key=lambda r: abs(int(r["created_at"] or 0) - asst_ts))
+                        elif turn_rows:
+                            # Fallback by ordinal assistant index if counts match, else nearest within 120s
+                            asst_ordinal = sum(1 for m in parsed_msgs[: asst_idx + 1] if m.get("role") == "assistant") - 1
+                            nearest = min(turn_rows, key=lambda r: abs(int(r["created_at"] or 0) - asst_ts))
+                            if abs(int(nearest["created_at"] or 0) - asst_ts) <= 120:
+                                matched_turn_row = nearest
+                            elif 0 <= asst_ordinal < len(turn_rows):
+                                matched_turn_row = turn_rows[asst_ordinal]
+                        turn_rows = [matched_turn_row] if matched_turn_row is not None else []
+                    else:
+                        thread_messages = []
+                        turn_rows = []
+                else:
+                    thread_messages = parsed_msgs
+
+            turn_ids = [str(r["turn_id"]) for r in turn_rows]
+            traces_by_turn: dict[str, list[dict[str, Any]]] = {}
+            if turn_ids:
+                ph = ",".join("?" for _ in turn_ids)
+                tr_rows = conn.execute(
+                    f"SELECT * FROM agent_tool_traces WHERE turn_id IN ({ph}) ORDER BY created_at ASC",
+                    turn_ids,
+                ).fetchall()
+                for tr in tr_rows:
+                    d = dict(tr)
+                    traces_by_turn.setdefault(str(d.get("turn_id") or ""), []).append(d)
+
+            if mid_f:
+                if turn_ids:
+                    agg_where = "WHERE turn_id = ?"
+                    agg_params: tuple[Any, ...] = (turn_ids[0],)
+                    tool_where = "WHERE turn_id = ?"
+                    tool_params: tuple[Any, ...] = (turn_ids[0],)
+                else:
+                    agg_where = "WHERE 1 = 0"
+                    agg_params = ()
+                    tool_where = "WHERE 1 = 0"
+                    tool_params = ()
+            elif tid_f:
                 agg_where = "WHERE thread_id = ?"
-                agg_params: tuple[Any, ...] = (tid_f,)
+                agg_params = (tid_f,)
                 tool_where = "WHERE turn_id IN (SELECT turn_id FROM agent_turn_logs WHERE thread_id = ?)"
-                tool_params: tuple[Any, ...] = (tid_f,)
+                tool_params = (tid_f,)
             else:
                 agg_where = "WHERE created_at >= ?"
                 agg_params = (since_ts,)
                 tool_where = "WHERE created_at >= ?"
                 tool_params = (since_ts,)
+
             agg_row = conn.execute(
                 f"""SELECT
                      COUNT(*) AS total_turns,
@@ -1173,17 +1266,6 @@ class ChatStore:
                    LIMIT 20""",
                 tool_params,
             ).fetchall()
-            turn_ids = [str(r["turn_id"]) for r in turn_rows]
-            traces_by_turn: dict[str, list[dict[str, Any]]] = {}
-            if turn_ids:
-                ph = ",".join("?" for _ in turn_ids)
-                tr_rows = conn.execute(
-                    f"SELECT * FROM agent_tool_traces WHERE turn_id IN ({ph}) ORDER BY created_at ASC",
-                    turn_ids,
-                ).fetchall()
-                for tr in tr_rows:
-                    d = dict(tr)
-                    traces_by_turn.setdefault(str(d.get("turn_id") or ""), []).append(d)
 
         sum_in = int((agg_row["sum_in"] if agg_row else 0) or 0)
         sum_cached = int((agg_row["sum_cached"] if agg_row else 0) or 0)
@@ -1218,6 +1300,11 @@ class ChatStore:
             out["thread_id"] = tid_f
             out["thread"] = thread_meta
             out["messages"] = thread_messages
+        if mid_f:
+            out["single_turn"] = True
+            out["msg_id"] = mid_f
+            out["user_message"] = single_user_msg
+            out["assistant_message"] = single_asst_msg
         return out
 
     # ------------------------------------------------------------------

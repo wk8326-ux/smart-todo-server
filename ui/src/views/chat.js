@@ -528,6 +528,11 @@ export function renderChatView() {
                           <button type="button" class="chat-msg-action-btn" data-action="chat-copy-msg" data-msg-idx="${msgIdx}" title="复制回复内容" aria-label="复制回复内容">
                             ${icon('copy')}<span>复制</span>
                           </button>
+                          ${!isLanGuest() && m.msg_id && activeThread?.thread_id ? `
+                            <button type="button" class="chat-msg-action-btn" data-action="chat-export-turn-trace" data-thread-id="${esc(activeThread.thread_id)}" data-msg-id="${esc(m.msg_id)}" title="导出本轮问答完整日志" aria-label="导出本轮问答日志">
+                              ${icon('fileText')}<span>日志</span>
+                            </button>
+                          ` : ''}
                         ` : ''}
                         ${isUser && msgIdx === lastUserIdx && !isThreadSending && m.msg_id ? `
                           <button type="button" class="chat-msg-action-btn" data-action="chat-retry-msg" data-msg-id="${esc(m.msg_id)}" title="重新生成本轮回复" aria-label="重试本条提问">

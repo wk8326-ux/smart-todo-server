@@ -132,15 +132,27 @@ def system_routes(bridge: Any) -> list[Route]:
         status_tr = str(qs.get("status") or "all").strip()
         fmt_tr = str(qs.get("format") or "json").strip().lower()
         tid_tr = str(qs.get("thread_id") or "").strip()
+        mid_tr = str(qs.get("msg_id") or "").strip()
         report = bridge._chat_store.get_agent_observability_report(
             days=days_tr,
             status=status_tr,
             limit=limit_tr,
             thread_id=tid_tr,
+            msg_id=mid_tr,
         )
         if fmt_tr == "jsonl":
             lines: list[str] = []
-            if tid_tr:
+            if mid_tr:
+                lines.append(json.dumps({
+                    "record_type": "turn_context",
+                    "thread_id": report.get("thread_id") or tid_tr,
+                    "msg_id": mid_tr,
+                    "thread": report.get("thread"),
+                    "summary": report.get("summary"),
+                    "user_message": report.get("user_message"),
+                    "assistant_message": report.get("assistant_message"),
+                }, ensure_ascii=False))
+            elif tid_tr:
                 lines.append(json.dumps({
                     "record_type": "thread_context",
                     "thread_id": tid_tr,
@@ -149,10 +161,14 @@ def system_routes(bridge: Any) -> list[Route]:
                     "messages": report.get("messages") or [],
                 }, ensure_ascii=False))
             for t in (report.get("turns") or []):
-                lines.append(json.dumps({"record_type": "turn", **t} if tid_tr else t, ensure_ascii=False))
+                lines.append(json.dumps({"record_type": "turn", **t} if (tid_tr or mid_tr) else t, ensure_ascii=False))
             body_bytes = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
-            safe_tid = re.sub(r"[^a-zA-Z0-9_-]", "", tid_tr)[:40]
-            fname = f"agent_trace_{safe_tid}.jsonl" if safe_tid else "agent_traces.jsonl"
+            if mid_tr:
+                safe_mid = re.sub(r"[^a-zA-Z0-9_-]", "", mid_tr)[:40]
+                fname = f"agent_turn_{safe_mid}.jsonl" if safe_mid else "agent_turn.jsonl"
+            else:
+                safe_tid = re.sub(r"[^a-zA-Z0-9_-]", "", tid_tr)[:40]
+                fname = f"agent_trace_{safe_tid}.jsonl" if safe_tid else "agent_traces.jsonl"
             return bytes_resp(
                 bridge,
                 body_bytes,
