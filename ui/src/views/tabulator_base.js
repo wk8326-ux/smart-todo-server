@@ -39,6 +39,56 @@ export function computeRowsSignature(rows) {
   return `${rows.length}:${h}`;
 }
 
+/**
+ * Lock horizontal scroll between Tabulator body (.tabulator-tableholder),
+ * header (.tabulator-header-contents) and footer calcs (.tabulator-calcs-holder)
+ * in the exact same paint frame so Chromium compositor scroll never leaves
+ * the header lagging behind the body by 1-2 frames.
+ */
+export function attachSyncedHorizontalScroll(hostEl, table) {
+  if (!hostEl || hostEl.dataset.syncHScrollBound === '1') return;
+  const holder = hostEl.querySelector('.tabulator-tableholder');
+  const headerContents = hostEl.querySelector('.tabulator-header-contents');
+  if (!holder || !headerContents) return;
+  hostEl.dataset.syncHScrollBound = '1';
+
+  const getFooterCalcs = () => hostEl.querySelector('.tabulator-footer .tabulator-calcs-holder');
+
+  const syncAllHorizontal = (targetLeft) => {
+    const maxLeft = Math.max(0, holder.scrollWidth - holder.clientWidth);
+    const clamped = Math.max(0, Math.min(maxLeft, Math.round(targetLeft)));
+    if (holder.scrollLeft !== clamped) holder.scrollLeft = clamped;
+    if (headerContents.scrollLeft !== clamped) headerContents.scrollLeft = clamped;
+    const footerCalcs = getFooterCalcs();
+    if (footerCalcs && footerCalcs.scrollLeft !== clamped) footerCalcs.scrollLeft = clamped;
+    try {
+      if (table?.rowManager) table.rowManager.scrollLeft = clamped;
+      if (table?.columnManager) table.columnManager.scrollLeft = clamped;
+    } catch {}
+  };
+
+  const onWheelHorizontal = (ev) => {
+    const dx = ev.deltaX !== 0 ? ev.deltaX : (ev.shiftKey && ev.deltaY !== 0 ? ev.deltaY : 0);
+    if (!dx) return;
+    if (holder.scrollWidth <= holder.clientWidth + 1) return;
+    ev.preventDefault();
+    const scale = ev.deltaMode === 1 ? 32 : (ev.deltaMode === 2 ? holder.clientWidth * 0.85 : 1);
+    syncAllHorizontal(holder.scrollLeft + dx * scale);
+    if (!ev.shiftKey && ev.deltaY !== 0) {
+      holder.scrollTop += ev.deltaY * scale;
+    }
+  };
+
+  holder.addEventListener('wheel', onWheelHorizontal, { passive: false });
+  headerContents.addEventListener('wheel', onWheelHorizontal, { passive: false });
+  holder.addEventListener('scroll', () => {
+    const left = holder.scrollLeft;
+    if (headerContents.scrollLeft !== left) headerContents.scrollLeft = left;
+    const footerCalcs = getFooterCalcs();
+    if (footerCalcs && footerCalcs.scrollLeft !== left) footerCalcs.scrollLeft = left;
+  }, { passive: true });
+}
+
 export function getFieldIconSVG(type) {
   const cls = 'fs-col-type-ico';
   switch (type) {

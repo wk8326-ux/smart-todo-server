@@ -6,6 +6,7 @@ import { TabulatorFull as Tabulator } from 'tabulator-tables';
 import { icon } from '../icons.js';
 import { canEditSubTab, esc, state } from '../state.js';
 import {
+  attachSyncedHorizontalScroll,
   closeAllGridPopovers,
   computeRowsSignature,
   countFilledBottomCalc,
@@ -482,6 +483,7 @@ export function mountOrUpdateTripsGrid(project) {
     height: '100%',
     nestedFieldSeparator: false,
     renderVertical: 'virtual',
+    renderHorizontal: 'basic',
     renderVerticalBuffer: 260,
     movableColumns: true,
     resizableColumnGuide: true,
@@ -498,12 +500,18 @@ export function mountOrUpdateTripsGrid(project) {
 
   table.on('tableBuilt', () => {
     ctrl.bindTable(table, dataset.rows, colMeta);
+    attachSyncedHorizontalScroll(host, table);
     if (preserved) {
       requestAnimationFrame(() => {
         const holder = host.querySelector('.tabulator-tableholder');
+        const headerContents = host.querySelector('.tabulator-header-contents');
+        const footerCalcs = host.querySelector('.tabulator-footer .tabulator-calcs-holder');
         if (holder) {
           holder.scrollTop = preserved.scrollTop || 0;
-          holder.scrollLeft = preserved.scrollLeft || 0;
+          const sl = preserved.scrollLeft || 0;
+          holder.scrollLeft = sl;
+          if (headerContents) headerContents.scrollLeft = sl;
+          if (footerCalcs) footerCalcs.scrollLeft = sl;
         }
       });
     }

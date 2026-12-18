@@ -349,6 +349,26 @@ function render() {
   }
 }
 
+/* Stable fingerprint for logistics_board so silent background polls skip no-op re-renders */
+function computeLogisticsBoardSig(board) {
+  if (!board || typeof board !== 'object') return '';
+  try {
+    return JSON.stringify({
+      guests: board.guests || [],
+      trips: board.trips || [],
+      rooms: board.rooms || [],
+      room_stays: board.room_stays || [],
+      transfers: board.transfers || [],
+      meals: board.meals || [],
+      conflicts: board.conflicts || [],
+      hotels: board.hotels || [],
+      meta: board.meta || {},
+    });
+  } catch {
+    return String(Date.now());
+  }
+}
+
 /* Refresh State with IME Protection */
 async function refreshState(silent = true) {
   if (state.isSyncing) return;
@@ -382,9 +402,11 @@ async function refreshState(silent = true) {
       if (activeSub !== 'dashboard' && activeSub !== 'overview' && (finishedRun || summaryChanged || (state.isStandaloneWeb && newSig !== prevSig))) {
         try {
           const bRes = await callAppTool('app_get_logistics_board', { task_id: activeTid });
-          if (bRes?.structuredContent?.logistics_board) {
-            state.logisticsBoards[activeTid] = bRes.structuredContent.logistics_board;
-            boardReloaded = true;
+          const nextBoard = bRes?.structuredContent?.logistics_board;
+          if (nextBoard) {
+            const changed = computeLogisticsBoardSig(nextBoard) !== computeLogisticsBoardSig(state.logisticsBoards[activeTid]);
+            state.logisticsBoards[activeTid] = nextBoard;
+            if (changed) boardReloaded = true;
           }
         } catch {
           // ignore transient board reload errors
@@ -398,6 +420,14 @@ async function refreshState(silent = true) {
       const editingPersonal = isFormInput || Boolean(ae?.closest?.('.sb-card-editing, .suibi-composer, .cf-note-input, .lg-search-input, .lg-composer-input, .tabulator-editing, .tabulator-header-filter, .drawer-body input, .drawer-body textarea, .drawer-body select')) || Boolean(document.querySelector('.tabulator-popup-container, .tabulator-editing'));
       if (silent && (imeGuard.composing || editingPersonal)) {
         imeGuard.pendingRender = true;
+      } else if (silent && newSig === prevSig && boardReloaded && activeTid) {
+        const curProj = getTask(activeTid);
+        const curSub = state.projectSubTab?.[activeTid] || 'overview';
+        const updatedInPlace =
+          (curSub === 'master' && curProj && updateMasterGridInPlace(curProj))
+          || (curSub === 'trips' && curProj && updateTripsGridInPlace(curProj));
+        imeGuard.pendingRender = false;
+        if (!updatedInPlace) render();
       } else {
         imeGuard.pendingRender = false;
         render();
@@ -9652,7 +9682,13 @@ document.addEventListener('keydown', (ev) => {
       const res = await callAppTool('app_get_logistics_board', { task_id: tid, view: sub });
       const nb = res?.structuredContent?.logistics_board || res?.logistics_board;
       if (nb) {
+        const prevBoardSig = computeLogisticsBoardSig(state.logisticsBoards[tid]);
+        const nextBoardSig = computeLogisticsBoardSig(nb);
+        if (nextBoardSig === prevBoardSig) return;
         state.logisticsBoards[tid] = nb;
+        const proj = getTask(tid);
+        if (sub === 'master' && proj && updateMasterGridInPlace(proj)) return;
+        if (sub === 'trips' && proj && updateTripsGridInPlace(proj)) return;
         render();
       }
     } catch {}

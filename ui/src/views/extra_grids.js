@@ -7,6 +7,7 @@ import { TabulatorFull as Tabulator } from 'tabulator-tables';
 import { canEditSubTab, esc, state } from '../state.js';
 import { buildTransferModel } from './transfers.js';
 import {
+  attachSyncedHorizontalScroll,
   closeAllGridPopovers,
   countFilledBottomCalc,
   createFeishuGridController,
@@ -105,6 +106,7 @@ export function mountOrUpdateSheetDrawerGrid() {
     height: '100%',
     nestedFieldSeparator: false,
     renderVertical: 'virtual',
+    renderHorizontal: 'basic',
     renderVerticalBuffer: 260,
     movableColumns: true,
     resizableColumnGuide: true,
@@ -114,6 +116,7 @@ export function mountOrUpdateSheetDrawerGrid() {
 
   table.on('tableBuilt', () => {
     ctrl.bindTable(table, payload.rows, colMeta);
+    attachSyncedHorizontalScroll(host, table);
   });
 
   table.on('columnResized', () => {
@@ -352,6 +355,7 @@ export function mountOrUpdateTransferScatterGrid(project) {
     height: '100%',
     nestedFieldSeparator: false,
     renderVertical: 'virtual',
+    renderHorizontal: 'basic',
     renderVerticalBuffer: 220,
     resizableColumnGuide: true,
     columnDefaults: { headerTooltip: false },
@@ -360,12 +364,18 @@ export function mountOrUpdateTransferScatterGrid(project) {
 
   table.on('tableBuilt', () => {
     ctrl.bindTable(table, rows, colMeta);
+    attachSyncedHorizontalScroll(host, table);
     if (preserved) {
       requestAnimationFrame(() => {
         const holder = host.querySelector('.tabulator-tableholder');
+        const headerContents = host.querySelector('.tabulator-header-contents');
+        const footerCalcs = host.querySelector('.tabulator-footer .tabulator-calcs-holder');
         if (holder) {
           holder.scrollTop = preserved.scrollTop || 0;
-          holder.scrollLeft = preserved.scrollLeft || 0;
+          const sl = preserved.scrollLeft || 0;
+          holder.scrollLeft = sl;
+          if (headerContents) headerContents.scrollLeft = sl;
+          if (footerCalcs) footerCalcs.scrollLeft = sl;
         }
       });
     }
