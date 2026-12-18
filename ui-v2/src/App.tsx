@@ -102,8 +102,9 @@ function WorkbenchApp() {
     scope: 'ephemeral',
     projectId: '',
   });
-  // 右侧同屏抽屉按项目记忆独立会话
+  // 右侧同屏抽屉按项目记忆独立会话 + 当前左侧画面实时上下文
   const [drawerThreadByProject, setDrawerThreadByProject] = React.useState<Record<string, string>>({});
+  const [activeUiContext, setActiveUiContext] = React.useState('');
 
   const setActiveView = React.useCallback((next: ActiveViewState) => {
     setActiveViewState(next);
@@ -462,16 +463,29 @@ function WorkbenchApp() {
               <DashboardView
                 projectId={activeView.projectId}
                 onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
+                onUiContextChange={setActiveUiContext}
               />
             )}
             {activeView.page === 'master' && (
-              <MasterTableView projectId={activeView.projectId} session={authQuery.data} />
+              <MasterTableView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
             )}
             {activeView.page === 'trips' && (
-              <TripsView projectId={activeView.projectId} session={authQuery.data} />
+              <TripsView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
             )}
             {activeView.page === 'collab' && (
-              <CollabView projectId={activeView.projectId} session={authQuery.data} />
+              <CollabView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
             )}
           </div>
 
@@ -492,6 +506,7 @@ function WorkbenchApp() {
                   apiConfigured={threadsQuery.data?.api_configured ?? true}
                   sidebarCollapsed={sidebarCollapsed}
                   drawerThreads={currentProjectThreads}
+                  uiContext={activeUiContext}
                   onCloseDrawer={() => setAiDrawerOpen(false)}
                   onSelectDrawerThread={(thr) =>
                     setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }))

@@ -170,9 +170,11 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
 export function MasterTableView({
   projectId,
   session,
+  onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -547,6 +549,25 @@ export function MasterTableView({
     { id: 'cancelled', label: '已退会' },
   ];
 
+  const handleGridVisibleChange = React.useCallback(
+    ({ visibleRows, activeFilters }: { visibleRows: MasterRow[]; activeFilters: string[] }) => {
+      if (!onUiContextChange) return;
+      const chipLabel = filterChips.find((c) => c.id === quickFilter)?.label || '在册';
+      const parts = [`当前页面：人员总表`, `视角：${chipLabel}`];
+      if (search.trim()) parts.push(`搜索词：「${search.trim()}」`);
+      if (activeFilters.length > 0) parts.push(`列筛选：${activeFilters.join('；')}`);
+      const names = visibleRows.slice(0, 35).map((r) => r.name).filter(Boolean);
+      parts.push(
+        `当前屏幕可见 ${visibleRows.length} 人（总在册 ${allRows.length} 人）${
+          names.length > 0 ? `：${names.join('、')}${visibleRows.length > 35 ? ' 等' : ''}` : ''
+        }`,
+      );
+      onUiContextChange(parts.join('\n'));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onUiContextChange, quickFilter, search, allRows.length],
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {/* 顶部 Notion Database 工具栏 */}
@@ -665,6 +686,7 @@ export function MasterTableView({
           getRowId={(r) => r.guest_id}
           globalSearch={search}
           canEdit={canEdit}
+          onVisibleStateChange={handleGridVisibleChange}
           emptyText="当前筛选条件下暂无人员记录"
           renderRowActions={
             canEdit

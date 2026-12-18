@@ -46,6 +46,7 @@ export interface NotionDataGridProps<TData> {
   globalSearch?: string;
   canEdit?: boolean;
   onVisibleCountChange?: (count: number) => void;
+  onVisibleStateChange?: (info: { visibleRows: TData[]; activeFilters: string[] }) => void;
 }
 
 interface MultiFilterValue {
@@ -437,6 +438,7 @@ export function NotionDataGrid<TData>({
   globalSearch = '',
   canEdit = false,
   onVisibleCountChange,
+  onVisibleStateChange,
 }: NotionDataGridProps<TData>) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>([]);
@@ -525,6 +527,25 @@ export function NotionDataGrid<TData>({
     onVisibleCountChange?.(rows.length);
   }, [rows.length, onVisibleCountChange]);
 
+  React.useEffect(() => {
+    if (!onVisibleStateChange) return;
+    const filterDesc = columnFilters.map((cf) => {
+      const colLabel = columns.find((c) => c.key === cf.id)?.label || cf.id;
+      const val = cf.value as MultiFilterValue | undefined;
+      if (val?.mode === 'empty') return `${colLabel}=空白`;
+      if (val?.mode === 'non_empty') return `${colLabel}=非空`;
+      if (val?.mode === 'values') {
+        const list = val.values || [];
+        return `${colLabel}∈[${list.slice(0, 4).map((x) => x || '空白').join(',')}${list.length > 4 ? '…' : ''}]`;
+      }
+      return colLabel;
+    });
+    onVisibleStateChange({
+      visibleRows: rows.map((r) => r.original),
+      activeFilters: filterDesc,
+    });
+  }, [rows, columnFilters, columns, onVisibleStateChange]);
+
   const activeFilterCount = columnFilters.length;
 
   return (
@@ -550,8 +571,8 @@ export function NotionDataGrid<TData>({
                       key={header.id}
                       style={{ width: header.getSize(), minWidth: header.getSize() }}
                       className={cn(
-                        'group/th sticky top-0 select-none border-b border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-2 text-left font-medium text-[var(--text-secondary)] last:border-r-0',
-                        isStickyLeft && 'left-0 z-30 shadow-[1px_0_0_var(--border-hairline)]',
+                        'group/th sticky top-0 select-none border-b border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-left font-medium text-[var(--text-secondary)] last:border-r-0',
+                        isStickyLeft && 'left-0 z-30 shadow-[2px_0_6px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_8px_rgba(0,0,0,0.65)]',
                         isActions && 'right-0 z-30 border-l border-r-0 text-center px-1',
                         !isStickyLeft && !isActions && 'z-20',
                       )}
@@ -639,9 +660,9 @@ export function NotionDataGrid<TData>({
                         key={cell.id}
                         style={{ width: cell.column.getSize(), maxWidth: cell.column.getSize() }}
                         className={cn(
-                          'border-b border-r border-[var(--border-hairline)] px-2.5 py-1.5 text-[var(--text-primary)] last:border-r-0',
+                          'border-b border-r border-[var(--border-hairline)] px-3 py-1.5 text-[var(--text-primary)] last:border-r-0',
                           isStickyLeft &&
-                            'sticky left-0 z-10 bg-[var(--bg-canvas)] group-hover/tr:bg-[var(--bg-subtle)] font-medium shadow-[1px_0_0_var(--border-hairline)]',
+                            'sticky left-0 z-10 bg-[var(--bg-canvas)] group-hover/tr:bg-[var(--bg-subtle)] font-medium shadow-[2px_0_6px_rgba(0,0,0,0.08)] dark:shadow-[2px_0_8px_rgba(0,0,0,0.65)]',
                           isActions &&
                             'sticky right-0 z-10 bg-[var(--bg-canvas)] group-hover/tr:bg-[var(--bg-subtle)] border-l border-r-0 px-1 text-center',
                         )}

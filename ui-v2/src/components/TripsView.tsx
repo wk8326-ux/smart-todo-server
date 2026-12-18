@@ -68,9 +68,11 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
 export function TripsView({
   projectId,
   session,
+  onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -188,6 +190,23 @@ export function TripsView({
     [dir, commitField],
   );
 
+  const handleGridVisibleChange = React.useCallback(
+    ({ visibleRows, activeFilters }: { visibleRows: TripRow[]; activeFilters: string[] }) => {
+      if (!onUiContextChange) return;
+      const parts = [`当前页面：行程航班`, `方向：${dir === 'departure' ? '返程离港' : '去程抵达'}`];
+      if (search.trim()) parts.push(`搜索词：「${search.trim()}」`);
+      if (activeFilters.length > 0) parts.push(`列筛选：${activeFilters.join('；')}`);
+      const names = visibleRows.slice(0, 35).map((r) => `${r.name}(${r.transport_no || '待补'})`);
+      parts.push(
+        `当前屏幕可见 ${visibleRows.length} 人${
+          names.length > 0 ? `：${names.join('、')}${visibleRows.length > 35 ? ' 等' : ''}` : ''
+        }`,
+      );
+      onUiContextChange(parts.join('\n'));
+    },
+    [onUiContextChange, dir, search],
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
@@ -261,6 +280,7 @@ export function TripsView({
           getRowId={(r) => `${dir}_${r.guest_id}`}
           globalSearch={search}
           canEdit={canEdit}
+          onVisibleStateChange={handleGridVisibleChange}
           emptyText="暂无行程数据"
         />
       )}

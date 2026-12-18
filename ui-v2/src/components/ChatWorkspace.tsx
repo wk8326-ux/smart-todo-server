@@ -52,6 +52,7 @@ interface ChatWorkspaceProps {
   sidebarCollapsed: boolean;
   drawerMode?: boolean;
   drawerThreads?: ChatThread[];
+  uiContext?: string;
   onCloseDrawer?: () => void;
   onSelectDrawerThread?: (thread: ChatThread) => void;
   onNewDrawerThread?: () => void;
@@ -272,6 +273,7 @@ export function ChatWorkspace({
   sidebarCollapsed,
   drawerMode = false,
   drawerThreads = [],
+  uiContext = '',
   onCloseDrawer,
   onSelectDrawerThread,
   onNewDrawerThread,
@@ -496,6 +498,7 @@ export function ChatWorkspace({
           scope: effectiveScope,
           project_id: effectiveScope === 'project' ? effectiveProjectId : '',
           content: textToSend,
+          ui_context: drawerMode && uiContext ? uiContext : undefined,
           attachments: cleanAtts,
           model: selectedModel || defaultModel,
           effort: selectedEffort,
@@ -671,6 +674,11 @@ export function ChatWorkspace({
           <div className="flex min-w-0 items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
             <span className="text-[13px] font-semibold text-[var(--text-primary)] shrink-0">AI 同屏助手</span>
+            {uiContext && (
+              <Tooltip content={uiContext} side="bottom">
+                <span className="inline-flex h-2 w-2 shrink-0 rounded-full bg-[var(--status-green)]" />
+              </Tooltip>
+            )}
             {drawerThreads.length > 0 && onSelectDrawerThread && (
               <NotionSelect
                 size="sm"

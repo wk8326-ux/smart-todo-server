@@ -42,9 +42,11 @@ function fmtCollabTime(val?: number | string): string {
 export function CollabView({
   projectId,
   session,
+  onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -73,6 +75,16 @@ export function CollabView({
     [allReqs],
   );
   const visible = tab === 'todo' ? todoReqs : doneReqs;
+
+  React.useEffect(() => {
+    if (!onUiContextChange) return;
+    const items = visible.slice(0, 12).map((r) => `${r.target_entity || r.title || '协同'}[${r.status}]`);
+    onUiContextChange(
+      `当前页面：协同变更流（${tab === 'todo' ? '待处理' : '已完结'}）\n待处理 ${todoReqs.length} 条，已完结 ${doneReqs.length} 条${
+        items.length ? `\n当前列表：${items.join('；')}` : ''
+      }`,
+    );
+  }, [onUiContextChange, tab, todoReqs.length, doneReqs.length, visible]);
 
   const refreshAll = () => {
     qc.invalidateQueries({ queryKey: ['collab-requests', projectId] });

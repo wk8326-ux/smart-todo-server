@@ -284,6 +284,10 @@ def chat_routes(bridge: Any) -> list[Route]:
             status="done",
         )
         prompt_with_att = content_txt
+        raw_ui_ctx = str(req_s.get("ui_context") or "").strip()
+        if raw_ui_ctx:
+            safe_ui_ctx = raw_ui_ctx[:1200]
+            prompt_with_att = f"[用户当前同屏画面上下文]\n{safe_ui_ctx}\n\n[用户指令]\n{prompt_with_att}".strip()
         if attachments:
             att_ctx = build_chat_attachment_prompt_context(bridge.storage, attachments)
             if att_ctx:

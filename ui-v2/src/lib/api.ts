@@ -222,6 +222,7 @@ export interface DashboardData {
   project_title: string;
   generated_at: number;
   warning?: string;
+  modules?: string[];
   kpi: {
     total_guests: number;
     staff_count: number;
@@ -229,13 +230,23 @@ export interface DashboardData {
     vip_count: number;
     trip_ready_count: number;
     trip_ready_pct: number;
+    roundtrip_ready_pct?: number;
     missing_trip_count: number;
+    missing_dep_trip_count?: number;
+    missing_phone_count?: number;
+    multileg_review_count?: number;
     room_assigned_count: number;
+    needs_room_count?: number;
     hotel_assigned_count: number;
     room_assigned_pct: number;
     unassigned_room_count: number;
     transfer_assigned_count: number;
+    transfer_coverage_pct?: number;
+    transfer_assigned_batch_count?: number;
+    transfer_batch_count?: number;
+    scatter_people_count?: number;
     meal_assigned_count: number;
+    meal_pending_count?: number;
     diet_special_count: number;
     pending_collab_count: number;
     conflicts_count: number;
@@ -243,23 +254,60 @@ export interface DashboardData {
   demographics: {
     role_split: Array<{ label: string; count: number; pct: number }>;
     gender_split: Array<{ label: string; count: number; pct: number }>;
-    top_depts: Array<{ name: string; count: number; staff?: number; pct?: number }>;
+    people_split?: Array<{ key: string; label: string; count: number }>;
+    top_depts: Array<{ name: string; count: number; clients?: number; staff?: number; pct?: number }>;
     vip_list: Array<{ name: string; dept?: string; role?: string; arr_flight?: string; hotel?: string }>;
   };
-  arrival_peaks?: Array<{ hour?: string; label?: string; count: number; guests?: string[] }>;
+  arrival_peaks?: Array<{ date?: string; hour?: string; label?: string; count: number; flights?: Array<{ code: string; time: string; guests: Array<{ name: string; dept?: string }> }> }>;
+  departure_peaks?: Array<{ date?: string; hour?: string; label?: string; count: number; flights?: Array<{ code: string; time: string; guests: Array<{ name: string; dept?: string }> }> }>;
   flight_groups?: Array<{ code: string; date: string; time: string; count: number; guests?: string[] }>;
+  transfer_scatter_points?: Array<{
+    id: string;
+    date: string;
+    time?: string;
+    depart_time?: string;
+    code: string;
+    vehicle?: string;
+    direction?: string;
+    count: number;
+    assigned?: boolean;
+    status?: string;
+  }>;
+  room_timeline?: Array<{
+    date: string;
+    checked_in_beds?: number;
+    awaiting_beds?: number;
+    available_beds?: number;
+    reserved_beds?: number;
+    occupied_beds?: number;
+    inventory_beds?: number;
+    hotels?: Array<{
+      id: string;
+      name: string;
+      occupied_beds?: number;
+      inventory_beds?: number;
+      awaiting_beds?: number;
+      available_beds?: number;
+      closed?: boolean;
+    }>;
+  }>;
   hotels?: Array<{
+    id?: string;
     name: string;
     guests: number;
     rooms: number;
     assigned_people?: number;
     pending_people?: number;
     inventory_rooms?: number;
+    inventory_beds?: number;
     occupied_rooms?: number;
+    occupied_beds?: number;
     occupancy_day?: string;
     pct?: number | null;
   }>;
   diet_summary?: Array<{ note: string; count: number; guests?: string[] }>;
+  diet_breakdown?: Array<{ label: string; count: number }>;
+  conflict_details?: Array<{ desc: string }>;
 }
 
 export interface CollabApproval {
@@ -614,6 +662,7 @@ export async function sendChatStream(
     scope?: string;
     project_id?: string;
     content: string;
+    ui_context?: string;
     attachments?: ChatAttachment[];
     model?: string;
     effort?: string;
