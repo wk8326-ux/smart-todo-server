@@ -470,3 +470,106 @@ f = save_excel("区域金额汇总.xlsx", [{"name": "汇总", "headers": ["区�
         out_deny = run_fn(ctx_empty, code="get_guests()")
         assert out_deny["ok"] is False
         assert "未指定项目" in str(out_deny.get("error") or "")
+
+
+def test_upsert_standard_contact_self_travel_and_sandbox_no_keyerror():
+    if not (HAS_MONTY and HAS_PYDANTIC_AI):
+        return
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        pid = _seed_sandbox_project(st)
+
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id=pid,
+            ai_access="propose",
+        )
+        ctx = SimpleNamespace(deps=deps)
+        upsert_fn = _WORKDESK_AGENT._function_toolset.tools["upsert_master_guest_tool"].function
+        batch_fn = _WORKDESK_AGENT._function_toolset.tools["batch_upsert_master_guests_tool"].function
+        run_fn = _WORKDESK_AGENT._function_toolset.tools["run_data_script"].function
+
+        # 1. Direct mobile, id_card, self_travel, source_note via upsert_master_guest_tool
+        u1 = upsert_fn(
+            ctx,
+            name="修国辉",
+            dept="公益四部",
+            is_staff=False,
+            mobile="18088772666",
+            id_card="231283197309020016",
+            self_travel=True,
+            source_note="行程自理",
+            extra_fields={"职务": "处长"},
+        )
+        assert not u1.get("error"), u1
+        assert u1.get("has_mobile") is True
+        assert u1.get("has_id_card") is True
+        assert u1.get("self_travel") is True
+
+        # 2. Masked mobile must NOT overwrite existing real mobile
+        u2 = upsert_fn(ctx, name="修国辉", mobile="180****2666", dept="公益四部")
+        assert not u2.get("error"), u2
+        board = st.get_logistics_board(pid)
+        xiu = next(g for g in board["guests"] if g["name"] == "修国辉")
+        assert xiu["mobile"] == "18088772666"
+        assert xiu["id_card"] == "231283197309020016"
+        assert xiu["gender"] == "男"
+        assert xiu["source_note"] == "行程自理"
+
+        # 3. Fallback: misplaced 手机号/身份证号 inside extra_fields via batch_upsert gets promoted to standard columns
+        b1 = batch_fn(
+            ctx,
+            create_missing=True,
+            guests=[
+                {
+                    "name": "胡玉龙",
+                    "dept": "公益四部",
+                    "is_staff": True,
+                    "extra_fields": {"手机号": "18611168990", "身份证号": "130528199406097214", "单位全称": "测试基金会"},
+                }
+            ],
+        )
+        assert b1.get("ok") is True, b1
+        assert b1.get("with_mobile_count") == 1
+        assert b1.get("with_id_card_count") == 1
+        board2 = st.get_logistics_board(pid)
+        hu2 = next(g for g in board2["guests"] if g["name"] == "胡玉龙")
+        assert hu2["mobile"] == "18611168990"
+        assert hu2["id_card"] == "130528199406097214"
+        assert hu2["gender"] == "男"
+        ef_hu2 = hu2.get("extra_fields") or {}
+        assert "手机号" not in ef_hu2 and "身份证号" not in ef_hu2
+        assert ef_hu2.get("单位全称") == "测试基金会"
+
+        # 4. Sandbox get_guests() never raises KeyError for guests without any trips
+        out = run_fn(
+            ctx,
+            code="""
+gs = get_guests()
+res = {}
+for g in gs:
+    # Direct indexing (not .get) must succeed for every guest even when no trips exist
+    res[g["name"]] = {
+        "arr_flight": g["arr_flight"],
+        "dep_flight": g["dep_flight"],
+        "nights": g["nights"],
+        "self_travel": g["self_travel"],
+        "has_arr_trip": g["has_arr_trip"],
+        "has_mobile": g["has_mobile"],
+        "has_id_card": g["has_id_card"],
+    }
+res
+""",
+        )
+        assert out["ok"] is True, out
+        assert out["result"]["修国辉"]["self_travel"] is True
+        assert out["result"]["修国辉"]["has_arr_trip"] is True
+        assert out["result"]["胡玉龙"]["arr_flight"] == ""
+        assert out["result"]["胡玉龙"]["has_mobile"] is True
+        assert out["result"]["胡玉龙"]["has_id_card"] is True

@@ -32,6 +32,7 @@ from agent.shared import (
     mask_phone,
 )
 from business_service import BusinessService
+from domains.schemas import derive_gender_from_id_card
 
 logger = logging.getLogger(__name__)
 
@@ -955,18 +956,44 @@ def _batch_upsert_master_guests_impl(
         elif isinstance(raw_old_extra, dict):
             merged_extra.update({str(k): str(v or "") for k, v in raw_old_extra.items() if str(k).strip()})
         inc_extra = item.get("extra_fields")
+        extra_mobile_fb = ""
+        extra_id_fb = ""
         if isinstance(inc_extra, dict):
             for k, v in inc_extra.items():
                 ks = str(k or "").strip()
-                if ks:
-                    merged_extra[ks] = str(v or "").strip()
+                vs = str(v or "").strip()
+                if not ks:
+                    continue
+                if ks in ("手机号", "手机", "手机号码", "电话", "联系电话"):
+                    if vs and "*" not in vs and not extra_mobile_fb:
+                        extra_mobile_fb = vs
+                    merged_extra.pop(ks, None)
+                    continue
+                if ks in ("身份证号", "身份证", "证件号", "证件号码"):
+                    if vs and "*" not in vs and not extra_id_fb:
+                        extra_id_fb = vs
+                    merged_extra.pop(ks, None)
+                    continue
+                merged_extra[ks] = vs
+
+        raw_mob = str(item.get("mobile") or "").strip()
+        if "*" in raw_mob:
+            raw_mob = ""
+        raw_idc = str(item.get("id_card") or "").strip()
+        if "*" in raw_idc:
+            raw_idc = ""
+        final_mob = raw_mob or extra_mobile_fb or str(ex.get("mobile") or ex.get("phone") or "").strip()
+        final_idc = raw_idc or extra_id_fb or str(ex.get("id_card") or "").strip()
+        final_gender = str(item.get("gender") or "").strip() or str(ex.get("gender") or "").strip()
+        if not final_gender and final_idc:
+            final_gender = derive_gender_from_id_card(final_idc)
 
         payload: dict[str, Any] = {
             "name": clean_name or str(ex.get("name") or "").strip(),
             "dept": req_dept or str(ex.get("dept") or "").strip(),
-            "gender": str(item.get("gender") or "").strip() or str(ex.get("gender") or "").strip(),
-            "mobile": str(item.get("mobile") or "").strip() or str(ex.get("mobile") or ex.get("phone") or "").strip(),
-            "id_card": str(item.get("id_card") or "").strip() or str(ex.get("id_card") or "").strip(),
+            "gender": final_gender,
+            "mobile": final_mob,
+            "id_card": final_idc,
             "is_staff": (1 if bool(item["is_staff"]) else 0) if item.get("is_staff") is not None else int(ex.get("is_staff") or 0),
             "vip_level": str(item.get("vip_level") or "").strip() or str(ex.get("vip_level") or "").strip(),
             "diet_note": str(item.get("diet_note") or "").strip() or str(ex.get("diet_note") or "").strip(),
@@ -981,6 +1008,11 @@ def _batch_upsert_master_guests_impl(
             val = str(item.get(tk) or "").strip()
             if val:
                 payload[tk] = val
+        if item.get("self_travel") is True:
+            if not payload.get("arr_flight"):
+                payload["arr_flight"] = "自理"
+            if not payload.get("dep_flight"):
+                payload["dep_flight"] = "自理"
         if merged_extra:
             payload["extra_fields"] = merged_extra
         valid_rows.append(payload)
@@ -1000,6 +1032,8 @@ def _batch_upsert_master_guests_impl(
         return {
             "ok": True,
             "updated_count": len(valid_rows),
+            "with_mobile_count": sum(1 for r in valid_rows if r.get("mobile")),
+            "with_id_card_count": sum(1 for r in valid_rows if r.get("id_card")),
             "skipped_count": len(skipped),
             "skipped": skipped[:30],
             "plan_id": plan.get("id", ""),

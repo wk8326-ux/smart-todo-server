@@ -133,6 +133,18 @@ def _mask_guest_dict(
         "self_travel": bool(g.get("self_travel")),
         "source_note": _mask_pii_str(g.get("source_note") or ""),
         "extra_fields": safe_extra,
+        "check_in": "",
+        "check_out": "",
+        "nights": 0,
+        "has_trip_dates": False,
+        "arr_date": "",
+        "arr_flight": "",
+        "arr_time": "",
+        "arr_route": "",
+        "dep_date": "",
+        "dep_flight": "",
+        "dep_time": "",
+        "dep_route": "",
     }
     if can_rooms:
         hid = str(g.get("assigned_hotel_id") or "")
@@ -155,7 +167,11 @@ def _mask_guest_dict(
     if trips_by_dir:
         raw_legs = list(trips_by_dir.get("arrival") or []) + list(trips_by_dir.get("departure") or [])
         item.update(summarize_guest_trips(raw_legs))
-    item["has_arr_trip"] = bool(str(item.get("arr_flight") or "").strip() or item["self_travel"])
+    arr_fl = str(item.get("arr_flight") or "").strip()
+    dep_fl = str(item.get("dep_flight") or "").strip()
+    is_self = bool(item["self_travel"]) or any(kw in f"{arr_fl} {dep_fl}" for kw in ("自理", "自行", "自驾"))
+    item["self_travel"] = is_self
+    item["has_arr_trip"] = bool(arr_fl or is_self)
     return item
 
 

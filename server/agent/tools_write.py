@@ -127,8 +127,12 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         dept: str = "",
         is_staff: bool | None = None,
         gender: str = "",
+        mobile: str = "",
+        id_card: str = "",
         vip_level: str = "",
         diet_note: str = "",
+        source_note: str = "",
+        self_travel: bool | None = None,
         arr_date: str = "",
         arr_flight: str = "",
         arr_time: str = "",
@@ -144,7 +148,10 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         project_id: str = "",
         notification_mode: str = "notify",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，并自动从项目参考表安全补齐性别/手机号/身份证号（隐私不外泄），落库后自动向右侧「变更协同流」广播知会下游模块。多段联程请在 arr_flight/dep_flight 用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'、'V3140 / G108'，勿混入日期），arr_time/dep_time 同步用 ' / ' 对应（隔夜中转如 '12-19 07:40-09:25 / 12-20 08:00-10:25'，单程跨夜红眼/卧铺如 '20:20-06:51(+1)'）；后端与接送机原生自动取去程末段/返程首段，不会错乱，勿截断单段或退回 extra_fields。"""
+        """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，落库后自动向右侧「变更协同流」广播知会下游模块。
+        - 标准字段直接传入：mobile（用户明文提供的手机号，严禁传含 '*' 的脱敏值）、id_card（用户明文提供的身份证号，自动推算性别）、source_note（备注）、self_travel=True（去/返程自理时自动写入 '自理' 标注，不再误报缺航班）；未提供时自动从项目参考表安全补齐。
+        - 切勿把手机号、身份证号塞进 extra_fields，请直接传标准 mobile / id_card 参数！
+        - 多段联程请在 arr_flight/dep_flight 用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期），arr_time/dep_time 同步用 ' / ' 对应（隔夜中转如 '12-19 07:40-09:25 / 12-20 08:00-10:25'，单程跨夜如 '20:20-06:51(+1)'）；返回结果已含 guest_id/has_mobile/has_id_card/self_travel，无需写完后再额外查表核验。"""
         deps = ctx.deps
         can_master = deps.is_admin or (
             not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"
@@ -217,8 +224,34 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 ref_source_name = str(chosen_ref.get("table_name") or "")
                 ref_fields = dict(chosen_ref.get("raw_fields") or {})
 
-        # Merge priority: explicit user args > existing master row > reference table autofill
+        # Merge priority: explicit user args (non-masked) > existing master row > reference table autofill
         ex = existing_row or {}
+        cleaned_extra: dict[str, str] = {}
+        extra_mobile_fallback = ""
+        extra_id_fallback = ""
+        if isinstance(extra_fields, dict) and extra_fields:
+            for k, v in extra_fields.items():
+                ks = str(k or "").strip()
+                vs = str(v or "").strip()
+                if not ks:
+                    continue
+                if ks in ("手机号", "手机", "手机号码", "电话", "联系电话"):
+                    if vs and "*" not in vs and not extra_mobile_fallback:
+                        extra_mobile_fallback = vs
+                    continue
+                if ks in ("身份证号", "身份证", "证件号", "证件号码"):
+                    if vs and "*" not in vs and not extra_id_fallback:
+                        extra_id_fallback = vs
+                    continue
+                cleaned_extra[ks] = vs
+
+        raw_mobile_arg = str(mobile or "").strip()
+        if "*" in raw_mobile_arg:
+            raw_mobile_arg = ""
+        raw_id_arg = str(id_card or "").strip()
+        if "*" in raw_id_arg:
+            raw_id_arg = ""
+
         final_dept = str(dept or "").strip() or str(ex.get("dept") or "").strip()
         if not final_dept and ref_fields.get("dept"):
             final_dept = str(ref_fields["dept"]).strip()
@@ -232,12 +265,12 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             final_gender = ref_gender
             autofilled_fields.append("性别")
 
-        final_mobile = str(ex.get("mobile") or ex.get("phone") or "").strip()
+        final_mobile = raw_mobile_arg or extra_mobile_fallback or str(ex.get("mobile") or ex.get("phone") or "").strip()
         if not final_mobile and ref_fields.get("mobile"):
             final_mobile = str(ref_fields["mobile"]).strip()
             autofilled_fields.append("手机号")
 
-        final_id_card = str(ex.get("id_card") or "").strip()
+        final_id_card = raw_id_arg or extra_id_fallback or str(ex.get("id_card") or "").strip()
         if not final_id_card and ref_fields.get("id_card"):
             final_id_card = str(ref_fields["id_card"]).strip()
             autofilled_fields.append("身份证号")
@@ -259,6 +292,14 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         else:
             final_is_staff = 0
 
+        final_arr_flight = str(arr_flight or "").strip()
+        final_dep_flight = str(dep_flight or "").strip()
+        if self_travel is True:
+            if not final_arr_flight:
+                final_arr_flight = "自理"
+            if not final_dep_flight:
+                final_dep_flight = "自理"
+
         payload: dict[str, Any] = {
             "name": clean_name,
             "dept": final_dept,
@@ -268,31 +309,37 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             "is_staff": final_is_staff,
             "vip_level": str(vip_level or "").strip() or str(ex.get("vip_level") or "").strip(),
             "diet_note": str(diet_note or "").strip() or str(ex.get("diet_note") or "").strip(),
+            "source_note": str(source_note or "").strip() or str(ex.get("source_note") or "").strip(),
             "inviter": str(ex.get("inviter") or "").strip(),
             "inviter_phone": str(ex.get("inviter_phone") or "").strip(),
             "attendance_status": str(attendance_status or "").strip() or str(ex.get("attendance_status") or "confirmed"),
         }
         if existing_row is not None:
             payload["guest_id"] = str(existing_row.get("guest_id") or "")
-        if any((arr_date, arr_flight, arr_time)):
+        if any((arr_date, final_arr_flight, arr_time)):
             if arr_date: payload["arr_date"] = arr_date.strip()
-            if arr_flight: payload["arr_flight"] = arr_flight.strip()
+            if final_arr_flight: payload["arr_flight"] = final_arr_flight
             if arr_time: payload["arr_time"] = arr_time.strip()
-        if any((dep_date, dep_flight, dep_time)):
+        if any((dep_date, final_dep_flight, dep_time)):
             if dep_date: payload["dep_date"] = dep_date.strip()
-            if dep_flight: payload["dep_flight"] = dep_flight.strip()
+            if final_dep_flight: payload["dep_flight"] = final_dep_flight
             if dep_time: payload["dep_time"] = dep_time.strip()
-        if isinstance(extra_fields, dict) and extra_fields:
-            payload["extra_fields"] = {
-                str(k).strip(): str(v or "").strip()
-                for k, v in extra_fields.items()
-                if str(k).strip()
-            }
+        if cleaned_extra:
+            payload["extra_fields"] = cleaned_extra
 
         try:
-            return _submit_agent_plan(deps, pid, 'master_upsert', {'guest':payload}, notification_mode)
+            res = _submit_agent_plan(deps, pid, 'master_upsert', {'guest': payload}, notification_mode)
+            if isinstance(res, dict) and not res.get("error"):
+                res["has_mobile"] = bool(final_mobile)
+                res["has_id_card"] = bool(final_id_card)
+                res["self_travel"] = bool(self_travel is True or any(kw in f"{final_arr_flight} {final_dep_flight}" for kw in ("自理", "自行", "自驾")))
+                if autofilled_fields:
+                    res["autofilled_fields"] = autofilled_fields
+                if ref_source_name:
+                    res["ref_source_name"] = ref_source_name
+            return res
         except (ValueError, PermissionError) as exc:
-            return {'error':str(exc)}
+            return {'error': str(exc)}
 
     @agent.tool(prepare=_prep_master_edit_tool)
     def batch_upsert_master_guests_tool(
@@ -302,7 +349,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         notification_mode: str = "notify",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线（隔夜中转如 '12-19 07:40-09:25 / 12-20 08:00-10:25'，单程跨夜如 '20:20-06:51(+1)'）；后端与接送机原生自动取去程末段/返程首段，勿截断单段或改塞 extra_fields。未传字段自动保留原值。"""
+        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
         return _batch_upsert_master_guests_impl(
             ctx.deps,
             guests=guests,
