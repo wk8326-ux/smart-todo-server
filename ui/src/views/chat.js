@@ -1029,7 +1029,6 @@ export function renderMasterSubView(project) {
           <div class="mv-group-strip">
             <div class="mv-group-pills">${activeGroupPills}</div>
             <div class="mv-group-pills">
-              <span class="mv-grid-hint">${canEditMaster ? '点击列头排序/多选筛选 · 拖动列边调宽 · 双击单元格快编' : '点击列头排序/多选筛选 · 拖动列边调宽/换序'}</span>
               <button type="button" class="btn-ghost-xs" data-action="master-reset-grid-layout" data-id="${esc(pid)}" title="恢复默认列宽与列顺序">重置布局</button>
             </div>
           </div>
@@ -1498,7 +1497,7 @@ export function renderMasterExportModal() {
         </div>
         ${!hasImport ? `<div class="mexp-hint">当前项目未检测到导入原表表头，已默认采用标准字段；可自由增删和拖拽排序。</div>` : ''}
         <div class="mexp-section-head">
-          <span>已选导出列（共 ${selected.length} 列 · 支持拖拽或上下微调顺序）</span>
+          <span>已选导出列（${selected.length}）</span>
         </div>
         <div class="mexp-list" data-mexp-list="1">
           ${selected.length === 0 ? `<div class="mexp-empty">请至少从下方添加 1 个字段</div>` : selected.map((c, idx) => `

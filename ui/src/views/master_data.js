@@ -17,10 +17,10 @@ export const MASTER_COL_GROUPS = [
 
 export const MASTER_COLUMNS = [
   { key: 'dept', label: '部门', group: 'basic', width: 136, filterKind: 'list', editable: 'input' },
-  { key: 'gender', label: '性别', group: 'basic', width: 78, filterKind: 'list', editable: 'gender' },
+  { key: 'gender', label: '性别', group: 'basic', width: 88, filterKind: 'list', editable: 'gender' },
   { key: 'mobile', label: '手机号', group: 'basic', width: 132, filterKind: 'input', editable: 'input', tabular: true },
   { key: 'id_card', label: '身份证号', group: 'basic', width: 176, filterKind: 'input', tabular: true },
-  { key: 'is_staff', label: '人员类型', group: 'basic', width: 96, filterKind: 'list' },
+  { key: 'is_staff', label: '人员类型', group: 'basic', width: 102, filterKind: 'list' },
   { key: 'vip_level', label: '身份/VIP', group: 'basic', width: 112, filterKind: 'list', editable: 'input' },
   { key: 'inviter', label: '邀请人', group: 'basic', width: 120, filterKind: 'input' },
   { key: 'arr_date', label: '去程日期', group: 'trips', width: 112, filterKind: 'input', tabular: true },

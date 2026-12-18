@@ -7,11 +7,13 @@ import { icon } from '../icons.js';
 import { canEditSubTab, esc, state } from '../state.js';
 import {
   closeAllGridPopovers,
+  computeRowsSignature,
   countFilledBottomCalc,
   createFeishuGridController,
   ICON_MORE_VERTICAL,
   makeFeishuHeaderTitleFormatter,
   openRowActionMenu,
+  smartCellTooltip,
   zhSorter,
 } from './tabulator_base.js';
 
@@ -303,7 +305,7 @@ function buildTripsColumns(pid, dir, dirLabel, canEditTrips, ctrl) {
       minWidth: 112,
       resizable: true,
       ...hdr('出发-到达', 'text'),
-      tooltip: (e, cell) => cell.getValue() || false,
+      tooltip: smartCellTooltip,
       formatter: (cell) => {
         const d = cell.getRow().getData();
         if (!d) return '—';
@@ -471,6 +473,7 @@ export function mountOrUpdateTripsGrid(project) {
   });
   if (preserved?.feishuSnap) ctrl.restoreSnapshot(preserved.feishuSnap);
 
+  const dataSig = computeRowsSignature(dataset.rows);
   const table = new Tabulator(host, {
     data: dataset.rows,
     index: 'id',
@@ -481,6 +484,7 @@ export function mountOrUpdateTripsGrid(project) {
     renderVertical: 'virtual',
     renderVerticalBuffer: 260,
     movableColumns: true,
+    resizableColumnGuide: true,
     columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">当前筛选条件下暂无人员</div>',
     rowFormatter: (row) => {
@@ -505,7 +509,11 @@ export function mountOrUpdateTripsGrid(project) {
     }
   });
 
-  _activeTripsGrid = { scopeKey, pid: project.id, el: host, table, colSig, ctrl };
+  table.on('columnResized', () => {
+    ctrl.markResized();
+  });
+
+  _activeTripsGrid = { scopeKey, pid: project.id, el: host, table, colSig, dataSig, ctrl };
 }
 
 export function updateTripsGridInPlace(project) {
@@ -516,8 +524,12 @@ export function updateTripsGridInPlace(project) {
   if (!host || host !== _activeTripsGrid.el) return false;
   const dataset = buildTripsDataset(project);
   if (`${project.id}:${dataset.dir}` !== _activeTripsGrid.scopeKey) return false;
-  _activeTripsGrid.table.replaceData(dataset.rows);
-  _activeTripsGrid.ctrl.updateRows(dataset.rows);
+  const nextSig = computeRowsSignature(dataset.rows);
+  if (nextSig !== _activeTripsGrid.dataSig) {
+    _activeTripsGrid.dataSig = nextSig;
+    _activeTripsGrid.table.replaceData(dataset.rows);
+    _activeTripsGrid.ctrl.updateRows(dataset.rows);
+  }
   return true;
 }
 

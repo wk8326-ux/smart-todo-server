@@ -724,7 +724,6 @@ export function renderMealsSubView(project, board) {
           <div class="ml2-unseated" data-ml2-drop-pool="1" data-id="${esc(pid)}">
             <div class="ml2-unseated-head">
               <strong>待排人员（${unseatedGuests.length + unseatedExternals.length} 人）</strong>
-              ${canEdit ? `<span class="ml2-unseated-hint">可直接拖拽人名卡到任意餐桌，或拖回此处退回待排</span>` : ''}
             </div>
             <div class="ml2-chips" data-ml2-scope="__unseated__">
               ${unseatedExternals.map((ex) => {

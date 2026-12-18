@@ -21,11 +21,13 @@ import {
 } from './master_data.js';
 import {
   closeAllGridPopovers,
+  computeRowsSignature,
   countFilledBottomCalc,
   createFeishuGridController,
   ICON_MORE_VERTICAL,
   makeFeishuHeaderTitleFormatter,
   openRowActionMenu,
+  smartCellTooltip,
   zhSorter,
 } from './tabulator_base.js';
 
@@ -63,11 +65,16 @@ function getGroupColor(gid, idx = 0) {
   return GROUP_COLORS[gid] || FALLBACK_GRP_COLORS[idx % FALLBACK_GRP_COLORS.length];
 }
 
+function getGroupCssClass(gid, idx = 0) {
+  if (gid === 'basic' || gid === 'trips' || gid === 'logistics') return `fs-grp-${gid}`;
+  return `fs-grp-c${idx % FALLBACK_GRP_COLORS.length}`;
+}
+
 function buildColumnDefs(dataset, opts, ctrl) {
   const { pid, visibleCols, activeGroups } = dataset;
   const { canEditMaster, canRemoveMaster } = opts;
   const savedWidths = getMasterColWidths(pid);
-  const groupById = new Map(activeGroups.map((g, i) => [g.id, { ...g, color: getGroupColor(g.id, i) }]));
+  const groupById = new Map(activeGroups.map((g, i) => [g.id, { ...g, color: getGroupColor(g.id, i), cssCls: getGroupCssClass(g.id, i) }]));
 
   const isCellEditable = (cell) => {
     if (!canEditMaster) return false;
@@ -96,6 +103,7 @@ function buildColumnDefs(dataset, opts, ctrl) {
 
   const buildDataCol = (col) => {
     const fType = FIELD_ICON_TYPE[col.key] || 'text';
+    const colEditable = canEditMaster && Boolean(col.editable);
     const def = {
       title: col.label,
       field: col.key,
@@ -104,25 +112,24 @@ function buildColumnDefs(dataset, opts, ctrl) {
       resizable: true,
       headerSort: false,
       sorter: zhSorter,
-      titleFormatter: makeFeishuHeaderTitleFormatter(col.label, fType, (f) => ctrl.getHeaderState(f)),
+      titleFormatter: makeFeishuHeaderTitleFormatter(col.label, fType, (f) => ctrl.getHeaderState(f), { editable: colEditable }),
       headerClick: (ev, c) => ctrl.onHeaderClick(ev, c),
       cssClass: col.tabular ? 'tabular' : '',
       bottomCalc: countFilledBottomCalc,
-      tooltip: (e, cell) => {
-        const v = String(cell.getValue() ?? '').trim();
-        return v.length > 14 ? v : false;
-      },
+      tooltip: smartCellTooltip,
     };
 
     if (col.editable === 'input') {
       def.editor = 'input';
       def.editable = isCellEditable;
-      def.cssClass = `${def.cssClass} mv-editable-cell`.trim();
+      def.cssClass = `${def.cssClass} ${canEditMaster ? 'mv-editable-cell' : 'mv-readonly-cell'}`.trim();
     } else if (col.editable === 'gender') {
       def.editor = 'list';
       def.editorParams = { values: { '': '(清空)', 男: '男', 女: '女' }, clearable: true };
       def.editable = isCellEditable;
-      def.cssClass = `${def.cssClass} mv-editable-cell`.trim();
+      def.cssClass = `${def.cssClass} ${canEditMaster ? 'mv-editable-cell' : 'mv-readonly-cell'}`.trim();
+    } else if (canEditMaster) {
+      def.cssClass = `${def.cssClass} mv-readonly-cell`.trim();
     }
 
     if (col.key === 'mobile') {
@@ -184,6 +191,7 @@ function buildColumnDefs(dataset, opts, ctrl) {
         middleDefs.push({
           title: grp?.label || gid,
           _groupId: gid,
+          cssClass: grp?.cssCls || 'fs-grp-basic',
           headerHozAlign: 'left',
           titleFormatter: () => `<span class="fs-grp-band-title"><span class="fs-grp-dot" style="background:${gColor}"></span><span>${esc(grp?.label || gid)}</span></span>`,
           columns: [colDef],
@@ -435,7 +443,11 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
       _activeGrid.table.setColumns(buildColumnDefs(dataset, { canEditMaster, canRemoveMaster }, _activeGrid.ctrl));
       applyGroupBandColors(host, dataset.activeGroups);
     }
-    _activeGrid.table.replaceData(dataset.rows);
+    const nextSig = computeRowsSignature(dataset.rows);
+    if (_activeGrid.dataSig !== nextSig) {
+      _activeGrid.dataSig = nextSig;
+      _activeGrid.table.replaceData(dataset.rows);
+    }
     _activeGrid.ctrl.bindTable(_activeGrid.table, dataset.rows, colMeta);
     return;
   }
@@ -459,6 +471,8 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
 
   const columns = buildColumnDefs(dataset, { canEditMaster, canRemoveMaster }, ctrl);
 
+  const dataSig = computeRowsSignature(dataset.rows);
+
   const table = new Tabulator(host, {
     data: dataset.rows,
     index: 'id',
@@ -469,6 +483,7 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
     renderVertical: 'virtual',
     renderVerticalBuffer: 320,
     movableColumns: true,
+    resizableColumnGuide: true,
     editTriggerEvent: 'dblclick',
     columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">当前筛选条件下无匹配人员</div>',
@@ -496,6 +511,7 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
   });
 
   table.on('columnResized', (column) => {
+    ctrl.markResized();
     const field = column.getField();
     if (field && field !== '_ops') {
       saveMasterColWidth(project.id, field, column.getWidth());
@@ -517,7 +533,7 @@ export function mountOrUpdateMasterGrid(project, callbacks = {}) {
     persistInlineCellEdit(project.id, cell, callbacks);
   });
 
-  _activeGrid = { pid: project.id, el: host, table, colSig, ctrl };
+  _activeGrid = { pid: project.id, el: host, table, colSig, dataSig, ctrl };
 }
 
 export function updateMasterGridInPlace(project) {
@@ -528,8 +544,12 @@ export function updateMasterGridInPlace(project) {
   if (!host || host !== _activeGrid.el) return false;
   const dataset = buildMasterDataset(project);
   syncToolbarCountersInPlace(dataset);
-  _activeGrid.table.replaceData(dataset.rows);
-  _activeGrid.ctrl.updateRows(dataset.rows);
+  const nextSig = computeRowsSignature(dataset.rows);
+  if (nextSig !== _activeGrid.dataSig) {
+    _activeGrid.dataSig = nextSig;
+    _activeGrid.table.replaceData(dataset.rows);
+    _activeGrid.ctrl.updateRows(dataset.rows);
+  }
   const searchBox = document.querySelector('.mv-triage-bar .search-box');
   if (searchBox) {
     const q = String(state.masterSearch?.[project.id] || '');

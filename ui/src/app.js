@@ -10372,6 +10372,16 @@ async function loadLogisticsBoard(projectId, force = false) {
     const res = await callAppTool('app_get_logistics_board', { task_id: pid, view });
     if (res?.structuredContent?.logistics_board) {
       state.logisticsBoards[pid] = res.structuredContent.logistics_board;
+      const curSub = state.activeView === 'project' && state.activeProjectId === pid
+        ? (state.projectSubTab?.[pid] || 'overview')
+        : '';
+      const proj = getTask(pid);
+      if (curSub === 'master' && proj && updateMasterGridInPlace(proj)) {
+        return state.logisticsBoards[pid];
+      }
+      if (curSub === 'trips' && (state.tripsViewMode?.[pid] || 'cards') === 'table' && proj && updateTripsGridInPlace(proj)) {
+        return state.logisticsBoards[pid];
+      }
       render();
       return state.logisticsBoards[pid];
     }

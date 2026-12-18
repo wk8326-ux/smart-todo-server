@@ -10,6 +10,34 @@ export const ICON_MORE_VERTICAL = '<svg width="15" height="15" viewBox="0 0 24 2
 const ICON_CHEVRON_DOWN = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
 const ICON_FILTER_MINI = '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>';
 const ICON_CLOSE_XS = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+const ICON_EDIT_MINI = '<svg class="fs-th-edit-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
+export function smartCellTooltip(_e, cell) {
+  const v = String(cell.getValue() ?? '').trim();
+  if (!v) return undefined;
+  const el = cell.getElement?.();
+  if (el && el.scrollWidth > el.clientWidth + 2) return v;
+  return v.length > 20 ? v : undefined;
+}
+
+export function computeRowsSignature(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return '0';
+  let h = rows.length;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || typeof r !== 'object') continue;
+    for (const k of Object.keys(r)) {
+      if (k.startsWith('_')) continue;
+      const val = r[k];
+      if (val === undefined || val === null || val === '') continue;
+      const s = String(val);
+      for (let j = 0; j < s.length; j++) {
+        h = ((h << 5) - h + s.charCodeAt(j)) | 0;
+      }
+    }
+  }
+  return `${rows.length}:${h}`;
+}
 
 export function getFieldIconSVG(type) {
   const cls = 'fs-col-type-ico';
@@ -159,27 +187,30 @@ export function openRowActionMenu(anchorEl, items) {
 // Feishu Bitable Column Filter + Sort Controller (shared by all 4 grids)
 // =========================================================================
 
-export function makeFeishuHeaderTitleFormatter(label, fieldType = 'text', getStateFn = null) {
+export function makeFeishuHeaderTitleFormatter(label, fieldType = 'text', getStateFn = null, headerOpts = {}) {
+  const isEditable = Boolean(headerOpts?.editable);
   return (cell) => {
     const col = cell.getColumn();
     const field = col.getField();
     const st = typeof getStateFn === 'function' ? getStateFn(field) : { sortDir: '', filterCount: 0 };
     const sortBadge = st.sortDir
-      ? `<span class="fs-th-sort-badge" title="${st.sortDir === 'asc' ? '当前升序' : '当前降序'}">${st.sortDir === 'asc' ? '↑' : '↓'}</span>`
+      ? `<span class="fs-th-sort-badge" title="${st.sortDir === 'asc' ? '升序' : '降序'}">${st.sortDir === 'asc' ? '↑' : '↓'}</span>`
       : '';
-    const filterBadge = st.filterCount > 0
-      ? `<span class="fs-th-filter-badge tabular" title="已筛选 ${st.filterCount} 项">${ICON_FILTER_MINI}<span>${st.filterCount}</span></span>`
+    const filterDot = st.filterCount > 0
+      ? `<span class="fs-th-filter-dot" title="已筛选 ${st.filterCount} 项"></span>`
       : '';
-    return `<div class="fs-th-wrap">
+    const editMark = isEditable
+      ? `<span class="fs-th-edit-wrap" title="可直接在单元格双击编辑">${ICON_EDIT_MINI}</span>`
+      : '';
+    return `<div class="fs-th-wrap${isEditable ? ' is-editable-col' : ''}">
       <div class="fs-th-left">
         ${getFieldIconSVG(fieldType)}
         <span class="fs-th-title">${esc(label)}</span>
-      </div>
-      <div class="fs-th-right">
+        ${editMark}
         ${sortBadge}
-        ${filterBadge}
-        <span class="fs-th-trigger" aria-hidden="true">${ICON_CHEVRON_DOWN}</span>
       </div>
+      ${filterDot}
+      <span class="fs-th-trigger" aria-hidden="true">${ICON_CHEVRON_DOWN}</span>
     </div>`;
   };
 }
@@ -191,6 +222,7 @@ export function createFeishuGridController(opts = {}) {
   let allRowsRef = [];
   let colLabelMap = new Map();
   let colHideableSet = new Set();
+  let lastResizeAt = 0;
 
   const normVal = (v) => {
     const s = String(v ?? '').trim();
@@ -219,16 +251,35 @@ export function createFeishuGridController(opts = {}) {
         const fCnt = fSet ? fSet.size : 0;
         const active = isSorted || fCnt > 0;
         el.classList.toggle('fs-col-active', active);
+        el.classList.toggle('fs-col-filtered', fCnt > 0);
 
-        const rightBox = el.querySelector('.fs-th-right');
-        if (!rightBox) continue;
-        const sortBadge = isSorted
-          ? `<span class="fs-th-sort-badge" title="${sortState.dir === 'asc' ? '当前升序' : '当前降序'}">${sortState.dir === 'asc' ? '↑' : '↓'}</span>`
-          : '';
-        const filterBadge = fCnt > 0
-          ? `<span class="fs-th-filter-badge tabular" title="已筛选 ${fCnt} 项">${ICON_FILTER_MINI}<span>${fCnt}</span></span>`
-          : '';
-        rightBox.innerHTML = `${sortBadge}${filterBadge}<span class="fs-th-trigger" aria-hidden="true">${ICON_CHEVRON_DOWN}</span>`;
+        const wrap = el.querySelector('.fs-th-wrap');
+        if (!wrap) continue;
+        const leftBox = wrap.querySelector('.fs-th-left');
+        if (leftBox) {
+          const oldSort = leftBox.querySelector('.fs-th-sort-badge');
+          if (isSorted) {
+            const arrow = sortState.dir === 'asc' ? '↑' : '↓';
+            if (oldSort) {
+              oldSort.textContent = arrow;
+              oldSort.title = sortState.dir === 'asc' ? '升序' : '降序';
+            } else {
+              leftBox.insertAdjacentHTML('beforeend', `<span class="fs-th-sort-badge" title="${sortState.dir === 'asc' ? '升序' : '降序'}">${arrow}</span>`);
+            }
+          } else if (oldSort) {
+            oldSort.remove();
+          }
+        }
+        const oldDot = wrap.querySelector('.fs-th-filter-dot');
+        if (fCnt > 0) {
+          if (oldDot) {
+            oldDot.title = `已筛选 ${fCnt} 项`;
+          } else {
+            wrap.insertAdjacentHTML('beforeend', `<span class="fs-th-filter-dot" title="已筛选 ${fCnt} 项"></span>`);
+          }
+        } else if (oldDot) {
+          oldDot.remove();
+        }
       }
     } catch {}
   };
@@ -510,7 +561,15 @@ export function createFeishuGridController(opts = {}) {
           if (c.hideable) colHideableSet.add(c.field);
         }
       }
-      applyFiltersAndSort();
+      if (filters.size > 0 || Boolean(sortState)) {
+        applyFiltersAndSort();
+      } else {
+        syncColumnHeaderVisuals();
+        renderFilterChips();
+      }
+    },
+    markResized() {
+      lastResizeAt = Date.now();
     },
     updateRows(rows) {
       allRowsRef = Array.isArray(rows) ? rows : [];
@@ -527,6 +586,7 @@ export function createFeishuGridController(opts = {}) {
       };
     },
     onHeaderClick(ev, column) {
+      if (Date.now() - lastResizeAt < 240) return;
       const field = column.getField();
       if (!field || field === '_ops') return;
       if (ev.target?.closest?.('.tabulator-col-resize-handle')) return;

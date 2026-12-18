@@ -11,6 +11,7 @@ import {
   countFilledBottomCalc,
   createFeishuGridController,
   makeFeishuHeaderTitleFormatter,
+  smartCellTooltip,
   zhSorter,
 } from './tabulator_base.js';
 
@@ -89,10 +90,7 @@ export function mountOrUpdateSheetDrawerGrid() {
     titleFormatter: makeFeishuHeaderTitleFormatter(colName, idx === 0 ? 'person' : 'text', (f) => ctrl.getHeaderState(f)),
     headerClick: (ev, col) => ctrl.onHeaderClick(ev, col),
     bottomCalc: idx === 0 ? (values) => `共 ${values.length} 条` : countFilledBottomCalc,
-    tooltip: (e, cell) => {
-      const v = String(cell.getValue() ?? '').trim();
-      return v.length > 14 ? v : false;
-    },
+    tooltip: smartCellTooltip,
     formatter: (cell) => {
       const v = String(cell.getValue() ?? '').trim();
       return v ? esc(v) : '<span class="meta-caption">—</span>';
@@ -109,12 +107,17 @@ export function mountOrUpdateSheetDrawerGrid() {
     renderVertical: 'virtual',
     renderVerticalBuffer: 260,
     movableColumns: true,
+    resizableColumnGuide: true,
     columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">无匹配表单记录</div>',
   });
 
   table.on('tableBuilt', () => {
     ctrl.bindTable(table, payload.rows, colMeta);
+  });
+
+  table.on('columnResized', () => {
+    ctrl.markResized();
   });
 
   _sheetGrid = { el: host, table, sig: payload.sig, ctrl };
@@ -350,6 +353,7 @@ export function mountOrUpdateTransferScatterGrid(project) {
     nestedFieldSeparator: false,
     renderVertical: 'virtual',
     renderVerticalBuffer: 220,
+    resizableColumnGuide: true,
     columnDefaults: { headerTooltip: false },
     placeholder: '<div class="mv-tab-empty">当前暂无零散或特殊例外人员</div>',
   });
@@ -365,6 +369,10 @@ export function mountOrUpdateTransferScatterGrid(project) {
         }
       });
     }
+  });
+
+  table.on('columnResized', () => {
+    ctrl.markResized();
   });
 
   _scatterGrid = { pid, el: host, table, sig, ctrl };
