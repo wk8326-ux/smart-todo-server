@@ -633,3 +633,17 @@ def test_remove_master_guest_tool_archives_and_broadcasts():
         archived = svc.list_archived_guests(pid, account={'id':'admin1'}, is_admin=True)
         lm_arch = next((g for g in archived if g['name'] == '李敏'), None)
         assert lm_arch is not None and lm_arch.get('removed_reason') == '行程取消'
+        assert lm_arch.get('mobile') == '13987654321'
+
+        # 4. search_guests(names=["李敏"]) automatically surfaces archived_matches with PII masked (no raw phone/id_card)
+        ev_arch = run_workdesk_agent_sync(
+            deps=admin_deps,
+            thread=thr,
+            prior_history=[],
+            user_prompt="查李敏的信息",
+            model_override=_make_tool_calling_model("search_guests", {"names": ["李敏"]}),
+        )
+        assert ev_arch["type"] == "done"
+        assert "13987654321" not in ev_arch["text"]
+        assert "archived_matches" in ev_arch["text"]
+        assert "139****4321" in ev_arch["text"]

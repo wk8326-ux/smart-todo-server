@@ -4939,19 +4939,22 @@ ${n.links.map(a=>`- ${a}`).join(`
         <p class="rm-confirm-note">\u8BEF\u5220\u6216\u91CD\u65B0\u53C2\u4F1A\u7684\u4EBA\u5458\u53EF\u5728\u6B64\u4E00\u952E\u6062\u590D\u5728\u518C\uFF08\u540C\u6B65\u6062\u590D\u539F\u53BB/\u8FD4\u7A0B\u884C\u7A0B\uFF1B\u6B64\u524D\u91CA\u653E\u7684\u623F\u95F4/\u63A5\u9001/\u9910\u4F4D\u9700\u6309\u6700\u65B0\u7A7A\u4F4D\u91CD\u65B0\u6392\u671F\uFF09\u3002</p>
         ${n.loading?'<div class="collab-empty">\u6B63\u5728\u52A0\u8F7D\u5DF2\u79FB\u51FA\u540D\u5355\u2026</div>':e.length===0?'<div class="collab-empty">\u5F53\u524D\u6CA1\u6709\u5DF2\u79FB\u51FA\u7684\u4EBA\u5458\u8BB0\u5F55\u3002</div>':`
           <div class="archived-list">
-            ${e.map(a=>`
-              <div class="archived-row">
-                <div class="archived-info">
-                  <strong>${u(a.name||a.guest_id)}</strong>
-                  ${a.dept?`<span class="rm-confirm-dept">${u(a.dept)}</span>`:""}
-                  ${Number(a.is_staff)===1?'<span class="rm-confirm-tag">\u5458\u5DE5</span>':'<span class="rm-confirm-tag">\u5BA2\u6237</span>'}
-                  ${a.updated_at?`<span class="cc-time tabular">${u(String(a.updated_at).slice(0,16).replace("T"," "))}</span>`:""}
+            ${e.map(a=>{let t=(Array.isArray(a.trips)?a.trips:[]).map(r=>`${r.direction==="departure"?"\u8FD4":"\u53BB"} ${[r.trip_date,r.transport_no].filter(Boolean).join(" ")}`).filter(r=>r.trim().length>1).join(" / "),i=[a.mobile?`\u624B\u673A ${a.mobile}`:"",a.id_card?`\u8BC1\u4EF6 ${a.id_card}`:"",t?`\u884C\u7A0B ${t}`:"",a.removed_reason?`\u539F\u56E0 ${a.removed_reason}`:""].filter(Boolean);return`
+                <div class="archived-row">
+                  <div class="archived-info-col">
+                    <div class="archived-info">
+                      <strong>${u(a.name||a.guest_id)}</strong>
+                      ${a.dept?`<span class="rm-confirm-dept">${u(a.dept)}</span>`:""}
+                      ${Number(a.is_staff)===1?'<span class="rm-confirm-tag">\u5458\u5DE5</span>':'<span class="rm-confirm-tag">\u5BA2\u6237</span>'}
+                      ${a.updated_at?`<span class="cc-time tabular">${u(String(a.updated_at).slice(0,16).replace("T"," "))}</span>`:""}
+                    </div>
+                    ${i.length?`<div class="archived-meta tabular">${u(i.join(" \xB7 "))}</div>`:""}
+                  </div>
+                  <button type="button" class="btn-secondary btn-xs" data-action="restore-archived-guest" data-id="${u(n.projectId)}" data-gid="${u(a.guest_id)}" ${n.busyId===a.guest_id?"disabled":""}>
+                    ${n.busyId===a.guest_id?"\u6062\u590D\u4E2D\u2026":"\u6062\u590D\u5728\u518C"}
+                  </button>
                 </div>
-                <button type="button" class="btn-secondary btn-xs" data-action="restore-archived-guest" data-id="${u(n.projectId)}" data-gid="${u(a.guest_id)}" ${n.busyId===a.guest_id?"disabled":""}>
-                  ${n.busyId===a.guest_id?"\u6062\u590D\u4E2D\u2026":"\u6062\u590D\u5728\u518C"}
-                </button>
-              </div>
-            `).join("")}
+              `}).join("")}
           </div>
         `}
       </div>

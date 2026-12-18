@@ -528,6 +528,18 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         if err:
             return {"error": err}
 
+        def _mask_archived_for_llm(raw_r: dict[str, Any]) -> dict[str, Any]:
+            item_a = dict(raw_r)
+            mob_raw = str(item_a.pop("mobile", "") or "").strip()
+            idc_raw = str(item_a.pop("id_card", "") or "").strip()
+            item_a["has_mobile"] = bool(mob_raw)
+            item_a["has_id_card"] = bool(idc_raw)
+            if mob_raw:
+                item_a["phone_masked"] = mask_phone(mob_raw)
+            if idc_raw:
+                item_a["id_card_masked"] = mask_id_card(idc_raw)
+            return item_a
+
         if st_mode == "archived":
             try:
                 svc = BusinessService(deps.storage)
@@ -550,14 +562,14 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                     ]).lower()
                     if q_low not in hay:
                         continue
-                matched_arch.append(r)
+                matched_arch.append(_mask_archived_for_llm(r))
             off = max(0, int(offset or 0))
             lim = max(1, min(int(limit or 30), 500))
             page = matched_arch[off : off + lim]
             return {
                 "as_of": _now_as_of(),
                 "scope": "archived_only",
-                "note": "以下均为已从总表移出的归档人员（不计入在册总人数），保留其原有出票等自定义字段、历史行程与移出原因。",
+                "note": "以下均为已从总表移出的归档人员（不计入在册总人数），保留其原有出票等自定义字段、历史行程与移出原因；手机号与身份证号已脱敏，如需明文请在前端「已移出名单」查看。",
                 "archived_total": len(arch_rows),
                 "matched": len(matched_arch),
                 "offset": off,
@@ -832,6 +844,22 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                         fuzzy[mn] = [c[1] for c in cands[:4]]
                 if fuzzy:
                     res_sg["fuzzy_suggestions"] = fuzzy
+                # Also check archived guests for exact name hits so the model knows immediately without guessing
+                try:
+                    missing_norm = {re.sub(r"\s+", "", mn).lower() for mn in missing_names}
+                    arch_all = BusinessService(deps.storage).list_archived_guests(
+                        pid, account=deps.account, is_admin=deps.is_admin
+                    )
+                    arch_hits = [
+                        _mask_archived_for_llm(ar)
+                        for ar in arch_all
+                        if re.sub(r"\s+", "", str(ar.get("name") or "")).lower() in missing_norm
+                    ]
+                    if arch_hits:
+                        res_sg["archived_matches"] = arch_hits[:10]
+                        res_sg["archived_note"] = "上述未在册姓名已在「已移出归档表」命中（不计入在册人数）；手机号与身份证号已脱敏，如需明文请在前端「已移出名单」查看。"
+                except Exception:
+                    pass
         return res_sg
 
     @agent.tool

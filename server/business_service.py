@@ -1011,7 +1011,14 @@ class BusinessService:
         with self.store._connect(project_id) as conn:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(guests)").fetchall()}
             has_ef = 'extra_fields_json' in cols
-            sel = "guest_id, name, dept, gender, is_staff, vip_level, attendance_status, updated_at" + (", extra_fields_json" if has_ef else "")
+            has_mob = 'mobile' in cols
+            has_idc = 'id_card' in cols
+            sel = (
+                "guest_id, name, dept, gender, is_staff, vip_level, attendance_status, updated_at"
+                + (", mobile" if has_mob else "")
+                + (", id_card" if has_idc else "")
+                + (", extra_fields_json" if has_ef else "")
+            )
             rows = conn.execute(
                 f"SELECT {sel} FROM guests WHERE status='archived' ORDER BY updated_at DESC LIMIT 200"
             ).fetchall()

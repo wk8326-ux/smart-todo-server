@@ -1274,19 +1274,34 @@ export function renderArchivedGuestsModal() {
         <p class="rm-confirm-note">误删或重新参会的人员可在此一键恢复在册（同步恢复原去/返程行程；此前释放的房间/接送/餐位需按最新空位重新排期）。</p>
         ${am.loading ? '<div class="collab-empty">正在加载已移出名单…</div>' : list.length === 0 ? '<div class="collab-empty">当前没有已移出的人员记录。</div>' : `
           <div class="archived-list">
-            ${list.map((g) => `
-              <div class="archived-row">
-                <div class="archived-info">
-                  <strong>${esc(g.name || g.guest_id)}</strong>
-                  ${g.dept ? `<span class="rm-confirm-dept">${esc(g.dept)}</span>` : ''}
-                  ${Number(g.is_staff) === 1 ? '<span class="rm-confirm-tag">员工</span>' : '<span class="rm-confirm-tag">客户</span>'}
-                  ${g.updated_at ? `<span class="cc-time tabular">${esc(String(g.updated_at).slice(0, 16).replace('T', ' '))}</span>` : ''}
+            ${list.map((g) => {
+              const tripSummary = (Array.isArray(g.trips) ? g.trips : [])
+                .map((t) => `${t.direction === 'departure' ? '返' : '去'} ${[t.trip_date, t.transport_no].filter(Boolean).join(' ')}`)
+                .filter((s) => s.trim().length > 1)
+                .join(' / ');
+              const metaParts = [
+                g.mobile ? `手机 ${g.mobile}` : '',
+                g.id_card ? `证件 ${g.id_card}` : '',
+                tripSummary ? `行程 ${tripSummary}` : '',
+                g.removed_reason ? `原因 ${g.removed_reason}` : '',
+              ].filter(Boolean);
+              return `
+                <div class="archived-row">
+                  <div class="archived-info-col">
+                    <div class="archived-info">
+                      <strong>${esc(g.name || g.guest_id)}</strong>
+                      ${g.dept ? `<span class="rm-confirm-dept">${esc(g.dept)}</span>` : ''}
+                      ${Number(g.is_staff) === 1 ? '<span class="rm-confirm-tag">员工</span>' : '<span class="rm-confirm-tag">客户</span>'}
+                      ${g.updated_at ? `<span class="cc-time tabular">${esc(String(g.updated_at).slice(0, 16).replace('T', ' '))}</span>` : ''}
+                    </div>
+                    ${metaParts.length ? `<div class="archived-meta tabular">${esc(metaParts.join(' · '))}</div>` : ''}
+                  </div>
+                  <button type="button" class="btn-secondary btn-xs" data-action="restore-archived-guest" data-id="${esc(am.projectId)}" data-gid="${esc(g.guest_id)}" ${am.busyId === g.guest_id ? 'disabled' : ''}>
+                    ${am.busyId === g.guest_id ? '恢复中…' : '恢复在册'}
+                  </button>
                 </div>
-                <button type="button" class="btn-secondary btn-xs" data-action="restore-archived-guest" data-id="${esc(am.projectId)}" data-gid="${esc(g.guest_id)}" ${am.busyId === g.guest_id ? 'disabled' : ''}>
-                  ${am.busyId === g.guest_id ? '恢复中…' : '恢复在册'}
-                </button>
-              </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `}
       </div>
