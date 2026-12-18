@@ -338,6 +338,44 @@ def system_routes(bridge: Any) -> list[Route]:
             extra_headers={"Cache-Control": "no-cache"},
         )
 
+    async def serve_v2_asset(request: Request):
+        asset_name = str(request.path_params.get("asset_name") or "")
+        if not re.fullmatch(r"[a-zA-Z0-9._-]+", asset_name):
+            return json_resp(bridge, {"error": "invalid_asset"}, status=HTTPStatus.BAD_REQUEST)
+        assets_root = (bridge.html_path.parent / "v2" / "assets").resolve()
+        target = (assets_root / asset_name).resolve()
+        if not target.is_relative_to(assets_root) or not target.is_file():
+            return json_resp(bridge, {"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
+        ctype = (
+            "application/javascript; charset=utf-8" if asset_name.endswith(".js")
+            else "text/css; charset=utf-8" if asset_name.endswith(".css")
+            else (mimetypes.guess_type(str(target))[0] or "application/octet-stream")
+        )
+        return bytes_resp(
+            bridge,
+            target.read_bytes(),
+            ctype,
+            status=200,
+            extra_headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
+
+    async def serve_v2_index(request: Request):
+        v2_index = bridge.html_path.parent / "v2" / "index.html"
+        if not v2_index.is_file():
+            return bytes_resp(
+                bridge,
+                "工作台 v2 前端未构建，请先在 ui-v2 目录执行 npm run build".encode("utf-8"),
+                "text/plain; charset=utf-8",
+                status=HTTPStatus.NOT_FOUND,
+            )
+        return bytes_resp(
+            bridge,
+            v2_index.read_bytes(),
+            "text/html; charset=utf-8",
+            status=200,
+            extra_headers={"Cache-Control": "no-cache"},
+        )
+
     return [
         Route("/api/health", api_health, methods=["GET"]),
         Route("/healthz", healthz, methods=["GET"]),
@@ -352,6 +390,10 @@ def system_routes(bridge: Any) -> list[Route]:
         Route("/api/agent/claim", agent_claim_or_complete, methods=["POST"]),
         Route("/api/agent/complete", agent_claim_or_complete, methods=["POST"]),
         Route("/assets/{asset_name:path}", serve_asset, methods=["GET"]),
+        Route("/v2/assets/{asset_name:path}", serve_v2_asset, methods=["GET"]),
+        Route("/v2", serve_v2_index, methods=["GET"]),
+        Route("/v2/", serve_v2_index, methods=["GET"]),
+        Route("/v2/{subpath:path}", serve_v2_index, methods=["GET"]),
         Route("/", serve_index, methods=["GET"]),
         Route("/index.html", serve_index, methods=["GET"]),
         Route("/app.html", serve_index, methods=["GET"]),

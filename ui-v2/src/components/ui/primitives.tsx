@@ -1,0 +1,364 @@
+import * as React from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import * as DropdownPrimitive from '@radix-ui/react-dropdown-menu';
+import * as SelectPrimitive from '@radix-ui/react-select';
+import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+import { Check, ChevronDown, X } from 'lucide-react';
+import { cn } from '../../lib/utils';
+
+/* ========== Button ========== */
+export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  size?: 'sm' | 'md' | 'icon';
+}
+
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
+  ({ className, variant = 'secondary', size = 'md', type = 'button', ...props }, ref) => {
+    return (
+      <button
+        ref={ref}
+        type={type}
+        className={cn(
+          'inline-flex items-center justify-center gap-1.5 rounded-[6px] font-medium whitespace-nowrap select-none transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40',
+          size === 'sm' && 'h-7 px-2.5 text-[12.5px]',
+          size === 'md' && 'h-8 px-3 text-[13px]',
+          size === 'icon' && 'h-7 w-7 p-0',
+          variant === 'primary' &&
+            'bg-[var(--accent)] text-[var(--text-inverse)] hover:bg-[var(--accent-hover)] shadow-[var(--shadow-sm)]',
+          variant === 'secondary' &&
+            'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] shadow-[var(--shadow-sm)]',
+          variant === 'ghost' &&
+            'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+          variant === 'danger' &&
+            'bg-[var(--status-red-soft)] text-[var(--status-red)] hover:bg-[var(--status-red)] hover:text-white',
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
+Button.displayName = 'Button';
+
+/* ========== Input ========== */
+export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+  ({ className, ...props }, ref) => {
+    return (
+      <input
+        ref={ref}
+        className={cn(
+          'h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] transition-colors duration-150 focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-50',
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
+Input.displayName = 'Input';
+
+/* ========== Badge ========== */
+export function Badge({
+  children,
+  tone = 'neutral',
+  className,
+}: {
+  children: React.ReactNode;
+  tone?: 'neutral' | 'green' | 'amber' | 'red' | 'blue';
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap leading-4',
+        tone === 'neutral' && 'bg-[var(--bg-hover)] text-[var(--text-secondary)]',
+        tone === 'green' && 'bg-[var(--status-green-soft)] text-[var(--status-green)]',
+        tone === 'amber' && 'bg-[var(--status-amber-soft)] text-[var(--status-amber)]',
+        tone === 'red' && 'bg-[var(--status-red-soft)] text-[var(--status-red)]',
+        tone === 'blue' && 'bg-[var(--accent-soft)] text-[var(--accent-text)]',
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/* ========== Select (Radix UI — 完整展示文本、绝不截断、防出屏) ========== */
+export interface SelectOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export function NotionSelect({
+  value,
+  onValueChange,
+  options,
+  placeholder = '请选择',
+  className,
+  size = 'md',
+  disabled,
+}: {
+  value: string;
+  onValueChange: (val: string) => void;
+  options: SelectOption[];
+  placeholder?: string;
+  className?: string;
+  size?: 'sm' | 'md';
+  disabled?: boolean;
+}) {
+  return (
+    <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+      <SelectPrimitive.Trigger
+        className={cn(
+          'inline-flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] transition-colors duration-150 cursor-pointer hover:bg-[var(--bg-hover)] focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-50',
+          size === 'sm' ? 'h-7 px-2 text-[12px]' : 'h-8 px-2.5 text-[13px]',
+          className,
+        )}
+      >
+        <SelectPrimitive.Value placeholder={placeholder} className="truncate text-left" />
+        <SelectPrimitive.Icon asChild>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal>
+        <SelectPrimitive.Content
+          position="popper"
+          sideOffset={4}
+          className="animate-pop-in z-50 min-w-[var(--radix-select-trigger-width)] max-w-[360px] overflow-hidden rounded-[8px] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
+        >
+          <SelectPrimitive.Viewport className="max-h-72">
+            {options.map((opt) => (
+              <SelectPrimitive.Item
+                key={opt.value}
+                value={opt.value}
+                className="relative flex cursor-pointer select-none items-center gap-2 rounded-[5px] py-1.5 pl-7 pr-3 text-[13px] text-[var(--text-primary)] outline-none data-[highlighted]:bg-[var(--bg-hover)]"
+              >
+                <SelectPrimitive.ItemIndicator className="absolute left-2 inline-flex items-center justify-center">
+                  <Check className="h-3.5 w-3.5 text-[var(--accent)]" />
+                </SelectPrimitive.ItemIndicator>
+                <div className="min-w-0">
+                  <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                  {opt.description && (
+                    <div className="text-[11.5px] text-[var(--text-tertiary)] leading-snug mt-0.5">
+                      {opt.description}
+                    </div>
+                  )}
+                </div>
+              </SelectPrimitive.Item>
+            ))}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
+  );
+}
+
+/* ========== Dialog (Radix UI) ========== */
+export const Dialog = DialogPrimitive.Root;
+export const DialogTrigger = DialogPrimitive.Trigger;
+export const DialogClose = DialogPrimitive.Close;
+
+export function DialogContent({
+  children,
+  className,
+  title,
+  description,
+  hideHeader,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  title?: string;
+  description?: string;
+  hideHeader?: boolean;
+}) {
+  return (
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="animate-overlay-in fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px]" />
+      <DialogPrimitive.Content
+        className={cn(
+          'animate-dialog-in fixed left-1/2 top-1/2 z-50 w-[min(92vw,760px)] max-h-[86vh] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[12px] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-dialog)] focus:outline-none',
+          className,
+        )}
+      >
+        {hideHeader ? (
+          <>
+            <DialogPrimitive.Title className="sr-only">{title || '对话框'}</DialogPrimitive.Title>
+            {description && <DialogPrimitive.Description className="sr-only">{description}</DialogPrimitive.Description>}
+          </>
+        ) : (
+          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
+            <div>
+              <DialogPrimitive.Title className="text-[15px] font-semibold tracking-tight">
+                {title}
+              </DialogPrimitive.Title>
+              {description && (
+                <DialogPrimitive.Description className="text-[12px] text-[var(--text-secondary)] mt-0.5">
+                  {description}
+                </DialogPrimitive.Description>
+              )}
+            </div>
+            <DialogPrimitive.Close asChild>
+              <button
+                type="button"
+                aria-label="关闭"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </DialogPrimitive.Close>
+          </div>
+        )}
+        {children}
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  );
+}
+
+/* ========== Dropdown Menu (Radix UI) ========== */
+export const DropdownMenu = DropdownPrimitive.Root;
+export const DropdownMenuTrigger = DropdownPrimitive.Trigger;
+
+export function DropdownMenuContent({
+  children,
+  className,
+  align = 'end',
+  sideOffset = 4,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  align?: 'start' | 'center' | 'end';
+  sideOffset?: number;
+}) {
+  return (
+    <DropdownPrimitive.Portal>
+      <DropdownPrimitive.Content
+        align={align}
+        sideOffset={sideOffset}
+        className={cn(
+          'animate-pop-in z-50 min-w-[168px] overflow-hidden rounded-[8px] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]',
+          className,
+        )}
+      >
+        {children}
+      </DropdownPrimitive.Content>
+    </DropdownPrimitive.Portal>
+  );
+}
+
+export function DropdownMenuItem({
+  children,
+  onSelect,
+  danger,
+  disabled,
+  className,
+}: {
+  children: React.ReactNode;
+  onSelect?: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <DropdownPrimitive.Item
+      disabled={disabled}
+      onSelect={onSelect}
+      className={cn(
+        'flex cursor-pointer select-none items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-[13px] outline-none transition-colors data-[disabled]:opacity-40 data-[disabled]:pointer-events-none',
+        danger
+          ? 'text-[var(--status-red)] data-[highlighted]:bg-[var(--status-red-soft)]'
+          : 'text-[var(--text-primary)] data-[highlighted]:bg-[var(--bg-hover)]',
+        className,
+      )}
+    >
+      {children}
+    </DropdownPrimitive.Item>
+  );
+}
+
+export function DropdownMenuSeparator() {
+  return <DropdownPrimitive.Separator className="my-1 h-px bg-[var(--border-hairline)]" />;
+}
+
+/* ========== Tooltip (Radix UI) ========== */
+export const TooltipProvider = TooltipPrimitive.Provider;
+
+export function Tooltip({
+  content,
+  children,
+  side = 'top',
+}: {
+  content: string;
+  children: React.ReactNode;
+  side?: 'top' | 'bottom' | 'left' | 'right';
+}) {
+  return (
+    <TooltipPrimitive.Root delayDuration={320}>
+      <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
+      <TooltipPrimitive.Portal>
+        <TooltipPrimitive.Content
+          side={side}
+          sideOffset={6}
+          className="z-50 rounded-[6px] bg-[#2f2e2a] px-2 py-1 text-[11.5px] font-medium text-white shadow-md dark:bg-[#3a3a3a]"
+        >
+          {content}
+        </TooltipPrimitive.Content>
+      </TooltipPrimitive.Portal>
+    </TooltipPrimitive.Root>
+  );
+}
+
+/* ========== Lightweight Toast ========== */
+export interface ToastItem {
+  id: number;
+  message: string;
+  tone: 'neutral' | 'success' | 'error';
+}
+
+interface ToastCtxValue {
+  toast: (message: string, tone?: 'neutral' | 'success' | 'error') => void;
+}
+
+const ToastContext = React.createContext<ToastCtxValue>({ toast: () => {} });
+
+export function useToast() {
+  return React.useContext(ToastContext);
+}
+
+export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [items, setItems] = React.useState<ToastItem[]>([]);
+  const idRef = React.useRef(1);
+
+  const toast = React.useCallback((message: string, tone: 'neutral' | 'success' | 'error' = 'neutral') => {
+    const id = idRef.current++;
+    setItems((prev) => [...prev.slice(-3), { id, message, tone }]);
+    window.setTimeout(() => {
+      setItems((prev) => prev.filter((it) => it.id !== id));
+    }, 2800);
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{ toast }}>
+      {children}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2">
+        {items.map((it) => (
+          <div
+            key={it.id}
+            className={cn(
+              'animate-pop-in pointer-events-auto flex items-center gap-2 rounded-[8px] px-3.5 py-2 text-[13px] font-medium shadow-[var(--shadow-popover)]',
+              it.tone === 'error'
+                ? 'bg-[var(--status-red)] text-white'
+                : it.tone === 'success'
+                  ? 'bg-[#2f2e2a] text-white dark:bg-[#343434]'
+                  : 'bg-[#2f2e2a] text-white dark:bg-[#343434]',
+            )}
+          >
+            {it.tone === 'success' && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+            <span>{it.message}</span>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}

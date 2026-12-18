@@ -2,6 +2,7 @@
 .venv/
 node_modules/
 ui/node_modules/
+ui-v2/node_modules/
 data/
 backups/
 logs/
