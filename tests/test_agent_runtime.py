@@ -533,7 +533,7 @@ def test_master_upsert_tool_autofills_pii_from_reference_and_broadcasts():
             user_prompt="添加工作人员郭乐飞到总表，部门写公益四部",
             model_override=_make_tool_calling_model(
                 "upsert_master_guest_tool",
-                {"name": "郭乐飞", "dept": "公益四部", "is_staff": True, "autofill_from_reference": True},
+                {"name": "郭乐飞", "dept": "公益四部", "is_staff": True},
             ),
         )
         assert ev_ok["type"] == "done"
@@ -630,3 +630,6 @@ def test_remove_master_guest_tool_archives_and_broadcasts():
         done = svc.execute(pid, plans[0]['id'], account={'id':'admin1'}, is_admin=True, human_review=True)
         assert done['status'] == 'applied'
         assert not any(g['name'] == '李敏' for g in st.get_logistics_board(pid)['guests'])
+        archived = svc.list_archived_guests(pid, account={'id':'admin1'}, is_admin=True)
+        lm_arch = next((g for g in archived if g['name'] == '李敏'), None)
+        assert lm_arch is not None and lm_arch.get('removed_reason') == '行程取消'

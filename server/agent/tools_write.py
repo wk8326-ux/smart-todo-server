@@ -40,15 +40,15 @@ except ImportError:  # pragma: no cover
 
 def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     @agent.tool(prepare=_prep_write_tool)
-    def prepare_business_plan(ctx: RunContext[WorkdeskAgentDeps], kind: str, data: dict[str, Any], project_id: str = '', notification_mode: str = 'notify') -> dict[str, Any]:
+    def prepare_business_plan(ctx: RunContext[WorkdeskAgentDeps], kind: str, data: dict[str, Any]) -> dict[str, Any]:
         """预检住宿/接送机/餐食结构化计划（总表写入请勿调此工具，改用 apply_reconcile_job 或 batch_upsert_master_guests_tool）。kind: room_assign、transfer_action(action,payload)、meal_update(meal_id,guest_ids)。room_assign 支持 guest_ids、staff_hotel_id/client_hotel_id、hotel_by_guest、room_type_by_guest、room_type、check_in/check_out、cohabit_groups。返回需审核时不可自行批准。"""
         d=ctx.deps
-        pid,err=_resolve_project_id(d,project_id)
+        pid,err=_resolve_project_id(d,"")
         if err: return {'error':err}
         try:
             if d.ai_access!='propose': raise PermissionError('AI 仅可只读查询')
             _ensure_active(d)
-            p=BusinessService(d.storage).prepare(pid,kind,data,account=d.account,is_admin=d.is_admin,notification_mode=notification_mode,origin='agent')
+            p=BusinessService(d.storage).prepare(pid,kind,data,account=d.account,is_admin=d.is_admin,notification_mode='notify',origin='agent')
             d.tool_events.append({'kind':'business_plan','plan_id':p['id'],'status':p['status']})
             return _compact_business_plan_for_llm(p)
         except PermissionError as exc:
@@ -60,10 +60,10 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             return {'error': msg}
 
     @agent.tool(prepare=_prep_write_tool)
-    def execute_business_plan(ctx: RunContext[WorkdeskAgentDeps], plan_id: str, project_id: str = '') -> dict[str, Any]:
+    def execute_business_plan(ctx: RunContext[WorkdeskAgentDeps], plan_id: str) -> dict[str, Any]:
         """执行已预检的日常低风险计划。高危、复杂或破例只返回需人工审核；没有批准参数。"""
         d=ctx.deps
-        pid,err=_resolve_project_id(d,project_id)
+        pid,err=_resolve_project_id(d,"")
         if err: return {'error':err}
         try:
             if d.ai_access!='propose': raise PermissionError('AI 仅可只读查询')
@@ -80,7 +80,6 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         source: str = "attachment",
         filename: str = "",
         sheet: str = "",
-        project_id: str = "",
     ) -> dict[str, Any]:
         """【核对外部表首选·第1步】将对话附件（source='attachment'）或项目参考表（source='reference'）与总表全量比对，在后端冻结不可变快照并返回 reconcile_job_id 与精简摘要（各桶计数、前5条样本、完整同名冲突名单、仅表内名单）。严禁先拉全表再比对。"""
         return _reconcile_table_with_master_impl(
@@ -88,7 +87,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             source=source,
             filename=filename,
             sheet=sheet,
-            project_id=project_id,
+            project_id="",
         )
 
     @agent.tool(prepare=_prep_master_edit_tool)
@@ -102,8 +101,6 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         disambiguation_map: dict[str, str] | None = None,
         allow_skip_ambiguous: bool = False,
         create_missing: bool = False,
-        notification_mode: str = "notify",
-        project_id: str = "",
     ) -> dict[str, Any]:
         """【核对后批量落库·第2步】基于 reconcile_table_with_master 返回的 reconcile_job_id 快照，由后端代码一次性确定性更新所有匹配人员（支持 1~500 人，天然幂等防重）。示例：set_extra_fields={'出票状态': '已出票'}，或 copy_columns={'票号': '票号', '航班号': 'arr_flight'}。多段联程写入 arr_flight/dep_flight 时必须用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期、勿截断单段），后端与接送机原生自动取去程末段/返程首段。若快照存在未消歧同名冲突会被代码拦截，需传 disambiguation_map={姓名或行号: guest_id}。"""
         return _apply_reconcile_job_impl(
@@ -116,8 +113,8 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             disambiguation_map=disambiguation_map,
             allow_skip_ambiguous=allow_skip_ambiguous,
             create_missing=create_missing,
-            notification_mode=notification_mode,
-            project_id=project_id,
+            notification_mode="notify",
+            project_id="",
         )
 
     @agent.tool(prepare=_prep_master_edit_tool)
@@ -141,15 +138,10 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         dep_time: str = "",
         attendance_status: str = "",
         extra_fields: dict[str, str] | None = None,
-        autofill_from_reference: bool = True,
-        notify_modules: list[str] | None = None,
-        change_summary: str = "",
         guest_id: str = "",
-        project_id: str = "",
-        notification_mode: str = "notify",
     ) -> dict[str, Any]:
         """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，落库后自动向右侧「变更协同流」广播知会下游模块。
-        - 标准字段直接传入：mobile（用户明文提供的手机号，严禁传含 '*' 的脱敏值）、id_card（用户明文提供的身份证号，自动推算性别）、source_note（备注）、self_travel=True（去/返程自理时自动写入 '自理' 标注，不再误报缺航班）；未提供时自动从项目参考表安全补齐。
+        - 标准字段直接传入：mobile（用户明文提供的手机号，严禁传含 '*' 的脱敏值）、id_card（用户明文提供的身份证号，自动推算性别）、source_note（备注）、self_travel=True（去/返程自理时自动写入 '自理' 标注，不再误报缺航班）；当部门/性别/手机号/身份证号存在空缺时，后端自动从项目参考表安全补齐。
         - 切勿把手机号、身份证号塞进 extra_fields，请直接传标准 mobile / id_card 参数；若要删除某个已有扩展列键，在 extra_fields 中将该键的值传为空串 "" 即可删除。
         - 多段联程请在 arr_flight/dep_flight 用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期），arr_time/dep_time 同步用 ' / ' 对应（隔夜中转如 '12-19 07:40-09:25 / 12-20 08:00-10:25'，单程跨夜如 '20:20-06:51(+1)'）；返回结果已含 guest_id/has_mobile/has_id_card/self_travel，无需写完后再额外查表核验。"""
         deps = ctx.deps
@@ -158,7 +150,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         )
         if not can_master or deps.ai_access != "propose":
             return {"error": "权限不足：仅管理员或汇总表可编辑负责人可直接写入汇总表，请改用 propose_change_request 提交协同建议。"}
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         clean_name = str(name or "").strip()
@@ -193,37 +185,6 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                         ],
                     }
 
-        # Server-side private autofill from reference tables (PII never sent to external LLM)
-        autofilled_fields: list[str] = []
-        ref_source_name = ""
-        ref_fields: dict[str, Any] = {}
-        if autofill_from_reference:
-            ref_res = _search_reference_table_rows(
-                deps.storage,
-                pid,
-                query=clean_name,
-                limit=10,
-                mask_pii=False,
-                exact_name=True,
-            )
-            ref_hits = ref_res.get("matches") or []
-            chosen_ref = None
-            if len(ref_hits) == 1:
-                chosen_ref = ref_hits[0]
-            elif len(ref_hits) > 1:
-                if dept.strip():
-                    by_d = [h for h in ref_hits if str((h.get("raw_fields") or {}).get("dept") or "").strip() == dept.strip()]
-                    if len(by_d) == 1:
-                        chosen_ref = by_d[0]
-                if chosen_ref is None:
-                    return {
-                        "error": f"参考表中存在 {len(ref_hits)} 位同名人员「{clean_name}」，请先向用户核实部门或手机号末四位后再写入。",
-                        "needs_confirmation": True,
-                    }
-            if chosen_ref:
-                ref_source_name = str(chosen_ref.get("table_name") or "")
-                ref_fields = dict(chosen_ref.get("raw_fields") or {})
-
         # Merge priority: explicit user args (non-masked) > existing master row > reference table autofill
         ex = existing_row or {}
         cleaned_extra: dict[str, str] = {}
@@ -255,11 +216,46 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             raw_id_arg = ""
 
         final_dept = str(dept or "").strip() or str(ex.get("dept") or "").strip()
+        final_gender = str(gender or "").strip() or str(ex.get("gender") or "").strip()
+        final_mobile = raw_mobile_arg or extra_mobile_fallback or str(ex.get("mobile") or ex.get("phone") or "").strip()
+        final_id_card = raw_id_arg or extra_id_fallback or str(ex.get("id_card") or "").strip()
+
+        # Deterministic rule: only query project reference tables when at least one standard field is still missing
+        autofilled_fields: list[str] = []
+        ref_source_name = ""
+        ref_fields: dict[str, Any] = {}
+        needs_ref = not (final_dept and final_gender and final_mobile and final_id_card) or (existing_row is None and is_staff is None)
+        if needs_ref:
+            ref_res = _search_reference_table_rows(
+                deps.storage,
+                pid,
+                query=clean_name,
+                limit=10,
+                mask_pii=False,
+                exact_name=True,
+            )
+            ref_hits = ref_res.get("matches") or []
+            chosen_ref = None
+            if len(ref_hits) == 1:
+                chosen_ref = ref_hits[0]
+            elif len(ref_hits) > 1:
+                if final_dept:
+                    by_d = [h for h in ref_hits if str((h.get("raw_fields") or {}).get("dept") or "").strip() == final_dept]
+                    if len(by_d) == 1:
+                        chosen_ref = by_d[0]
+                if chosen_ref is None:
+                    return {
+                        "error": f"参考表中存在 {len(ref_hits)} 位同名人员「{clean_name}」，请先向用户核实部门或手机号末四位后再写入。",
+                        "needs_confirmation": True,
+                    }
+            if chosen_ref:
+                ref_source_name = str(chosen_ref.get("table_name") or "")
+                ref_fields = dict(chosen_ref.get("raw_fields") or {})
+
         if not final_dept and ref_fields.get("dept"):
             final_dept = str(ref_fields["dept"]).strip()
             autofilled_fields.append("部门")
 
-        final_gender = str(gender or "").strip() or str(ex.get("gender") or "").strip()
         ref_gender = str(ref_fields.get("gender") or "").strip()
         if ref_gender.startswith("[未计算公式") or ref_gender.startswith("="):
             ref_gender = ""
@@ -267,12 +263,10 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             final_gender = ref_gender
             autofilled_fields.append("性别")
 
-        final_mobile = raw_mobile_arg or extra_mobile_fallback or str(ex.get("mobile") or ex.get("phone") or "").strip()
         if not final_mobile and ref_fields.get("mobile"):
             final_mobile = str(ref_fields["mobile"]).strip()
             autofilled_fields.append("手机号")
 
-        final_id_card = raw_id_arg or extra_id_fallback or str(ex.get("id_card") or "").strip()
         if not final_id_card and ref_fields.get("id_card"):
             final_id_card = str(ref_fields["id_card"]).strip()
             autofilled_fields.append("身份证号")
@@ -330,7 +324,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             payload["extra_fields"] = cleaned_extra
 
         try:
-            res = _submit_agent_plan(deps, pid, 'master_upsert', {'guest': payload}, notification_mode)
+            res = _submit_agent_plan(deps, pid, 'master_upsert', {'guest': payload}, 'notify')
             if isinstance(res, dict) and not res.get("error"):
                 res["has_mobile"] = bool(final_mobile)
                 res["has_id_card"] = bool(final_id_card)
@@ -348,16 +342,14 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         ctx: RunContext[WorkdeskAgentDeps],
         guests: list[dict[str, Any]],
         create_missing: bool = False,
-        notification_mode: str = "notify",
-        project_id: str = "",
     ) -> dict[str, Any]:
         """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields（将某键置为空串 "" 可删除该扩展列键）。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
         return _batch_upsert_master_guests_impl(
             ctx.deps,
             guests=guests,
             create_missing=create_missing,
-            notification_mode=notification_mode,
-            project_id=project_id,
+            notification_mode="notify",
+            project_id="",
         )
 
     @agent.tool(prepare=_prep_master_edit_tool)
@@ -367,18 +359,15 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         dept: str = "",
         guest_id: str = "",
         reason: str = "",
-        notification_mode: str = "notify",
-        notify_modules: list[str] | None = None,
-        project_id: str = "",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】生成待人工核对的具体人员移出计划，并自动释放其未封账的酒店房态、接送机、餐食与行程，同时向右侧「变更协同流」广播知会下游模块。"""
+        """【仅限管理员/汇总表编辑权限】生成待人工核对的具体人员移出计划，记录移出原因（reason）至归档表，并自动释放其未封账的酒店房态、接送机、餐食与行程，同时向右侧「变更协同流」广播知会下游模块。"""
         deps = ctx.deps
         can_master = deps.is_admin or (
             not _allowed_hotel_set(deps) and _perm_level(deps, "master") == "edit"
         )
         if not can_master or deps.ai_access != "propose":
             return {"error": "权限不足：仅管理员或汇总表可编辑负责人可直接从汇总表移出人员，请改用 propose_change_request 提交协同建议。"}
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         clean_name = str(name or "").strip()
@@ -412,13 +401,14 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             return {"error": f"汇总表中未找到在册人员「{clean_name or req_gid}」，无需删除。"}
 
         gid = str(target_g["guest_id"])
-        g_name = str(target_g.get("name") or clean_name)
-        g_dept = str(target_g.get("dept") or "")
-        role_txt = "工作人员" if int(target_g.get("is_staff") or 0) == 1 else "客户/嘉宾"
+        clean_reason = str(reason or "").strip()
         try:
-            return _submit_agent_plan(deps, pid, 'master_remove', {'guest_ids':[gid]}, notification_mode)
+            rm_data: dict[str, Any] = {'guest_ids': [gid]}
+            if clean_reason:
+                rm_data['reason'] = clean_reason
+            return _submit_agent_plan(deps, pid, 'master_remove', rm_data, 'notify')
         except (ValueError, PermissionError) as exc:
-            return {'error':str(exc)}
+            return {'error': str(exc)}
 
     @agent.tool(prepare=_prep_write_tool)
     def propose_change_request(
@@ -427,13 +417,12 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         target_entity: str,
         affected_modules: list[str],
         impact_level: str = "L1",
-        project_id: str = "",
     ) -> dict[str, Any]:
         """向右侧「变更协同流」发送一条变更知会（NOTIFY）或协同建议（L1，适用于无汇总表编辑权的协作者）。不会直接修改业务数据。affected_modules 可选: master, trips, transfers, rooms, meals。"""
         deps = ctx.deps
         if deps.ai_access != "propose":
             return {"error": "当前账号仅具 AI 只读问答权限，无权发起变更草案（如需开通请联系管理员在账号权限中调整）"}
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         if deps.chat_store is None:
@@ -460,7 +449,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             proposer_name=f"{deps.username}（AI 协同）",
             target_entity=clean_target or "项目变更",
             summary=clean_sum,
-            impact_level="L1",
+            impact_level=lvl,
             affected_modules=clean_mods,
         )
         deps.tool_events.append({
@@ -485,14 +474,13 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     def set_guest_room_preferences(
         ctx: RunContext[WorkdeskAgentDeps],
         items: list[RoomPrefItem],
-        project_id: str = "",
     ) -> dict[str, Any]:
         """批量设置人员的前置住宿偏好（同住绑定、必须单住、恢复默认、指定房型）。
         - 若未传 mode 但包含 2 人及以上且未传 unbind=true，自动按 mode="paired" 绑定同住。
         - 示例：[{"guest_names": ["胡世武", "王芳"], "mode": "paired", "room_type_pref": "大床"}, {"guest_names": ["赵国庆"], "mode": "solo", "room_type_pref": "套房"}]
         """
         deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         if not deps.is_admin and deps.ai_access == "read":

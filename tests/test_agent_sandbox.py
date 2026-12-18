@@ -240,9 +240,9 @@ rd = get_rooms_data()
         assert res["hotel"] == "黑河国际大酒店"
         assert any(h.get("name") == "黑河国际大酒店" for h in res["hotels"])
 
-        # 2. search_guests(detailed) exposes time, route and assigned_hotel_name
+        # 2. search_guests automatically returns detailed trip/hotel info for <=5 named guests
         sg_fn = _WORKDESK_AGENT._function_toolset.tools["search_guests"].function
-        sg_out = sg_fn(ctx, names=["胡世武"], response_format="detailed")
+        sg_out = sg_fn(ctx, names=["胡世武"])
         hu_sg = sg_out["guests"][0]
         assert hu_sg.get("assigned_hotel_name") == "黑河国际大酒店"
         assert any("07:55" in (t.get("time") or "") for t in (hu_sg.get("trips") or []))
@@ -747,3 +747,38 @@ def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
         assert rt0["cache_policy"] == "live_imminent" and captured[0][1]["nocache"] is True
         assert rt1["cache_policy"] == "live_imminent" and captured[1][1]["nocache"] is True
         assert rt5["cache_policy"] == "cached_schedule" and captured[2][1]["nocache"] is False
+
+        # Smart mode auto-inference when mode is omitted
+        captured.clear()
+        auto_train = search_fn(ctx, origin="北京", destination="上海", trip_date="2026-12-24", only_available=True)
+        auto_route = search_fn(ctx, origin="北京", destination="上海", trip_date="2026-12-24")
+        auto_airport = search_fn(ctx, origin="黑河", trip_date="2026-12-20")
+        assert auto_train["ok"] is True and captured[0][0] == "tickets"
+        assert auto_route["ok"] is True and captured[1][0] == "route"
+        assert auto_airport["ok"] is True and captured[2][0] == "airport"
+
+
+def test_tool_schema_slimming_forbids_dead_and_deterministic_params():
+    if not HAS_PYDANTIC_AI:
+        return
+    import inspect
+    from agent_runtime import _EPHEMERAL_AGENT
+
+    banned = {
+        "project_id",
+        "notification_mode",
+        "response_format",
+        "autofill_from_reference",
+        "include_codeshare",
+        "notify_modules",
+        "change_summary",
+        "nocache",
+    }
+    main_tools = _WORKDESK_AGENT._function_toolset.tools
+    eph_tools = _EPHEMERAL_AGENT._function_toolset.tools
+    assert len(main_tools) <= 18
+    for scope_name, tool_map in (("main", main_tools), ("ephemeral", eph_tools)):
+        for tname, tdef in tool_map.items():
+            params = set(inspect.signature(tdef.function).parameters.keys())
+            leaked = params & banned
+            assert not leaked, f"{scope_name}.{tname} leaked deterministic/dead params: {sorted(leaked)}"

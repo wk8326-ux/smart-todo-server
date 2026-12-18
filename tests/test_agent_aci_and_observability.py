@@ -281,7 +281,7 @@ def test_search_guests_group_by_and_write_board_counts_and_turn_logs():
             user_prompt="新增工作人员李重阳",
             model_override=_make_tool_model(
                 "upsert_master_guest_tool",
-                {"name": "李重阳", "dept": "公益四部", "is_staff": True, "autofill_from_reference": False},
+                {"name": "李重阳", "dept": "公益四部", "is_staff": True},
             ),
         )
         assert ev2["type"] == "done"

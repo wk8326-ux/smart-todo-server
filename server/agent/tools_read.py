@@ -489,40 +489,42 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         filter_issue: str = "all",
         names: list[str] | None = None,
         group_by: str = "",
-        response_format: str = "concise",
         fields: str = "",
         status: str = "active",
         offset: int = 0,
         limit: int = 30,
-        project_id: str = "",
     ) -> dict[str, Any]:
         """检索、单维度统计或定向列出汇总表人员名单（始终附带在册总人数/工作人员/客户计数；已脱敏手机号与证件号）。
         - 选型边界：定向查某几人、查单一异常名单或单维度 group_by 计数时用本工具；若需按部门/多维度交叉统计多项指标（如同时统计有效人数、缺航班、缺手机），请直接调 1 次 `run_data_script` 算全，禁止连调多次 `search_guests`。
+        - 自动详略规则：传 `names` 精准查 ≤5 人且未传 `fields='trip'` 时自动返回完整行程对象、酒店与扩展列；大批量筛选自动返回紧凑摘要。
         - status 可选: 'active'（默认，仅查在册人员，绝不混入已移出人员）或 'archived'（只读查询系统自带的已移出归档表，保留原去程/返程出票标注、移出原因与历史行程，适合统计“已出票未成行”人员）。
         - filter_issue 可选: all, staff, client, missing_trip, missing_room, missing_phone, diet, vip, conflict。
         - group_by 可选: arr_flight, dep_flight, dept, hotel, is_staff, attendance_status, vip_level（按维度聚合计数，不拉明细行）。
         - fields 可选: ''（默认）或 'trip'（仅返回身份+行程+出票状态字段，改航班/核票首选，体积省 65%）。
-        - response_format 可选: concise（默认紧凑摘要）或 detailed（含完整行程对象）。
         - 按 names 批量检索时，未精确命中的姓名会自动返回 fuzzy_suggestions 同姓/近似候选，一步定位错别字。"""
         deps = ctx.deps
         st_mode = str(status or "active").strip().lower()
         if st_mode not in {"active", "archived"}:
             st_mode = "active"
+        clean_names_arg = sorted(str(n or "").strip() for n in (names or []) if str(n or "").strip())
+        fields_norm = str(fields or "").strip().lower()
+        # Deterministic detail routing: targeted lookup of <=5 people automatically returns detailed trips/hotel/extra_fields
+        auto_rf = "detailed" if (1 <= len(clean_names_arg) <= 5 and fields_norm != "trip") else "concise"
         dedup_hit = _check_read_dedup(deps, "search_guests", {
             "query": str(query or "").strip().lower(),
             "filter_issue": str(filter_issue or "all").strip().lower(),
-            "names": sorted(str(n or "").strip() for n in (names or []) if str(n or "").strip()),
+            "names": clean_names_arg,
             "group_by": str(group_by or "").strip().lower(),
-            "response_format": str(response_format or "concise").strip().lower(),
-            "fields": str(fields or "").strip().lower(),
+            "response_format": auto_rf,
+            "fields": fields_norm,
             "status": st_mode,
             "offset": int(offset or 0),
             "limit": int(limit or 30),
-            "project_id": str(project_id or deps.project_id or "").strip(),
+            "project_id": str(deps.project_id or "").strip(),
         })
         if dedup_hit is not None:
             return dedup_hit
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
 
@@ -599,7 +601,7 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         name_set = {re.sub(r"\s+", "", str(n or "")).lower() for n in (names or []) if str(n or "").strip()}
         fi = str(filter_issue or "all").strip().lower()
         gb = str(group_by or "").strip().lower()
-        rf = str(response_format or "concise").strip().lower()
+        rf = auto_rf
         off = max(0, int(offset or 0))
         lim = max(1, min(int(limit or 30), 500))
         can_trips = _perm_level(deps, "trips") != "none" or _perm_level(deps, "overview") != "none"
@@ -840,11 +842,10 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         names: list[str] | None = None,
         offset: int = 0,
         limit: int = 30,
-        project_id: str = "",
     ) -> dict[str, Any]:
         """只读检索或分页读取本项目关联的参考表（单次最多 200 行，支持 offset 翻页与 names 批量查；自动脱敏手机号与身份证号）。"""
         deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         if not deps.is_admin:
@@ -875,7 +876,6 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         category: str = "all",
         include_details: bool = False,
         limit: int = 15,
-        project_id: str = "",
     ) -> dict[str, Any]:
         """统一只读态势与模块摘要入口。module 可选:
         - 'overview': 项目总览 KPI、酒店概况、饮食摘要与参考表清单
@@ -890,7 +890,7 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             "category": str(category or "all").strip().lower(),
             "include_details": bool(include_details),
             "limit": int(limit or 15),
-            "project_id": str(project_id or ctx.deps.project_id or "").strip(),
+            "project_id": str(ctx.deps.project_id or "").strip(),
         })
         if dedup_hit is not None:
             return dedup_hit
@@ -901,7 +901,7 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             category=category,
             include_details=include_details,
             limit=limit,
-            project_id=project_id,
+            project_id="",
         )
         if isinstance(raw_mod, dict) and "as_of" not in raw_mod:
             raw_mod["as_of"] = _now_as_of()
@@ -914,12 +914,11 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     def search_project_rules(
         ctx: RunContext[WorkdeskAgentDeps],
         query: str,
-        project_id: str = "",
         limit: int = 5,
     ) -> dict[str, Any]:
         """按需检索管理员「技能库（Playbooks）」中的业务 SOP/示例规范与项目备注。若项目上下文已注明技能库为 0 条，请勿调用。"""
         deps = ctx.deps
-        pid = str(project_id or deps.project_id or "").strip()
+        pid = str(deps.project_id or "").strip()
         if pid:
             _, err = _resolve_project_id(deps, pid)
             if err:
@@ -1020,13 +1019,12 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         module: str = "",
         status: str = "",
         limit: int = 20,
-        project_id: str = "",
     ) -> dict[str, Any]:
         """只读查询本项目最近的业务变更审计日志（包含操作者、时间、模块、动作、对象与字段变更摘要；不含其他会话对话原文）。
         - module 可选: ''（全部）, master, rooms, trips, transfers, meals
         - status 可选: ''（全部）, applied, pending, rejected, rolled_back"""
         deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err:
             return {"error": err}
         mod_f = str(module or "").strip().lower()
@@ -1157,12 +1155,11 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         train_types: str = "",
         only_available: bool = False,
         board_type: str = "departures",
-        include_codeshare: bool = False,
         limit: int = 80,
     ) -> dict[str, Any]:
-        """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表；今/明两天航班自动穿透缓存拿实时数据，后天及以后自动复用缓存，12306 余票始终实时）。支持 4 种场景：
+        """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表；今/明两天航班自动穿透缓存拿实时数据，后天及以后自动复用缓存，12306 余票始终实时；代码共享航班已自动过滤）。支持 4 种场景：
         1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，也兼容 '12-24'/'24号' 自动按当月补全，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
-        2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场并过滤代码共享；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
+        2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
         3. 【按单机场查进/出港航班】传 `mode='flight_airport'` + `origin`（机场或城市名如 '黑河'/'PEK'）+ `board_type='arrivals'|'departures'` + `trip_date`。
         4. 【查 12306 站到站车次与实时余票】传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（支持中文城市或站名如 '北京'/'北京南'/'上海'；可选 `dep_after`/`dep_before`、`train_types='G,D'`、`only_available=True` 仅看有余票）。
         - 默认最多返回 80 班（京沪等大干线一次调用即可拿全，无需重复翻页或并发重复查同一路线）。
@@ -1175,7 +1172,10 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             )
         eff_mode = str(mode or "").strip().lower()
         if not eff_mode:
-            eff_mode = "flight_route" if (origin and destination) else "flight_airport"
+            if train_types or only_available:
+                eff_mode = "train_tickets"
+            else:
+                eff_mode = "flight_route" if (origin and destination) else "flight_airport"
         if eff_mode in ("flight", "route", "flights"):
             eff_mode = "flight_route"
         elif eff_mode in ("airport", "arrivals", "departures"):
@@ -1196,6 +1196,6 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             train_types=train_types,
             only_available=only_available,
             board_type=board_type,
-            include_codeshare=include_codeshare,
+            include_codeshare=False,
             limit=limit,
         )

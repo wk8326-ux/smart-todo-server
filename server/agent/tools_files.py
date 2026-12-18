@@ -251,7 +251,6 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         content: str = "",
         title: str = "",
         preset: Literal["", "room_demand_nightly"] = "",
-        project_id: str = "",
     ) -> dict[str, Any]:
         """生成结构化文件并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
         - filename: 文件名（如 '黑河活动_每日在住与房型需求.xlsx' 或 '通知话术.md'）
@@ -271,14 +270,13 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             content=content,
             title=title,
             preset=preset,
-            project_id=project_id,
+            project_id="",
         )
 
     @agent.tool(prepare=_prep_sandbox_tool)
     def run_data_script(
         ctx: RunContext[WorkdeskAgentDeps],
         code: str,
-        project_id: str = "",
     ) -> dict[str, Any]:
         """在 Monty 安全只读沙箱中执行 Python 数据分析、多维交叉核对与自定义报表导出（不修改业务库，限时 8 秒）。
         【何时优先用】凡需要按多维度分组统计（如按部门统计有效人数/缺航班/缺手机）、跨表核对、读附件/参考表或导出复杂 Excel，直接一次调用本工具算全；严禁先单独跑一次脚本打印字段再重跑，也严禁算完后再调 `search_guests` 逐项复核！
@@ -306,7 +304,7 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         ```
         脚本最后一个表达式的值作为 `result` 返回（仅返回精简聚合结果与 `download_url`，勿直接返回数百行原始明细）。"""
         deps = ctx.deps
-        pid, err = _resolve_project_id(deps, project_id)
+        pid, err = _resolve_project_id(deps, "")
         if err and not _collect_thread_attachments(deps):
             return {"ok": False, "error": err}
         out = execute_sandbox_data_script(
@@ -472,10 +470,9 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         train_types: str = "",
         only_available: bool = False,
         board_type: str = "departures",
-        include_codeshare: bool = False,
         limit: int = 80,
     ) -> dict[str, Any]:
-        """一站式查询航班与 12306 高铁/火车时刻及实时余票（今/明两天航班自动实时穿透缓存，后天及以后自动复用缓存；12306 余票始终实时；默认最多返回 80 班）：
+        """一站式查询航班与 12306 高铁/火车时刻及实时余票（今/明两天航班自动实时穿透缓存，后天及以后自动复用缓存；12306 余票始终实时；代码共享航班已自动过滤；默认最多返回 80 班）：
         - 已知航班号/车次号：传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（支持 'YYYY-MM-DD' 或 '12-24'/'24号'）；
         - 按起终点查全天航班：传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文城市如 '北京'/'上海'，可选 `dep_after`/`dep_before`/`carrier`）；
         - 按单机场查进出港：传 `mode='flight_airport'` + `origin` + `board_type='arrivals'|'departures'` + `trip_date`；
@@ -488,7 +485,10 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             )
         eff_mode = str(mode or "").strip().lower()
         if not eff_mode:
-            eff_mode = "flight_route" if (origin and destination) else "flight_airport"
+            if train_types or only_available:
+                eff_mode = "train_tickets"
+            else:
+                eff_mode = "flight_route" if (origin and destination) else "flight_airport"
         if eff_mode in ("flight", "route", "flights"):
             eff_mode = "flight_route"
         elif eff_mode in ("airport", "arrivals", "departures"):
@@ -509,6 +509,6 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             train_types=train_types,
             only_available=only_available,
             board_type=board_type,
-            include_codeshare=include_codeshare,
+            include_codeshare=False,
             limit=limit,
         )
