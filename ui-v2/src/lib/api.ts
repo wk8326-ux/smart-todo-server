@@ -167,6 +167,9 @@ export interface GuestRecord {
   archived_at?: string;
   archive_reason?: string;
   updated_at?: string;
+  assigned_hotel_id?: string;
+  assigned_hotel_from?: string;
+  room_pref?: { mode?: string; room_type_pref?: string; group_id?: string; partner_ids?: string[]; partner_names?: string[] };
 }
 
 export interface TripRecord {
@@ -202,10 +205,11 @@ export interface RoomStayRecord {
   stay_id?: string;
   room_id: string;
   guest_id: string;
-  check_in?: string;
-  check_out?: string;
+  check_in: string;
+  check_out: string;
   status?: string;
   locked?: boolean;
+  checked_in_days?: string[];
 }
 
 export interface HotelConfig {
@@ -213,7 +217,10 @@ export interface HotelConfig {
   hotel_id?: string;
   name?: string;
   hotel_name?: string;
-  room_types?: Array<{ id?: string; name?: string; capacity?: number; count?: number; bed_category?: string }>;
+  active_from?: string;
+  active_to?: string;
+  roomTypes?: Array<{ id?: string; name: string; cap?: number; capacity?: number; count?: number; unit_price?: number; order?: number }>;
+  room_types?: Array<{ id?: string; name: string; cap?: number; capacity?: number; count?: number; unit_price?: number; bed_category?: string }>;
 }
 
 export interface TransferVehicle {
@@ -241,9 +248,18 @@ export interface LogisticsBoard {
   trips: TripRecord[];
   rooms: RoomRecord[];
   room_stays?: RoomStayRecord[];
+  timeline_days?: string[];
+  guest_trip_windows?: Record<string, { check_in: string; check_out: string; nights?: number }>;
+  closed_days?: string[];
+  closed_days_by_hotel?: Record<string, string[]>;
+  stay_conflicts?: Array<{ conflict_id?: string; day?: string; room_id?: string; guest_id?: string; desc: string }>;
+  hotel_cap_conflicts?: Array<{ hotel_id: string; shortage: number; desc: string }>;
+  hotel_night_stats?: Record<string, { total_room_nights?: number }>;
+  all_hotel_names?: Record<string, string>;
   hotels_config?: HotelConfig[];
+  hotels?: HotelConfig[];
   hotel_assignments?: Record<string, string>;
-  room_prefs?: Record<string, { mode?: string; room_type_pref?: string; group_id?: string; partner_names?: string[] }>;
+  room_prefs?: Record<string, { mode?: string; room_type_pref?: string; group_id?: string; partner_ids?: string[]; partner_names?: string[] }>;
   transfers?: Array<Record<string, unknown>>;
   transfer_fleet?: TransferVehicle[];
   transfer_plans?: Record<string, {

@@ -24,6 +24,7 @@ import {
   Bus,
   Check,
   Loader2,
+  Palette,
   Plane,
   RefreshCw,
   RotateCcw,
@@ -57,6 +58,61 @@ interface WidgetPref {
 
 const LAYOUT_KEY = 'zywoo_v2_dashboard_layout_v1';
 const KPI_STYLE_KEY = 'zywoo_v2_dashboard_kpi_style';
+const PALETTE_KEY = 'zywoo_v2_dashboard_palette';
+
+interface ChartPalette {
+  id: string;
+  name: string;
+  c1: string; // 主数据（去程 / 嘉宾 / 总人数）
+  c2: string; // 次数据（返程 / 员工 / 待入住）
+  ok: string; // 达标 / 已排 / 入住中
+  warn: string; // 待处理 / 预警 / 预留
+  danger: string; // 冲突 / 超载
+  idle: string; // 空余床位 / 待排
+}
+
+const CHART_PALETTES: ChartPalette[] = [
+  {
+    id: 'aurora',
+    name: '极光靛翠',
+    c1: '#6366f1',
+    c2: '#06b6d4',
+    ok: '#10b981',
+    warn: '#f59e0b',
+    danger: '#f43f5e',
+    idle: '#475569',
+  },
+  {
+    id: 'ocean_gold',
+    name: '深海琥珀',
+    c1: '#3b82f6',
+    c2: '#f59e0b',
+    ok: '#14b8a6',
+    warn: '#fb923c',
+    danger: '#ef4444',
+    idle: '#64748b',
+  },
+  {
+    id: 'twilight',
+    name: '暮色紫青',
+    c1: '#8b5cf6',
+    c2: '#06b6d4',
+    ok: '#22c55e',
+    warn: '#f59e0b',
+    danger: '#f43f5e',
+    idle: '#52525b',
+  },
+  {
+    id: 'forest',
+    name: '翡翠暖金',
+    c1: '#10b981',
+    c2: '#eab308',
+    ok: '#0ea5e9',
+    warn: '#f97316',
+    danger: '#e11d48',
+    idle: '#4b5563',
+  },
+];
 
 const DEFAULT_LAYOUT: WidgetPref[] = [
   { id: 'kpi', label: '就绪总览', enabled: true, span: 2 },
@@ -66,17 +122,6 @@ const DEFAULT_LAYOUT: WidgetPref[] = [
   { id: 'transfers', label: '接送运力', enabled: true, span: 1, chart: 'bar' },
   { id: 'people', label: '部门与餐食', enabled: true, span: 1, chart: 'bar' },
 ];
-
-// 克制高级低饱和色板（适应纯黑与纸白双主题）
-const TONE = {
-  primary: 'var(--btn-primary-bg)',
-  muted: '#71717a',
-  sage: '#34d399',
-  sageDeep: '#10b981',
-  amber: '#f59e0b',
-  rose: '#f43f5e',
-  slate: '#52525b',
-};
 
 function loadLayout(): WidgetPref[] {
   try {
@@ -279,7 +324,7 @@ function buildRoomTimelineSeries(d: DashboardData) {
   }));
 }
 
-function buildRoomDonut(d: DashboardData) {
+function buildRoomDonut(d: DashboardData, pal: ChartPalette) {
   const timeline = d.room_timeline || [];
   let checkedIn = 0;
   let awaiting = 0;
@@ -292,10 +337,10 @@ function buildRoomDonut(d: DashboardData) {
     reserved += Number(t.reserved_beds || 0);
   }
   return [
-    { name: '入住中', value: checkedIn, color: TONE.sage },
-    { name: '待入住', value: awaiting, color: '#a1a1aa' },
-    { name: '空余床位', value: available, color: '#3f3f46' },
-    { name: '预留', value: reserved, color: TONE.amber },
+    { name: '入住中', value: checkedIn, color: pal.ok },
+    { name: '待入住', value: awaiting, color: pal.c1 },
+    { name: '空余床位', value: available, color: pal.idle },
+    { name: '预留', value: reserved, color: pal.warn },
   ].filter((x) => x.value > 0);
 }
 
@@ -313,6 +358,25 @@ export function DashboardView({
       return 'ring';
     }
   });
+  const [paletteId, setPaletteId] = React.useState<string>(() => {
+    try {
+      return localStorage.getItem(PALETTE_KEY) || 'aurora';
+    } catch {
+      return 'aurora';
+    }
+  });
+  const pal = React.useMemo(
+    () => CHART_PALETTES.find((p) => p.id === paletteId) || CHART_PALETTES[0],
+    [paletteId],
+  );
+  const selectPalette = (id: string) => {
+    setPaletteId(id);
+    try {
+      localStorage.setItem(PALETTE_KEY, id);
+    } catch {
+      // ignore
+    }
+  };
 
   const saveLayout = React.useCallback((next: WidgetPref[]) => {
     setLayout(next);
@@ -392,7 +456,7 @@ export function DashboardView({
   const kpi = d.kpi;
   const flightData = buildFlightSeries(d, flightDir);
   const transferData = buildTransferSeries(d);
-  const roomDonut = buildRoomDonut(d);
+  const roomDonut = buildRoomDonut(d, pal);
   const roomBars = buildRoomTimelineSeries(d);
   const totalRoomBeds = roomDonut.reduce((acc, cur) => acc + cur.value, 0);
   const maxDept = Math.max(1, ...(d.demographics?.top_depts || []).map((x) => x.count));
@@ -424,7 +488,7 @@ export function DashboardView({
               sub={`嘉宾 ${kpi.client_count} · 员工 ${kpi.staff_count} · VIP ${kpi.vip_count}`}
               pct={100}
               styleMode={kpiStyle}
-              accentColor={TONE.primary}
+              accentColor={pal.c1}
               onClick={() => onNavigatePage('master')}
             />
             <KpiCard
@@ -434,7 +498,7 @@ export function DashboardView({
               sub={`去缺 ${kpi.missing_trip_count} · 返缺 ${kpi.missing_dep_trip_count ?? 0}`}
               pct={tripPct}
               styleMode={kpiStyle}
-              accentColor={tripPct >= 95 ? TONE.sage : TONE.amber}
+              accentColor={tripPct >= 95 ? pal.ok : pal.warn}
               onClick={() => onNavigatePage('trips')}
             />
             <KpiCard
@@ -444,7 +508,7 @@ export function DashboardView({
               sub={`${kpi.room_assigned_count}/${kpi.needs_room_count ?? kpi.total_guests} 人 · ${totalInvRooms} 房`}
               pct={kpi.room_assigned_pct}
               styleMode={kpiStyle}
-              accentColor={kpi.room_assigned_pct >= 95 ? TONE.sage : TONE.primary}
+              accentColor={kpi.room_assigned_pct >= 95 ? pal.ok : pal.c2}
               onClick={() => onNavigatePage('rooms')}
             />
             <KpiCard
@@ -458,7 +522,7 @@ export function DashboardView({
               }
               pct={transferPct}
               styleMode={kpiStyle}
-              accentColor={transferPct >= 90 ? TONE.sage : TONE.muted}
+              accentColor={transferPct >= 90 ? pal.ok : pal.c1}
               onClick={() => onNavigatePage('transfers')}
             />
           </div>
@@ -577,8 +641,8 @@ export function DashboardView({
                     <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <RechartsTooltip content={<ChartTooltipBox unit="人次" />} />
-                    {flightDir !== 'departure' && <Bar dataKey="去程" fill={TONE.primary} radius={[4, 4, 0, 0]} maxBarSize={26} />}
-                    {flightDir !== 'arrival' && <Bar dataKey="返程" fill={TONE.muted} radius={[4, 4, 0, 0]} maxBarSize={26} />}
+                    {flightDir !== 'departure' && <Bar dataKey="去程" fill={pal.c1} radius={[4, 4, 0, 0]} maxBarSize={26} />}
+                    {flightDir !== 'arrival' && <Bar dataKey="返程" fill={pal.c2} radius={[4, 4, 0, 0]} maxBarSize={26} />}
                   </BarChart>
                 ) : kind === 'line' ? (
                   <LineChart data={flightData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
@@ -586,27 +650,27 @@ export function DashboardView({
                     <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <RechartsTooltip content={<ChartTooltipBox unit="人次" />} />
-                    {flightDir !== 'departure' && <Line type="monotone" dataKey="去程" stroke={TONE.primary} strokeWidth={2} dot={{ r: 3 }} />}
-                    {flightDir !== 'arrival' && <Line type="monotone" dataKey="返程" stroke={TONE.muted} strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />}
+                    {flightDir !== 'departure' && <Line type="monotone" dataKey="去程" stroke={pal.c1} strokeWidth={2.2} dot={{ r: 3 }} />}
+                    {flightDir !== 'arrival' && <Line type="monotone" dataKey="返程" stroke={pal.c2} strokeWidth={2.2} dot={{ r: 3 }} />}
                   </LineChart>
                 ) : (
                   <AreaChart data={flightData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
                     <defs>
-                      <linearGradient id="monoArr" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#a1a1aa" stopOpacity={0.35} />
-                        <stop offset="95%" stopColor="#a1a1aa" stopOpacity={0} />
+                      <linearGradient id="palArr" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={pal.c1} stopOpacity={0.38} />
+                        <stop offset="95%" stopColor={pal.c1} stopOpacity={0} />
                       </linearGradient>
-                      <linearGradient id="monoDep" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={TONE.sage} stopOpacity={0.28} />
-                        <stop offset="95%" stopColor={TONE.sage} stopOpacity={0} />
+                      <linearGradient id="palDep" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={pal.c2} stopOpacity={0.34} />
+                        <stop offset="95%" stopColor={pal.c2} stopOpacity={0} />
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-hairline)" vertical={false} />
                     <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <RechartsTooltip content={<ChartTooltipBox unit="人次" />} />
-                    {flightDir !== 'departure' && <Area type="monotone" dataKey="去程" stroke={TONE.primary} strokeWidth={2} fill="url(#monoArr)" />}
-                    {flightDir !== 'arrival' && <Area type="monotone" dataKey="返程" stroke={TONE.sage} strokeWidth={2} fill="url(#monoDep)" />}
+                    {flightDir !== 'departure' && <Area type="monotone" dataKey="去程" stroke={pal.c1} strokeWidth={2.2} fill="url(#palArr)" />}
+                    {flightDir !== 'arrival' && <Area type="monotone" dataKey="返程" stroke={pal.c2} strokeWidth={2.2} fill="url(#palDep)" />}
                   </AreaChart>
                 )}
               </ResponsiveContainer>
@@ -654,8 +718,8 @@ export function DashboardView({
                   <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                   <RechartsTooltip content={<ChartTooltipBox unit="床" />} />
-                  <Bar dataKey="已占" stackId="rm" fill={TONE.sage} maxBarSize={28} />
-                  <Bar dataKey="空余" stackId="rm" fill="#3f3f46" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="已占" stackId="rm" fill={pal.ok} maxBarSize={28} />
+                  <Bar dataKey="空余" stackId="rm" fill={pal.idle} radius={[4, 4, 0, 0]} maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -760,8 +824,8 @@ export function DashboardView({
                     <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <RechartsTooltip content={<ChartTooltipBox unit="人次" />} />
-                    <Area type="monotone" dataKey="已排" stroke={TONE.sage} fill={TONE.sage} fillOpacity={0.16} strokeWidth={2} />
-                    <Area type="monotone" dataKey="待排" stroke={TONE.muted} fill={TONE.muted} fillOpacity={0.14} strokeWidth={2} />
+                    <Area type="monotone" dataKey="已排" stroke={pal.ok} fill={pal.ok} fillOpacity={0.2} strokeWidth={2.2} />
+                    <Area type="monotone" dataKey="待排" stroke={pal.warn} fill={pal.warn} fillOpacity={0.16} strokeWidth={2.2} />
                   </AreaChart>
                 ) : (
                   <BarChart data={transferData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
@@ -769,9 +833,9 @@ export function DashboardView({
                     <XAxis dataKey="label" tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fill: 'var(--text-tertiary)', fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <RechartsTooltip content={<ChartTooltipBox unit="人次" />} />
-                    <Bar dataKey="已排" stackId="tf" fill={TONE.sage} maxBarSize={28} />
-                    <Bar dataKey="待排" stackId="tf" fill="#52525b" maxBarSize={28} />
-                    <Bar dataKey="冲突" stackId="tf" fill={TONE.rose} radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    <Bar dataKey="已排" stackId="tf" fill={pal.ok} maxBarSize={28} />
+                    <Bar dataKey="待排" stackId="tf" fill={pal.warn} maxBarSize={28} />
+                    <Bar dataKey="冲突" stackId="tf" fill={pal.danger} radius={[4, 4, 0, 0]} maxBarSize={28} />
                   </BarChart>
                 )}
               </ResponsiveContainer>
@@ -798,10 +862,10 @@ export function DashboardView({
             </div>
             <div className="flex items-center gap-2.5 text-[11px] text-[var(--text-tertiary)]">
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[var(--btn-primary-bg)]" />嘉宾
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: pal.c1 }} />嘉宾
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#71717a]" />员工
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: pal.c2 }} />员工
               </span>
             </div>
           </div>
@@ -819,8 +883,8 @@ export function DashboardView({
                     <span className="shrink-0 text-[var(--text-secondary)] tabular-nums">{dept.count}</span>
                   </div>
                   <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
-                    {clientW > 0 && <div className="h-full bg-[var(--btn-primary-bg)]/85" style={{ width: `${clientW}%` }} />}
-                    {staffW > 0 && <div className="h-full bg-[#71717a]/70" style={{ width: `${staffW}%` }} />}
+                    {clientW > 0 && <div className="h-full" style={{ width: `${clientW}%`, backgroundColor: pal.c1 }} />}
+                    {staffW > 0 && <div className="h-full" style={{ width: `${staffW}%`, backgroundColor: pal.c2 }} />}
                   </div>
                 </div>
               );
@@ -869,6 +933,38 @@ export function DashboardView({
             {d.project_title || '态势总览'}
           </h1>
           <div className="flex items-center gap-1.5">
+            {/* 数据图表高级配色方案切换 */}
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button size="sm" variant="secondary">
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>{pal.name}</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-[210px] p-2 space-y-1">
+                <div className="px-2 py-1 text-[11.5px] font-medium text-[var(--text-tertiary)]">图表色板</div>
+                {CHART_PALETTES.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => selectPalette(p.id)}
+                    className={cn(
+                      'flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-[12.5px] cursor-pointer transition-colors',
+                      p.id === pal.id ? 'bg-[var(--bg-active)] font-medium' : 'hover:bg-[var(--bg-hover)]',
+                    )}
+                  >
+                    <span>{p.name}</span>
+                    <span className="flex items-center gap-1">
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.c1 }} />
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.c2 }} />
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.ok }} />
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.warn }} />
+                    </span>
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
+
             <Popover>
               <PopoverTrigger asChild>
                 <Button size="sm" variant="secondary">
