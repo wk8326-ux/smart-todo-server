@@ -262,3 +262,38 @@ def test_stale_workbook_cannot_resurrect_removed_or_cancel_online_added_person(e
         assert c.execute('SELECT status FROM guests WHERE guest_id=?',(gids[0],)).fetchone()[0]=='archived'
         row=c.execute('SELECT status,attendance_status FROM guests WHERE guest_id=?',(new,)).fetchone()
         assert row['status']=='active' and row['attendance_status']!='cancelled'
+
+
+def test_business_admin_ignores_stale_allowed_hotels_and_keeps_full_master_access(tmp_path):
+    from business_policy import capabilities
+    from storage import WorkdeskStorage
+
+    st = WorkdeskStorage(tmp_path / 'data')
+    st.save_lan_access_config(
+        enabled=True,
+        accounts=[
+            {
+                'id': 'admin_stale',
+                'username': 'zhuoyuhan',
+                'display_name': '卓钰涵',
+                'role': 'admin',
+                'password': 'test-pass-1234',
+                'allowed_projects': ['tsk_1'],
+                'allowed_hotels': ['h_1', 'h_2'],
+                'permissions': {'overview': 'read', 'master': 'read', 'rooms': 'edit'},
+                'ai_access': 'read',
+            }
+        ],
+    )
+    loaded = st.get_lan_account_by_id('admin_stale')
+    assert loaded is not None
+    assert loaded['role'] == 'admin'
+    assert loaded['allowed_hotels'] == []
+    assert loaded['allowed_projects'] == []
+    assert loaded['ai_access'] == 'propose'
+    assert loaded['permissions']['master'] == 'edit'
+
+    # Even a raw in-memory admin dict carrying stale allowed_hotels retains master write capabilities
+    raw_admin = {'id': 'admin_raw', 'role': 'admin', 'allowed_hotels': ['h_1']}
+    acts = set(capabilities(raw_admin, is_admin=True)['actions'])
+    assert {'master.create', 'master.update', 'master.remove', 'master.approve'}.issubset(acts)

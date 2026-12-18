@@ -52,12 +52,12 @@ def capabilities(account: dict[str, Any], *, is_admin: bool = False) -> dict[str
                 actions.add(action)
             elif allowed is False:
                 actions.discard(action)
-    if account.get('allowed_hotels'):
+    if not legacy_admin and account.get('allowed_hotels'):
         actions.difference_update({'master.create', 'master.update', 'master.remove', 'master.approve'})
     return {
         'actions': sorted(actions), 'labels': ACTION_LABELS,
-        'projects': account.get('allowed_projects') or [],
-        'hotels': account.get('allowed_hotels') or [],
+        'projects': [] if legacy_admin else (account.get('allowed_projects') or []),
+        'hotels': [] if legacy_admin else (account.get('allowed_hotels') or []),
         'rules': ['所有住宿夜晚校验容量、同住与封账', '复杂计划及破例需人工审核', '静默仍同步数据和审计', '执行时重新校验权限与版本'],
     }
 

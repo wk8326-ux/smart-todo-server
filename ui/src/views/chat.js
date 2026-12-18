@@ -1830,6 +1830,7 @@ export function renderCollabSubView(project) {
                 <span>发起：${esc(r.proposer_name || '系统')}</span>
                 ${r.origin_module ? `<span>来源模块：${esc(MODULE_LABELS[r.origin_module] || r.origin_module)}</span>` : ''}
                 ${r.force_closed_by ? `<span>由 ${esc(r.force_closed_by)} 代结</span>` : ''}
+                ${!isPlan ? '<span class="cc-manual-note">纯文本提醒 · 需手动录入</span>' : ''}
               </div>
 
               ${impactPills.length > 0 ? `

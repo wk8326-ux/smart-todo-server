@@ -805,6 +805,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
     def _sanitize_lan_account(self, acc: dict[str, Any], *, include_hash: bool = False) -> dict[str, Any]:
         role_val = "admin" if str(acc.get("role") or "").strip().lower() == "admin" else "member"
+        system_only = bool(acc.get("system_only", False))
+        is_biz_admin = role_val == "admin" and not system_only
         raw_ai = str(acc.get("ai_access") or "").strip().lower()
         if role_val == "admin":
             ai_access = "propose"
@@ -820,18 +822,23 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             daily_limit = max(0, int(acc.get("daily_token_limit", 200000)))
         except (TypeError, ValueError):
             daily_limit = 200000
+        norm_perms = (
+            {"overview": "read", "master": "edit", "trips": "edit", "rooms": "edit", "transfers": "edit", "meals": "edit"}
+            if is_biz_admin
+            else self._normalize_lan_permissions(acc.get("permissions"))
+        )
         out: dict[str, Any] = {
             "id": str(acc.get("id") or ""),
             "username": str(acc.get("username") or "").strip(),
             "display_name": str(acc.get("display_name") or acc.get("username") or "").strip(),
             "role": role_val,
-            "system_only": bool(acc.get("system_only", False)),
-            "action_permissions": {k: v for k, v in (acc.get("action_permissions") if isinstance(acc.get("action_permissions"), dict) else {}).items() if isinstance(v, bool)},
+            "system_only": system_only,
+            "action_permissions": {} if is_biz_admin else {k: v for k, v in (acc.get("action_permissions") if isinstance(acc.get("action_permissions"), dict) else {}).items() if isinstance(v, bool)},
             "enabled": bool(acc.get("enabled", True)),
             "has_password": bool(acc.get("password_hash")),
-            "allowed_projects": [str(x).strip() for x in (acc.get("allowed_projects") or []) if str(x).strip()],
-            "permissions": self._normalize_lan_permissions(acc.get("permissions")),
-            "allowed_hotels": [str(x).strip() for x in (acc.get("allowed_hotels") or []) if str(x).strip()],
+            "allowed_projects": [] if is_biz_admin else [str(x).strip() for x in (acc.get("allowed_projects") or []) if str(x).strip()],
+            "permissions": norm_perms,
+            "allowed_hotels": [] if is_biz_admin else [str(x).strip() for x in (acc.get("allowed_hotels") or []) if str(x).strip()],
             "ai_access": ai_access,
             "daily_token_warn": daily_warn,
             "daily_token_limit": daily_limit,
@@ -901,6 +908,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
 
                     raw_role = str(raw_a.get("role") or old.get("role") or "member").strip().lower()
                     role_val = "admin" if raw_role == "admin" else "member"
+                    system_only_val = bool(raw_a.get("system_only", old.get("system_only", False)))
+                    is_biz_admin = role_val == "admin" and not system_only_val
                     raw_ai = str(raw_a.get("ai_access") if "ai_access" in raw_a else old.get("ai_access") or "").strip().lower()
                     if role_val == "admin":
                         ai_access = "propose"
@@ -923,13 +932,17 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                         "username": uname,
                         "display_name": str(raw_a.get("display_name") or uname).strip(),
                         "role": role_val,
-                        "system_only": bool(raw_a.get("system_only", old.get("system_only", False))),
-                        "action_permissions": {k: v for k, v in (raw_a.get("action_permissions", old.get("action_permissions", {})) if isinstance(raw_a.get("action_permissions", old.get("action_permissions", {})), dict) else {}).items() if isinstance(v, bool)},
+                        "system_only": system_only_val,
+                        "action_permissions": {} if is_biz_admin else {k: v for k, v in (raw_a.get("action_permissions", old.get("action_permissions", {})) if isinstance(raw_a.get("action_permissions", old.get("action_permissions", {})), dict) else {}).items() if isinstance(v, bool)},
                         "password_hash": pw_hash,
                         "enabled": bool(raw_a.get("enabled", True)),
-                        "allowed_projects": [str(x).strip() for x in (raw_a.get("allowed_projects") or []) if str(x).strip()],
-                        "permissions": self._normalize_lan_permissions(raw_a.get("permissions")),
-                        "allowed_hotels": [str(x).strip() for x in (raw_a.get("allowed_hotels") or []) if str(x).strip()],
+                        "allowed_projects": [] if is_biz_admin else [str(x).strip() for x in (raw_a.get("allowed_projects") or []) if str(x).strip()],
+                        "permissions": (
+                            {"overview": "read", "master": "edit", "trips": "edit", "rooms": "edit", "transfers": "edit", "meals": "edit"}
+                            if is_biz_admin
+                            else self._normalize_lan_permissions(raw_a.get("permissions"))
+                        ),
+                        "allowed_hotels": [] if is_biz_admin else [str(x).strip() for x in (raw_a.get("allowed_hotels") or []) if str(x).strip()],
                         "ai_access": ai_access,
                         "daily_token_warn": daily_warn,
                         "daily_token_limit": daily_limit,

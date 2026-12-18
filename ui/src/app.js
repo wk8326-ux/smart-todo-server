@@ -7871,7 +7871,7 @@ document.addEventListener('compositionstart', () => {
 document.addEventListener('compositionend', (ev) => {
   imeGuard.composing = false;
   const el = ev.target;
-  if (el && el.matches && el.matches('input[data-lg-search-id], input[data-rm2-search-id], #rm2PickerInput, #rm2PrefPartnerSearch, input[data-field="master-search"], input[data-field="meals-search"], input[data-field="transfer-search"], input[data-field="sheet-drawer-search"], input[data-field="todo-search"]')) {
+  if (el && el.matches && el.matches('input[data-lg-search-id], input[data-rm2-search-id], #rm2PickerInput, #rm2PrefPartnerSearch, input[data-field="master-search"], input[data-field="master-col-filter-search"], input[data-field="meals-search"], input[data-field="transfer-search"], input[data-field="sheet-drawer-search"], input[data-field="todo-search"], input[data-flight-cache-search]')) {
     imeGuard.pendingRender = false;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return;
@@ -7945,7 +7945,7 @@ document.addEventListener('input', (ev) => {
 
   if (field === 'todo-search') {
     state.todoSearch = el.value;
-    if (!imeGuard.composing) updateTodoListDom();
+    if (!ev.isComposing && !imeGuard.composing) updateTodoListDom();
     return;
   }
 
@@ -8937,6 +8937,7 @@ window.addEventListener('focus', () => {
       return;
     }
     if (el.matches('input[data-flight-cache-search]')) {
+      if (e.isComposing || imeGuard.composing) return;
       const rawQ = String(el.value || '');
       state.logisticsFlightCacheQuery = rawQ;
       const q = rawQ.trim().toLowerCase();

@@ -4614,11 +4614,66 @@
 }
 
 /* === Pre-bound Accommodation Constraints (Solo / Paired / Room Type Pref) === */
+.rm2-chip-head-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.rm2-chip-name-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.rm2-chip-name-main .rm2-name-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rm2-chip-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-left: 11px;
+  margin-top: 2px;
+}
 .rm2-chip-actions {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
+}
+.rm2-chip-actions.is-floating-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  padding-left: 14px;
+  background: linear-gradient(to right, transparent, var(--bg-card-hover) 28%);
+  border-radius: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.rm2-guest-chip:hover .rm2-chip-actions.is-floating-actions,
+.rm2-guest-chip:focus-within .rm2-chip-actions.is-floating-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .rm2-chip-actions.is-floating-actions {
+    position: static;
+    transform: none;
+    padding-left: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .rm2-pref-btn {
   opacity: 0;

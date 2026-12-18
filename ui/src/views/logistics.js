@@ -2129,22 +2129,25 @@ function renderRoomsV2(project, board, guestMap) {
                   const ghid = getGuestHotelId(g);
                   const hLabel = hotelNameById[ghid] || '其他酒店';
                   const lockedBy = otherHotelLocked[g.guest_id] || '';
+                  const otherPrefPillHtml = renderSinglePrefPill(g);
                   return `
                     <div class="rm2-guest-chip ${sexCls} is-other-hotel-card">
-                      <div class="rm2-name-row" style="justify-content:space-between;gap:4px;">
-                        <span style="display:flex;align-items:center;gap:4px;min-width:0;">
+                      <div class="rm2-name-row rm2-chip-head-row">
+                        <span class="rm2-chip-name-main">
                           <i class="rm2-sex-dot ${dotCls}"></i>
                           ${renderRoleBadge(g)}
                           <span class="rm2-name-txt tabular">${esc(disp)}</span>
                         </span>
-                        <span class="rm2-chip-actions">
-                          ${renderSinglePrefPill(g)}
-                          ${canEditRooms ? (lockedBy
-                            ? `<span class="lan-lock-pill" title="已在「${esc(lockedBy)}」锁房，请联系该酒店解锁">已锁</span>`
-                            : `<button type="button" class="btn-ghost-xs rm2-transfer-btn" data-action="rm2-transfer-guest-hotel" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" data-hid="${esc(activeHotelId)}" data-day="${esc(selectedDay)}" title="将 ${esc(g.name)} 调入「${esc(activeHotel?.name || '本店')}」">调入</button>`
-                          ) : ''}
-                        </span>
+                        ${canEditRooms ? `
+                          <span class="rm2-chip-actions is-floating-actions">
+                            ${lockedBy
+                              ? `<span class="lan-lock-pill" title="已在「${esc(lockedBy)}」锁房，请联系该酒店解锁">已锁</span>`
+                              : `<button type="button" class="btn-ghost-xs rm2-transfer-btn" data-action="rm2-transfer-guest-hotel" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" data-hid="${esc(activeHotelId)}" data-day="${esc(selectedDay)}" title="将 ${esc(g.name)} 调入「${esc(activeHotel?.name || '本店')}」">调入</button>`
+                            }
+                          </span>
+                        ` : ''}
                       </div>
+                      ${otherPrefPillHtml ? `<div class="rm2-chip-tags">${otherPrefPillHtml}</div>` : ''}
                       <div class="rm2-guest-dept-row">
                         <span class="rm2-guest-dept">${esc(hLabel)}${g.dept ? ` · ${esc(g.dept)}` : ''}</span>
                         ${spanTxt ? `<span class="rm2-stay-span tabular">${spanTxt}</span>` : ''}
@@ -2153,21 +2156,24 @@ function renderRoomsV2(project, board, guestMap) {
                   `;
                 }
                 const prefPillHtml = renderSinglePrefPill(g);
+                const hasHoverActions = canEditRooms && (!prefPillHtml || effectivePoolScope === 'hotel');
                 return `
                   <div class="rm2-guest-chip ${sexCls} ${g.room_pref_mode === 'solo' ? 'is-solo-chip' : ''}" draggable="${(isSelectedDayClosed || !canEditRooms) ? 'false' : 'true'}" data-rm2-drag-guest="${esc(g.guest_id)}" data-task-id="${esc(project.id)}">
-                    <div class="rm2-name-row" style="justify-content:space-between;gap:4px;">
-                      <span style="display:flex;align-items:center;gap:4px;min-width:0;">
+                    <div class="rm2-name-row rm2-chip-head-row">
+                      <span class="rm2-chip-name-main">
                         <i class="rm2-sex-dot ${dotCls}"></i>
                         ${renderRoleBadge(g)}
                         <span class="rm2-name-txt tabular">${esc(disp)}</span>
                         ${g.attendance_status === 'delayed' ? '<span class="rm2-late-tag">晚到</span>' : ''}
                       </span>
-                      <span class="rm2-chip-actions">
-                        ${prefPillHtml}
-                        ${canEditRooms ? `<button type="button" class="btn-ghost-xs rm2-pref-btn" data-action="rm2-open-pref-modal" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" title="设置同住 / 单住 / 指定房型">偏好</button>` : ''}
-                        ${(canEditRooms && effectivePoolScope === 'hotel') ? `<button type="button" class="btn-ghost-xs rm2-unassign-btn" data-action="rm2-unassign-hotel-guest" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" data-gname="${esc(g.name || '')}" title="将 ${esc(g.name || '')} 退回「未分店」池">退回</button>` : ''}
-                      </span>
+                      ${hasHoverActions ? `
+                        <span class="rm2-chip-actions is-floating-actions">
+                          ${(canEditRooms && !prefPillHtml) ? `<button type="button" class="btn-ghost-xs rm2-pref-btn" data-action="rm2-open-pref-modal" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" title="设置同住 / 单住 / 指定房型">偏好</button>` : ''}
+                          ${(canEditRooms && effectivePoolScope === 'hotel') ? `<button type="button" class="btn-ghost-xs rm2-unassign-btn" data-action="rm2-unassign-hotel-guest" data-id="${esc(project.id)}" data-gid="${esc(g.guest_id)}" data-gname="${esc(g.name || '')}" title="将 ${esc(g.name || '')} 退回「未分店」池">退回</button>` : ''}
+                        </span>
+                      ` : ''}
                     </div>
+                    ${prefPillHtml ? `<div class="rm2-chip-tags">${prefPillHtml}</div>` : ''}
                     <div class="rm2-guest-dept-row">
                       <span class="rm2-guest-dept">${esc(g.dept || '')}</span>
                       ${spanTxt ? `<span class="rm2-stay-span tabular">${spanTxt}</span>` : ''}

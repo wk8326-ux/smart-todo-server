@@ -436,16 +436,68 @@ export function createFeishuGridController(opts = {}) {
     panel.setAttribute('aria-label', `${label} 列操作`);
 
     let searchVal = '';
-    const renderBody = () => {
+    let searchComposing = false;
+    let shown = entries;
+    const canHide = colHideableSet.has(field) && typeof opts.onHideColumn === 'function';
+
+    // Build static popover shell ONCE so the search <input> is NEVER destroyed during typing / IME composition
+    panel.innerHTML = `
+      <div class="fs-pop-section fs-pop-sort-sec">
+        <button type="button" class="fs-pop-act" data-fs-sort="asc">
+          <span>升序排列</span><span class="fs-pop-hint">A → Z</span>
+        </button>
+        <button type="button" class="fs-pop-act" data-fs-sort="desc">
+          <span>降序排列</span><span class="fs-pop-hint">Z → A</span>
+        </button>
+      </div>
+      <div class="fs-pop-divider"></div>
+      <div class="fs-pop-section">
+        <div class="fs-pop-filter-head">
+          <span class="fs-pop-sec-title">按「${esc(label)}」多选筛选</span>
+          <span class="fs-pop-sec-cnt tabular" data-fs-cnt="1"></span>
+        </div>
+        <div class="fs-pop-search-wrap">
+          <input type="text" class="fs-pop-search" data-fs-search="1" value="" placeholder="搜索选项…" />
+        </div>
+        <div class="fs-pop-quick-bar">
+          <button type="button" class="fs-pop-qbtn" data-fs-q="all">全选当前</button>
+          <button type="button" class="fs-pop-qbtn" data-fs-q="clear">清空</button>
+          <button type="button" class="fs-pop-qbtn" data-fs-q="nonempty">仅非空</button>
+          <button type="button" class="fs-pop-qbtn" data-fs-q="empty">仅空白</button>
+        </div>
+        <div class="fs-pop-list" data-fs-list="1"></div>
+      </div>
+      ${canHide ? `
+        <div class="fs-pop-divider"></div>
+        <div class="fs-pop-section fs-pop-foot-sec">
+          <button type="button" class="fs-pop-act" data-fs-hide="1"><span>隐藏此列</span></button>
+        </div>
+      ` : ''}
+    `;
+
+    const listHost = panel.querySelector('[data-fs-list]');
+    const cntEl = panel.querySelector('[data-fs-cnt]');
+    const sortBtns = panel.querySelectorAll('[data-fs-sort]');
+
+    const renderDynamicParts = () => {
       const curSortDir = sortState && sortState.field === field ? sortState.dir : '';
+      sortBtns.forEach((btn) => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-fs-sort') === curSortDir);
+      });
+
       const curSet = filters.get(field); // undefined/empty => all checked visually (no active filter)
       const hasActiveFilter = Boolean(curSet && curSet.size > 0);
+      if (cntEl) {
+        cntEl.textContent = hasActiveFilter ? `已选 ${curSet.size}` : `${entries.length} 项`;
+      }
+
       const q = searchVal.trim().toLowerCase();
-      const shown = q
+      shown = q
         ? entries.filter(([v]) => (v === EMPTY_VAL ? '(空白)' : v).toLowerCase().includes(q))
         : entries;
 
-      const listHtml = shown.length === 0
+      if (!listHost) return;
+      listHost.innerHTML = shown.length === 0
         ? '<div class="fs-pop-empty">无匹配选项</div>'
         : shown.map(([v, cnt]) => {
             const disp = v === EMPTY_VAL ? '(空白)' : v;
@@ -460,93 +512,8 @@ export function createFeishuGridController(opts = {}) {
             </div>`;
           }).join('');
 
-      const canHide = colHideableSet.has(field) && typeof opts.onHideColumn === 'function';
-
-      panel.innerHTML = `
-        <div class="fs-pop-section fs-pop-sort-sec">
-          <button type="button" class="fs-pop-act ${curSortDir === 'asc' ? 'is-active' : ''}" data-fs-sort="asc">
-            <span>升序排列</span><span class="fs-pop-hint">A → Z</span>
-          </button>
-          <button type="button" class="fs-pop-act ${curSortDir === 'desc' ? 'is-active' : ''}" data-fs-sort="desc">
-            <span>降序排列</span><span class="fs-pop-hint">Z → A</span>
-          </button>
-        </div>
-        <div class="fs-pop-divider"></div>
-        <div class="fs-pop-section">
-          <div class="fs-pop-filter-head">
-            <span class="fs-pop-sec-title">按「${esc(label)}」多选筛选</span>
-            <span class="fs-pop-sec-cnt tabular">${hasActiveFilter ? `已选 ${curSet.size}` : `${entries.length} 项`}</span>
-          </div>
-          <div class="fs-pop-search-wrap">
-            <input type="text" class="fs-pop-search" data-fs-search="1" value="${esc(searchVal)}" placeholder="搜索选项…" />
-          </div>
-          <div class="fs-pop-quick-bar">
-            <button type="button" class="fs-pop-qbtn" data-fs-q="all">全选当前</button>
-            <button type="button" class="fs-pop-qbtn" data-fs-q="clear">清空</button>
-            <button type="button" class="fs-pop-qbtn" data-fs-q="nonempty">仅非空</button>
-            <button type="button" class="fs-pop-qbtn" data-fs-q="empty">仅空白</button>
-          </div>
-          <div class="fs-pop-list">${listHtml}</div>
-        </div>
-        ${canHide ? `
-          <div class="fs-pop-divider"></div>
-          <div class="fs-pop-section fs-pop-foot-sec">
-            <button type="button" class="fs-pop-act" data-fs-hide="1"><span>隐藏此列</span></button>
-          </div>
-        ` : ''}
-      `;
-
-      // Bind sort
-      panel.querySelectorAll('[data-fs-sort]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const dir = btn.getAttribute('data-fs-sort');
-          if (sortState && sortState.field === field && sortState.dir === dir) {
-            sortState = null;
-          } else {
-            sortState = { field, dir };
-          }
-          applyFiltersAndSort();
-          renderBody();
-        });
-      });
-
-      // Bind search
-      const searchInp = panel.querySelector('[data-fs-search]');
-      if (searchInp) {
-        searchInp.addEventListener('input', (e) => {
-          searchVal = e.target.value;
-          const pos = e.target.selectionStart;
-          renderBody();
-          const nextInp = panel.querySelector('[data-fs-search]');
-          if (nextInp) {
-            nextInp.focus();
-            try { nextInp.setSelectionRange(pos, pos); } catch {}
-          }
-        });
-      }
-
-      // Bind quick actions
-      panel.querySelectorAll('[data-fs-q]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const act = btn.getAttribute('data-fs-q');
-          if (act === 'clear') {
-            filters.delete(field);
-          } else if (act === 'all') {
-            filters.set(field, new Set(shown.map(([v]) => v)));
-          } else if (act === 'nonempty') {
-            const ne = entries.map(([v]) => v).filter((v) => v !== EMPTY_VAL);
-            if (ne.length) filters.set(field, new Set(ne));
-            else filters.delete(field);
-          } else if (act === 'empty') {
-            filters.set(field, new Set([EMPTY_VAL]));
-          }
-          applyFiltersAndSort();
-          renderBody();
-        });
-      });
-
       // Bind checkboxes (multi-select!)
-      panel.querySelectorAll('input[data-fs-val]').forEach((cb) => {
+      listHost.querySelectorAll('input[data-fs-val]').forEach((cb) => {
         cb.addEventListener('change', () => {
           const val = cb.getAttribute('data-fs-val');
           const next = new Set(filters.get(field) || []);
@@ -555,12 +522,12 @@ export function createFeishuGridController(opts = {}) {
           if (next.size === 0) filters.delete(field);
           else filters.set(field, next);
           applyFiltersAndSort();
-          renderBody();
+          renderDynamicParts();
         });
       });
 
       // Bind "only this value"
-      panel.querySelectorAll('[data-fs-only]').forEach((btn) => {
+      listHost.querySelectorAll('[data-fs-only]').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const val = btn.getAttribute('data-fs-only');
@@ -569,18 +536,70 @@ export function createFeishuGridController(opts = {}) {
           closeColumnPopover();
         });
       });
-
-      // Bind hide column
-      const hideBtn = panel.querySelector('[data-fs-hide]');
-      if (hideBtn && typeof opts.onHideColumn === 'function') {
-        hideBtn.addEventListener('click', () => {
-          closeColumnPopover();
-          opts.onHideColumn(field);
-        });
-      }
     };
 
-    renderBody();
+    // Bind sort once
+    sortBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dir = btn.getAttribute('data-fs-sort');
+        if (sortState && sortState.field === field && sortState.dir === dir) {
+          sortState = null;
+        } else {
+          sortState = { field, dir };
+        }
+        applyFiltersAndSort();
+        renderDynamicParts();
+      });
+    });
+
+    // Bind search once with full IME composition protection
+    const searchInp = panel.querySelector('[data-fs-search]');
+    if (searchInp) {
+      searchInp.addEventListener('compositionstart', () => {
+        searchComposing = true;
+      });
+      searchInp.addEventListener('compositionend', (e) => {
+        searchComposing = false;
+        searchVal = e.target.value;
+        renderDynamicParts();
+      });
+      searchInp.addEventListener('input', (e) => {
+        if (searchComposing || e.isComposing) return;
+        searchVal = e.target.value;
+        renderDynamicParts();
+      });
+    }
+
+    // Bind quick actions once
+    panel.querySelectorAll('[data-fs-q]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.getAttribute('data-fs-q');
+        if (act === 'clear') {
+          filters.delete(field);
+        } else if (act === 'all') {
+          filters.set(field, new Set(shown.map(([v]) => v)));
+        } else if (act === 'nonempty') {
+          const ne = entries.map(([v]) => v).filter((v) => v !== EMPTY_VAL);
+          if (ne.length) filters.set(field, new Set(ne));
+          else filters.delete(field);
+        } else if (act === 'empty') {
+          filters.set(field, new Set([EMPTY_VAL]));
+        }
+        applyFiltersAndSort();
+        renderDynamicParts();
+      });
+    });
+
+    // Bind hide column once
+    const hideBtn = panel.querySelector('[data-fs-hide]');
+    if (hideBtn && typeof opts.onHideColumn === 'function') {
+      hideBtn.addEventListener('click', () => {
+        closeColumnPopover();
+        opts.onHideColumn(field);
+      });
+    }
+
+    renderDynamicParts();
     document.body.appendChild(panel);
 
     const rect = anchorEl.getBoundingClientRect();
