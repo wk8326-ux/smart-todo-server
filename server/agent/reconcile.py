@@ -967,12 +967,12 @@ def _batch_upsert_master_guests_impl(
                 if ks in ("手机号", "手机", "手机号码", "电话", "联系电话"):
                     if vs and "*" not in vs and not extra_mobile_fb:
                         extra_mobile_fb = vs
-                    merged_extra.pop(ks, None)
+                    merged_extra[ks] = ""
                     continue
                 if ks in ("身份证号", "身份证", "证件号", "证件号码"):
                     if vs and "*" not in vs and not extra_id_fb:
                         extra_id_fb = vs
-                    merged_extra.pop(ks, None)
+                    merged_extra[ks] = ""
                     continue
                 merged_extra[ks] = vs
 

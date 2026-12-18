@@ -473,11 +473,11 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         only_available: bool = False,
         board_type: str = "departures",
         include_codeshare: bool = False,
-        limit: int = 40,
+        limit: int = 80,
         nocache: bool = False,
     ) -> dict[str, Any]:
-        """一站式查询航班与 12306 高铁/火车时刻及实时余票：
-        - 已知航班号/车次号：传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`；
+        """一站式查询航班与 12306 高铁/火车时刻及实时余票（默认最多返回 80 班，京沪等大干线一次调用即可拿全，勿重复并发查同一路线）：
+        - 已知航班号/车次号：传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（支持 'YYYY-MM-DD' 或 '12-24'/'24号'）；
         - 按起终点查全天航班：传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文城市如 '北京'/'上海'，可选 `dep_after`/`dep_before`/`carrier`）；
         - 按单机场查进出港：传 `mode='flight_airport'` + `origin` + `board_type='arrivals'|'departures'` + `trip_date`；
         - 查 12306 车次与实时余票：传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（可选 `dep_after`/`dep_before`/`train_types='G,D'`/`only_available=True`）。"""

@@ -9759,6 +9759,7 @@ class LogisticsStore:
             cur_extra = self._parse_extra_fields(existing["extra_fields_json"]) if existing else {}
             in_extra = payload.get("extra_fields")
             if isinstance(in_extra, dict):
+                non_empty_keys: list[str] = []
                 for ek, ev in in_extra.items():
                     ek_s = self._clean_extra_header(ek)
                     if not ek_s:
@@ -9766,19 +9767,26 @@ class LogisticsStore:
                     ev_s = str(ev or "").strip()
                     if ev_s:
                         cur_extra[ek_s] = ev_s
+                        non_empty_keys.append(ek_s)
                     else:
                         cur_extra.pop(ek_s, None)
-                new_keys = [self._clean_extra_header(k) for k in in_extra.keys() if self._clean_extra_header(k)]
-                if new_keys:
+                if non_empty_keys:
                     prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
                     merged_ec = [str(c).strip() for c in (prev_ec if isinstance(prev_ec, list) else []) if str(c).strip()]
                     changed_ec = False
-                    for nk in new_keys:
-                        if nk not in merged_ec:
+                    for nk in non_empty_keys:
+                        if nk not in merged_ec and nk not in ("手机号", "手机", "手机号码", "电话", "联系电话", "身份证号", "身份证", "证件号", "证件号码"):
                             merged_ec.append(nk)
                             changed_ec = True
                     if changed_ec:
                         self._save_meta_json(conn, "master_extra_columns", merged_ec)
+            # Auto-deduplicate redundant extra keys once standard mobile / id_card is populated
+            if mobile or (existing and str(existing["mobile"] or "").strip()):
+                for dup_k in ("手机号", "手机", "手机号码", "电话", "联系电话"):
+                    cur_extra.pop(dup_k, None)
+            if id_card or (existing and str(existing["id_card"] or "").strip()):
+                for dup_k in ("身份证号", "身份证", "证件号", "证件号码"):
+                    cur_extra.pop(dup_k, None)
 
             conn.execute(
                 """

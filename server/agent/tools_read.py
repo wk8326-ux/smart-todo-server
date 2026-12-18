@@ -33,6 +33,32 @@ except ImportError:  # pragma: no cover
     RunContext = Any  # type: ignore[misc,assignment]
 
 
+def _normalize_transport_date(raw: str) -> tuple[str, str]:
+    """Normalize user/LLM date strings ('', '24', '24号', '12-24', '12月24日', '2026-12-24') -> ('YYYY-MM-DD', err)."""
+    s = str(raw or "").strip()
+    now_cst = datetime.now(timezone(timedelta(hours=8)))
+    if not s:
+        return now_cst.strftime("%Y-%m-%d"), ""
+    m_full = re.match(r"^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})[日号]?$", s)
+    if m_full:
+        y, mo, d = int(m_full.group(1)), int(m_full.group(2)), int(m_full.group(3))
+    else:
+        m_md = re.match(r"^(\d{1,2})[-/.月](\d{1,2})[日号]?$", s)
+        if m_md:
+            y, mo, d = now_cst.year, int(m_md.group(1)), int(m_md.group(2))
+        else:
+            m_day = re.match(r"^(\d{1,2})[日号]?$", s)
+            if m_day:
+                y, mo, d = now_cst.year, now_cst.month, int(m_day.group(1))
+            else:
+                return "", f"日期格式需为 YYYY-MM-DD（或 12-24 / 24号），收到：{s}"
+    try:
+        dt_obj = datetime(y, mo, d)
+    except ValueError:
+        return "", f"日期无效：{s}"
+    return dt_obj.strftime("%Y-%m-%d"), ""
+
+
 def _lookup_transport_schedule_impl(
     deps: WorkdeskAgentDeps,
     transport_no: str,
@@ -42,11 +68,9 @@ def _lookup_transport_schedule_impl(
     code = str(transport_no or "").strip().upper()
     if not code:
         return {"error": "请提供具体的航班号或车次号（例如 CZ6257、G123）"}
-    dt = str(trip_date or "").strip()
-    if not dt:
-        dt = _now_as_of()[:10]
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
-        return {"error": f"日期格式需为 YYYY-MM-DD，收到：{dt}"}
+    dt, dt_err = _normalize_transport_date(trip_date)
+    if dt_err:
+        return {"error": dt_err}
 
     dedup_hit = _check_read_dedup(deps, "lookup_transport_schedule", {
         "transport_no": code, "trip_date": dt, "nocache": bool(nocache),
@@ -250,22 +274,20 @@ def _search_transport_routes_impl(
     only_available: bool = False,
     board_type: str = "departures",
     include_codeshare: bool = False,
-    limit: int = 40,
+    limit: int = 80,
     nocache: bool = False,
 ) -> dict[str, Any]:
     m_key = str(mode or "flight_route").strip().lower()
     if m_key not in {"flight_route", "flight_airport", "train_tickets"}:
         return {"ok": False, "error": f"不支持的查询模式 '{m_key}'，可选 flight_route / flight_airport / train_tickets"}
 
-    dt = str(trip_date or "").strip()
-    if not dt:
-        dt = _now_as_of()[:10]
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
-        return {"ok": False, "error": f"日期格式需为 YYYY-MM-DD，收到：{dt}"}
+    dt, dt_err = _normalize_transport_date(trip_date)
+    if dt_err:
+        return {"ok": False, "error": dt_err}
 
     orig = str(origin or "").strip()
     dest = str(destination or "").strip()
-    cap = max(1, min(int(limit or 40), 100))
+    cap = max(1, min(int(limit or 80), 120))
 
     dedup_hit = _check_read_dedup(deps, "search_transport_routes", {
         "mode": m_key,
@@ -1118,15 +1140,16 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         only_available: bool = False,
         board_type: str = "departures",
         include_codeshare: bool = False,
-        limit: int = 40,
+        limit: int = 80,
         nocache: bool = False,
     ) -> dict[str, Any]:
         """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表）。支持 4 种场景：
-        1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
+        1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，也兼容 '12-24'/'24号' 自动按当月补全，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
         2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场并过滤代码共享；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
         3. 【按单机场查进/出港航班】传 `mode='flight_airport'` + `origin`（机场或城市名如 '黑河'/'PEK'）+ `board_type='arrivals'|'departures'` + `trip_date`。
         4. 【查 12306 站到站车次与实时余票】传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（支持中文城市或站名如 '北京'/'北京南'/'上海'；可选 `dep_after`/`dep_before`、`train_types='G,D'`、`only_available=True` 仅看有余票）。
-        - 若返回的航班结果带 `is_estimated=True`，请在回复中清晰说明“因超出 3 天实时窗口，已按同星期几航季班表参考”。"""
+        - 默认最多返回 80 班（京沪等大干线一次调用即可拿全，无需重复翻页或并发重复查同一路线）。
+        - 若返回的航班结果带 `is_estimated=True`，请在回复中清晰说明“因超出 2 天实时窗口，已按同星期几航季班表参考”。"""
         if str(transport_no or "").strip() and not str(mode or "").strip():
             return _lookup_transport_schedule_impl(
                 ctx.deps,

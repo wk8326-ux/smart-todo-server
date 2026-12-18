@@ -578,7 +578,7 @@ def test_upsert_standard_contact_self_travel_and_sandbox_no_keyerror():
                     "name": "胡玉龙",
                     "dept": "公益四部",
                     "is_staff": True,
-                    "extra_fields": {"手机号": "18611168990", "身份证号": "130528199406097214", "单位全称": "测试基金会"},
+                    "extra_fields": {"手机号": "18611168990", "身份证号": "130528199406097214", "单位全称": "测试基金会", "临时标记": "待删"},
                 }
             ],
         )
@@ -593,6 +593,15 @@ def test_upsert_standard_contact_self_travel_and_sandbox_no_keyerror():
         ef_hu2 = hu2.get("extra_fields") or {}
         assert "手机号" not in ef_hu2 and "身份证号" not in ef_hu2
         assert ef_hu2.get("单位全称") == "测试基金会"
+        assert ef_hu2.get("临时标记") == "待删"
+
+        # Explicit empty string deletes existing extra_fields key cleanly
+        u_del = upsert_fn(ctx, name="胡玉龙", dept="公益四部", extra_fields={"临时标记": ""})
+        assert not u_del.get("error"), u_del
+        board3 = st.get_logistics_board(pid)
+        hu3 = next(g for g in board3["guests"] if g["name"] == "胡玉龙")
+        assert "临时标记" not in (hu3.get("extra_fields") or {})
+        assert (hu3.get("extra_fields") or {}).get("单位全称") == "测试基金会"
 
         # 4. Sandbox get_guests() never raises KeyError for guests without any trips
         out = run_fn(
@@ -716,4 +725,8 @@ def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
         assert r3["ok"] is True and r3["total_count"] == 1
         assert r3["trains"][0]["code"] == "G27"
         assert r3["trains"][0]["seats"] == {"商务座": "3", "一等座": "有", "二等座": "有"}
-        assert len(captured) == 3
+
+        # Short date formats ('24号', '12月24日') normalize automatically without error
+        r4 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date="24号", dep_after="14:00")
+        assert r4["ok"] is True and r4["date"].endswith("-24")
+        assert len(captured) == 4

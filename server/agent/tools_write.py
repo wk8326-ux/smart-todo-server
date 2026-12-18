@@ -150,7 +150,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     ) -> dict[str, Any]:
         """【仅限管理员/汇总表编辑权限】权威新增或更新汇总表人员，落库后自动向右侧「变更协同流」广播知会下游模块。
         - 标准字段直接传入：mobile（用户明文提供的手机号，严禁传含 '*' 的脱敏值）、id_card（用户明文提供的身份证号，自动推算性别）、source_note（备注）、self_travel=True（去/返程自理时自动写入 '自理' 标注，不再误报缺航班）；未提供时自动从项目参考表安全补齐。
-        - 切勿把手机号、身份证号塞进 extra_fields，请直接传标准 mobile / id_card 参数！
+        - 切勿把手机号、身份证号塞进 extra_fields，请直接传标准 mobile / id_card 参数；若要删除某个已有扩展列键，在 extra_fields 中将该键的值传为空串 "" 即可删除。
         - 多段联程请在 arr_flight/dep_flight 用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期），arr_time/dep_time 同步用 ' / ' 对应（隔夜中转如 '12-19 07:40-09:25 / 12-20 08:00-10:25'，单程跨夜如 '20:20-06:51(+1)'）；返回结果已含 guest_id/has_mobile/has_id_card/self_travel，无需写完后再额外查表核验。"""
         deps = ctx.deps
         can_master = deps.is_admin or (
@@ -238,10 +238,12 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 if ks in ("手机号", "手机", "手机号码", "电话", "联系电话"):
                     if vs and "*" not in vs and not extra_mobile_fallback:
                         extra_mobile_fallback = vs
+                    cleaned_extra[ks] = ""
                     continue
                 if ks in ("身份证号", "身份证", "证件号", "证件号码"):
                     if vs and "*" not in vs and not extra_id_fallback:
                         extra_id_fallback = vs
+                    cleaned_extra[ks] = ""
                     continue
                 cleaned_extra[ks] = vs
 
@@ -349,7 +351,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         notification_mode: str = "notify",
         project_id: str = "",
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
+        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields（将某键置为空串 "" 可删除该扩展列键）。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
         return _batch_upsert_master_guests_impl(
             ctx.deps,
             guests=guests,

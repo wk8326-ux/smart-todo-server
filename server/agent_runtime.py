@@ -733,10 +733,17 @@ def stream_workdesk_agent(
                         needs_sep_before_next_text = bool(chunks)
                         inflight_tools: dict[str, tuple[float, str, str]] = {}
                         active_agent = _WORKDESK_AGENT if deps.project_id else _EPHEMERAL_AGENT
-                        run_instructions = instructions if deps.project_id else (
-                            _EPHEMERAL_SYSTEM_PROMPT
-                            + ("\n请仔细思考并核对边界条件。" if effort == "deep" else ("\n请尽量精炼回答。" if effort == "fast" else ""))
-                        )
+                        if deps.project_id:
+                            run_instructions = instructions
+                        else:
+                            now_cst = datetime.now(timezone(timedelta(hours=8)))
+                            wd_cn = ("一", "二", "三", "四", "五", "六", "日")[now_cst.weekday()]
+                            run_instructions = (
+                                f"当前北京时间：{now_cst.strftime('%Y-%m-%d %H:%M')}（星期{wd_cn}）。"
+                                "若用户只说“24号/明天/后天/本周五”等相对日期，请直接据此换算为完整 YYYY-MM-DD 后查询，无需反问年月。\n"
+                                + _EPHEMERAL_SYSTEM_PROMPT
+                                + ("\n请仔细思考并核对边界条件。" if effort == "deep" else ("\n请尽量精炼回答。" if effort == "fast" else ""))
+                            )
                         async with active_agent.iter(
                             effective_prompt,
                             deps=deps,
