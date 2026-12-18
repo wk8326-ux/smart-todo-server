@@ -1,0 +1,418 @@
+import * as React from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Check,
+  CheckCheck,
+  GitPullRequest,
+  Loader2,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import {
+  adminApproveAllCollab,
+  createCollabRequest,
+  decideCollabRequest,
+  followupBusinessPlan,
+  listCollabRequests,
+  reviewBusinessPlan,
+  type AuthSession,
+  type CollabRequestItem,
+} from '../lib/api';
+import { cn, formatShortTime } from '../lib/utils';
+import { Badge, Button, Dialog, DialogContent, Input, useToast } from './ui/primitives';
+
+const MOD_LABELS: Record<string, string> = {
+  master: '汇总表',
+  trips: '行程',
+  transfers: '接送',
+  rooms: '住宿',
+  meals: '餐食',
+};
+
+function fmtCollabTime(val?: number | string): string {
+  if (!val) return '';
+  if (typeof val === 'number') {
+    const ms = val > 1e12 ? val : val * 1000;
+    return formatShortTime(new Date(ms).toISOString());
+  }
+  return formatShortTime(val);
+}
+
+export function CollabView({
+  projectId,
+  session,
+}: {
+  projectId: string;
+  session: AuthSession;
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [tab, setTab] = React.useState<'todo' | 'done'>('todo');
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [targetEntity, setTargetEntity] = React.useState('');
+  const [summary, setSummary] = React.useState('');
+  const [selectedMods, setSelectedMods] = React.useState<string[]>(['trips', 'transfers', 'rooms', 'meals']);
+  const [busyId, setBusyId] = React.useState('');
+  const [approvingAll, setApprovingAll] = React.useState(false);
+  const [creating, setCreating] = React.useState(false);
+
+  const reqQuery = useQuery({
+    queryKey: ['collab-requests', projectId],
+    queryFn: () => listCollabRequests(projectId),
+    staleTime: 12_000,
+  });
+
+  const allReqs = React.useMemo(() => reqQuery.data?.requests || [], [reqQuery.data]);
+  const todoReqs = React.useMemo(
+    () => allReqs.filter((r) => r.status === 'pending' || r.status === 'needs_followup'),
+    [allReqs],
+  );
+  const doneReqs = React.useMemo(
+    () => allReqs.filter((r) => r.status !== 'pending' && r.status !== 'needs_followup'),
+    [allReqs],
+  );
+  const visible = tab === 'todo' ? todoReqs : doneReqs;
+
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ['collab-requests', projectId] });
+    qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+    qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+  };
+
+  const handleReviewPlan = async (planId: string, decision: 'approve' | 'reject') => {
+    setBusyId(planId);
+    try {
+      await reviewBusinessPlan({ project_id: projectId, plan_id: planId, decision });
+      toast(decision === 'approve' ? '已审批通过并落库' : '已驳回变更计划', 'success');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '操作失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleFollowup = async (planId: string, mod: string) => {
+    setBusyId(`${planId}_${mod}`);
+    try {
+      await followupBusinessPlan({ project_id: projectId, plan_id: planId, module: mod, state: 'done' });
+      toast(`已确认「${MOD_LABELS[mod] || mod}」完成跟进`, 'success');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '跟进失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleDecideCr = async (reqId: string, mod: string, decision: 'approved' | 'rejected') => {
+    setBusyId(`${reqId}_${mod}`);
+    try {
+      await decideCollabRequest({ req_id: reqId, module: mod, decision });
+      toast(decision === 'approved' ? '已确认通过' : '已驳回', 'success');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '审批失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleApproveAll = async () => {
+    setApprovingAll(true);
+    try {
+      const res = await adminApproveAllCollab(projectId);
+      toast(
+        `一键审核完成：计划 ${res.approved_plans} 条、跟进 ${res.closed_followups} 项、提醒 ${res.closed_requests} 条`,
+        'success',
+      );
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '一键审核失败', 'error');
+    } finally {
+      setApprovingAll(false);
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetEntity.trim() || !summary.trim()) {
+      toast('请填写对象与变更内容', 'error');
+      return;
+    }
+    setCreating(true);
+    try {
+      await createCollabRequest({
+        project_id: projectId,
+        target_entity: targetEntity.trim(),
+        summary: summary.trim(),
+        affected_modules: selectedMods.length ? selectedMods : ['trips'],
+      });
+      toast('已发起协同提醒', 'success');
+      setCreateOpen(false);
+      setTargetEntity('');
+      setSummary('');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '发起失败', 'error');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const renderCard = (item: CollabRequestItem) => {
+    const isPlan = item.impact_level === 'PLAN' || Boolean(item.plan_id) || String(item.id || '').startsWith('plan_');
+    const cid = String(item.plan_id || item.req_id || item.id || '');
+    const title = item.target_entity || item.title || '协同事项';
+
+    const statusBadge =
+      item.status === 'pending'
+        ? { label: '待审批', tone: 'amber' as const }
+        : item.status === 'needs_followup'
+          ? { label: '待跟进', tone: 'blue' as const }
+          : item.status === 'rejected'
+            ? { label: '已驳回', tone: 'red' as const }
+            : { label: '已完结', tone: 'green' as const };
+
+    return (
+      <div
+        key={cid}
+        className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
+            <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">{title}</h3>
+            {!isPlan && <Badge tone="neutral">纯文本提醒 · 需手动录入</Badge>}
+          </div>
+          <span className="text-[11.5px] text-[var(--text-tertiary)] tabular-nums">
+            {item.proposer_name ? `${item.proposer_name} · ` : ''}
+            {fmtCollabTime(item.created_at)}
+          </span>
+        </div>
+
+        {item.summary && (
+          <p className="text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+            {item.summary}
+          </p>
+        )}
+
+        {/* 结构化 PLAN 审批操作 */}
+        {isPlan && item.status === 'pending' && session.is_admin && (
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busyId === cid}
+              onClick={() => handleReviewPlan(cid, 'approve')}
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>通过并落库</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busyId === cid}
+              onClick={() => handleReviewPlan(cid, 'reject')}
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>驳回</span>
+            </Button>
+          </div>
+        )}
+
+        {/* PLAN 下游板块跟进状态 */}
+        {isPlan && item.followups && Object.keys(item.followups).length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-hairline)]">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">下游跟进：</span>
+            {Object.entries(item.followups).map(([mod, st]) => {
+              const done = st === 'done' || st === 'acknowledged';
+              return (
+                <button
+                  key={mod}
+                  type="button"
+                  disabled={done || busyId === `${cid}_${mod}`}
+                  onClick={() => handleFollowup(cid, mod)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 text-[11.5px] transition-colors',
+                    done
+                      ? 'border-transparent bg-[var(--status-green-soft)] text-[var(--status-green)] cursor-default'
+                      : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer',
+                  )}
+                >
+                  {done && <Check className="h-3 w-3" />}
+                  <span>{MOD_LABELS[mod] || mod}</span>
+                  {!done && <span className="text-[10.5px] text-[var(--text-tertiary)]">点我确认</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 纯文本协同单模块审批节点 */}
+        {!isPlan && item.approvals && item.approvals.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-hairline)]">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">涉及模块：</span>
+            {item.approvals.map((ap) => {
+              const done = ap.status === 'approved' || ap.status === 'acknowledged' || ap.status === 'completed';
+              return (
+                <div
+                  key={ap.module}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-0.5 text-[12px]',
+                    done
+                      ? 'border-transparent bg-[var(--status-green-soft)] text-[var(--status-green)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-primary)]',
+                  )}
+                >
+                  {done && <Check className="h-3 w-3" />}
+                  <span>{MOD_LABELS[ap.module] || ap.module}</span>
+                  {!done && (
+                    <button
+                      type="button"
+                      disabled={busyId === `${cid}_${ap.module}`}
+                      onClick={() => handleDecideCr(cid, ap.module, 'approved')}
+                      className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      确认
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
+        <div className="inline-flex rounded-[7px] bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
+          <button
+            type="button"
+            onClick={() => setTab('todo')}
+            className={cn(
+              'rounded-[5px] px-3 py-1 text-[12.5px] transition-colors cursor-pointer tabular-nums',
+              tab === 'todo'
+                ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            待处理 ({todoReqs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('done')}
+            className={cn(
+              'rounded-[5px] px-3 py-1 text-[12.5px] transition-colors cursor-pointer tabular-nums',
+              tab === 'done'
+                ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            已完结 ({doneReqs.length})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => reqQuery.refetch()} disabled={reqQuery.isFetching}>
+            <RefreshCw className={cn('h-3.5 w-3.5', reqQuery.isFetching && 'animate-spin')} />
+          </Button>
+          {session.is_admin && todoReqs.length > 0 && (
+            <Button size="sm" variant="secondary" disabled={approvingAll} onClick={handleApproveAll}>
+              {approvingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCheck className="h-3.5 w-3.5" />}
+              <span>一键全审</span>
+            </Button>
+          )}
+          <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>发起协同</span>
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 py-5">
+        <div className="mx-auto max-w-[820px] space-y-3">
+          {reqQuery.isLoading ? (
+            <div className="flex items-center justify-center py-20 gap-2 text-[13px] text-[var(--text-tertiary)]">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>正在加载协同变更流…</span>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <GitPullRequest className="h-8 w-8 text-[var(--text-tertiary)] opacity-50 mb-2" />
+              <div className="text-[13.5px] text-[var(--text-secondary)]">
+                {tab === 'todo' ? '当前没有待处理的协同变更' : '暂无已完结的历史记录'}
+              </div>
+            </div>
+          ) : (
+            visible.map(renderCard)
+          )}
+        </div>
+      </div>
+
+      {/* 发起协同弹窗 */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent title="发起协同提醒" className="w-[min(92vw,480px)]">
+          <form onSubmit={handleCreate} className="p-5 space-y-4">
+            <div className="space-y-1">
+              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">涉及人员 / 对象 *</label>
+              <Input
+                autoFocus
+                value={targetEntity}
+                onChange={(e) => setTargetEntity(e.target.value)}
+                placeholder="例如：张三（去程改签）"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">变更内容说明 *</label>
+              <textarea
+                value={summary}
+                onChange={(e) => setSummary(e.target.value)}
+                rows={4}
+                placeholder="详细说明变动信息与需要下游配合的事项…"
+                className="w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] p-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-[12px] font-medium text-[var(--text-secondary)]">通知板块</label>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(MOD_LABELS).map(([k, lbl]) => {
+                  const on = selectedMods.includes(k);
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() =>
+                        setSelectedMods((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]))
+                      }
+                      className={cn(
+                        'rounded-[6px] border px-2.5 py-1 text-[12px] cursor-pointer transition-colors',
+                        on
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                          : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                      )}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="ghost" onClick={() => setCreateOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" disabled={creating}>
+                {creating ? '提交中…' : '提交协同'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

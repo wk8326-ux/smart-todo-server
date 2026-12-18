@@ -16,7 +16,11 @@ export interface AuthSession {
   server_mode: boolean;
   is_admin: boolean;
   account: AccountInfo | null;
-  capabilities?: Record<string, unknown>;
+  capabilities?: {
+    actions?: string[];
+    modules?: string[];
+    [key: string]: unknown;
+  };
 }
 
 export interface ProjectItem {
@@ -81,6 +85,8 @@ export interface ChatAttachment {
   stage_path: string;
   stage_id?: string;
   size?: number;
+  preview_url?: string;
+  is_image?: boolean;
 }
 
 export interface ChatToolCallCard {
@@ -126,6 +132,162 @@ export interface MessagesResponse {
   ok: boolean;
   thread: ChatThread;
   messages: ChatMessage[];
+}
+
+/* ========== 业务板块数据结构（阶段 2） ========== */
+export interface GuestRecord {
+  guest_id: string;
+  name: string;
+  dept?: string;
+  department?: string;
+  gender?: string;
+  mobile?: string;
+  id_card?: string;
+  is_staff?: number | boolean;
+  vip_level?: string;
+  role?: string;
+  title?: string;
+  inviter?: string;
+  diet?: string;
+  dietary?: string;
+  note?: string;
+  source_note?: string;
+  attendance_status?: string;
+  status?: string;
+  arr_date?: string;
+  arr_flight?: string;
+  arr_time?: string;
+  arr_route?: string;
+  dep_date?: string;
+  dep_flight?: string;
+  dep_time?: string;
+  dep_route?: string;
+  extra_fields?: Record<string, unknown>;
+  extra_json?: string;
+  archived_at?: string;
+  archive_reason?: string;
+  updated_at?: string;
+}
+
+export interface TripRecord {
+  trip_id?: string;
+  guest_id: string;
+  direction: 'arrival' | 'departure' | string;
+  trip_date?: string;
+  transport_no?: string;
+  trip_time?: string;
+  eta?: string;
+  route?: string;
+  terminal?: string;
+  remark?: string;
+  review_state?: string;
+  status?: string;
+}
+
+export interface RoomRecord {
+  room_id: string;
+  hotel_id?: string;
+  hotel_name?: string;
+  room_no?: string;
+  room_type?: string;
+  slots?: Array<{ type?: string; guest_id?: string }>;
+}
+
+export interface RoomStayRecord {
+  stay_id?: string;
+  room_id: string;
+  guest_id: string;
+  check_in?: string;
+  check_out?: string;
+  status?: string;
+}
+
+export interface LogisticsBoard {
+  guests: GuestRecord[];
+  trips: TripRecord[];
+  rooms: RoomRecord[];
+  room_stays?: RoomStayRecord[];
+  hotels_config?: Array<{ id?: string; hotel_id?: string; name?: string; hotel_name?: string }>;
+  transfers?: Array<Record<string, unknown>>;
+  transfer_assigned_gids?: { arrival?: string[]; departure?: string[] };
+  meals?: Array<Record<string, unknown>>;
+  conflicts?: Array<{ target_id?: string; desc?: string; severity?: string; kind?: string }>;
+  counts?: Record<string, number>;
+  extra_columns?: Array<{ key?: string; label?: string }>;
+}
+
+export interface DashboardData {
+  ok: boolean;
+  project_id: string;
+  project_title: string;
+  generated_at: number;
+  warning?: string;
+  kpi: {
+    total_guests: number;
+    staff_count: number;
+    client_count: number;
+    vip_count: number;
+    trip_ready_count: number;
+    trip_ready_pct: number;
+    missing_trip_count: number;
+    room_assigned_count: number;
+    hotel_assigned_count: number;
+    room_assigned_pct: number;
+    unassigned_room_count: number;
+    transfer_assigned_count: number;
+    meal_assigned_count: number;
+    diet_special_count: number;
+    pending_collab_count: number;
+    conflicts_count: number;
+  };
+  demographics: {
+    role_split: Array<{ label: string; count: number; pct: number }>;
+    gender_split: Array<{ label: string; count: number; pct: number }>;
+    top_depts: Array<{ name: string; count: number; staff?: number; pct?: number }>;
+    vip_list: Array<{ name: string; dept?: string; role?: string; arr_flight?: string; hotel?: string }>;
+  };
+  arrival_peaks?: Array<{ hour?: string; label?: string; count: number; guests?: string[] }>;
+  flight_groups?: Array<{ code: string; date: string; time: string; count: number; guests?: string[] }>;
+  hotels?: Array<{
+    name: string;
+    guests: number;
+    rooms: number;
+    assigned_people?: number;
+    pending_people?: number;
+    inventory_rooms?: number;
+    occupied_rooms?: number;
+    occupancy_day?: string;
+    pct?: number | null;
+  }>;
+  diet_summary?: Array<{ note: string; count: number; guests?: string[] }>;
+}
+
+export interface CollabApproval {
+  module: string;
+  status: string;
+  approver_name?: string;
+  note?: string;
+  decided_at?: number | string;
+}
+
+export interface CollabRequestItem {
+  req_id?: string;
+  id?: string;
+  plan_id?: string;
+  project_id?: string;
+  target_entity?: string;
+  title?: string;
+  summary?: string;
+  impact_level?: string;
+  status: string;
+  proposer_name?: string;
+  created_at?: number | string;
+  affected_modules?: string[];
+  approvals?: CollabApproval[];
+  requires_review?: boolean;
+  kind?: string;
+  diffs?: Array<Record<string, unknown>>;
+  followups?: Record<string, string>;
 }
 
 export class ApiError extends Error {
@@ -204,6 +366,151 @@ export async function getAppSnapshot(): Promise<AppSnapshot> {
   return callAppTool<AppSnapshot>('app_get_state', {});
 }
 
+export async function getLogisticsBoard(projectId: string): Promise<LogisticsBoard> {
+  const res = await callAppTool<{ logistics_board?: LogisticsBoard } & LogisticsBoard>('app_get_logistics_board', {
+    task_id: projectId,
+  });
+  return (res.logistics_board || res) as LogisticsBoard;
+}
+
+export async function getProjectDashboard(projectId: string): Promise<DashboardData> {
+  return fetchJson<DashboardData>(`/api/project/dashboard?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export async function upsertMasterGuest(
+  projectId: string,
+  guest: Record<string, unknown>,
+  confirmed = true,
+): Promise<{ ok: boolean; needs_review?: boolean; logistics_board?: LogisticsBoard }> {
+  return fetchJson('/api/master/guest/upsert', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, guest, confirmed }),
+  });
+}
+
+export async function removeMasterGuests(
+  projectId: string,
+  guestIds: string[],
+  confirmed = true,
+): Promise<{ ok: boolean; needs_review?: boolean; logistics_board?: LogisticsBoard }> {
+  return fetchJson('/api/master/guest/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, guest_ids: guestIds, confirmed }),
+  });
+}
+
+export async function listArchivedGuests(projectId: string): Promise<{ ok: boolean; guests: GuestRecord[] }> {
+  return fetchJson(`/api/master/guests/archived?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export async function restoreArchivedGuest(
+  projectId: string,
+  guestId: string,
+): Promise<{ ok: boolean; logistics_board?: LogisticsBoard }> {
+  return fetchJson('/api/master/guest/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, guest_id: guestId }),
+  });
+}
+
+export async function updateTripCell(
+  projectId: string,
+  payload: Record<string, unknown>,
+): Promise<{ needs_review?: boolean; logistics_board?: LogisticsBoard }> {
+  return callAppTool('app_human_update_logistics', {
+    task_id: projectId,
+    kind: 'trips',
+    items: [payload],
+  });
+}
+
+export async function syncTripsFromMaster(projectId: string): Promise<Record<string, unknown>> {
+  return callAppTool('app_sync_trips_from_master', { task_id: projectId });
+}
+
+export async function listCollabRequests(projectId: string): Promise<{ ok: boolean; requests: CollabRequestItem[] }> {
+  return fetchJson(`/api/collab/requests?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export async function createCollabRequest(payload: {
+  project_id: string;
+  target_entity: string;
+  summary: string;
+  affected_modules: string[];
+}): Promise<{ ok: boolean; request: CollabRequestItem }> {
+  return fetchJson('/api/collab/requests', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function decideCollabRequest(payload: {
+  req_id: string;
+  module: string;
+  decision: 'approved' | 'rejected' | 'acknowledged';
+  note?: string;
+}): Promise<{ ok: boolean; request: CollabRequestItem }> {
+  return fetchJson('/api/collab/requests/decide', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reviewBusinessPlan(payload: {
+  project_id: string;
+  plan_id: string;
+  decision: 'approve' | 'reject';
+}): Promise<{ ok: boolean; plan: Record<string, unknown> }> {
+  return fetchJson('/api/business/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function followupBusinessPlan(payload: {
+  project_id: string;
+  plan_id: string;
+  module: string;
+  state: 'done' | 'acknowledged';
+}): Promise<{ ok: boolean }> {
+  return fetchJson('/api/business/followup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function adminApproveAllCollab(projectId: string): Promise<{
+  ok: boolean;
+  approved_plans: number;
+  closed_followups: number;
+  closed_requests: number;
+}> {
+  return fetchJson('/api/collab/admin_approve_all', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId }),
+  });
+}
+
+export function exportMasterExcelUrl(projectId: string, columns?: string[]): string {
+  const qs = new URLSearchParams({ project_id: projectId, task_id: projectId });
+  if (columns && columns.length > 0) qs.set('columns', columns.join(','));
+  return `/api/download/master?${qs.toString()}`;
+}
+
+export function exportLogisticsExcelUrl(projectId: string, kind: 'trips' | 'rooms' | 'transfers' | 'meals' | 'all'): string {
+  const qs = new URLSearchParams({ task_id: projectId, project_id: projectId, kind });
+  return `/api/download/export?${qs.toString()}`;
+}
+
+/* ========== AI 对话接口 ========== */
 export async function listChatThreads(params?: {
   scope?: string;
   project_id?: string;
@@ -281,11 +588,14 @@ export async function uploadStageFile(file: File, taskId = ''): Promise<ChatAtta
   if (!resp.ok || !data?.ok) {
     throw new ApiError(data?.error || `上传失败 (${resp.status})`, resp.status);
   }
+  const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
   return {
     name: file.name,
     stage_path: String(data.path || data.staged_file?.stage_path || ''),
     stage_id: String(data.stage_id || data.staged_file?.stage_id || ''),
     size: file.size,
+    is_image: isImg,
+    preview_url: isImg ? URL.createObjectURL(file) : undefined,
   };
 }
 

@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2 } from 'lucide-react';
+import {
+  FolderKanban,
+  Loader2,
+  Menu,
+  PanelLeftOpen,
+  Sparkles,
+} from 'lucide-react';
 import {
   deleteChatThread,
   downloadTraceUrl,
@@ -12,15 +18,29 @@ import {
   updateChatThread,
   type ChatThread,
 } from './lib/api';
+import { cn } from './lib/utils';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { CollabView } from './components/CollabView';
+import { DashboardView, type ProjectSubPage } from './components/DashboardView';
 import { LoginView } from './components/LoginView';
+import { MasterTableView } from './components/MasterTableView';
 import { SettingsDialog } from './components/SettingsDialog';
-import { Sidebar } from './components/Sidebar';
-import { ToastProvider, TooltipProvider, useToast } from './components/ui/primitives';
+import { Sidebar, type ActiveViewState } from './components/Sidebar';
+import { TripsView } from './components/TripsView';
+import { ToastProvider, Tooltip, TooltipProvider, useToast } from './components/ui/primitives';
 
 const THEME_KEY = 'zywoo_v2_theme';
 const SIDEBAR_COLLAPSED_KEY = 'zywoo_v2_sidebar_collapsed';
 const ACTIVE_THREAD_KEY = 'zywoo_v2_active_thread';
+const ACTIVE_VIEW_KEY = 'zywoo_v2_active_view';
+const AI_DRAWER_OPEN_KEY = 'zywoo_v2_ai_drawer_open';
+
+const PAGE_LABELS: Record<ProjectSubPage, string> = {
+  dashboard: '态势总览',
+  master: '人员总表',
+  trips: '行程航班',
+  collab: '协同变更流',
+};
 
 function getInitialTheme(): 'light' | 'dark' {
   try {
@@ -30,6 +50,21 @@ function getInitialTheme(): 'light' | 'dark' {
     // ignore
   }
   return 'light';
+}
+
+function getInitialView(): ActiveViewState {
+  try {
+    const raw = localStorage.getItem(ACTIVE_VIEW_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.kind === 'project_page' && parsed.projectId && parsed.page) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { kind: 'chat' };
 }
 
 function WorkbenchApp() {
@@ -47,6 +82,15 @@ function WorkbenchApp() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
 
+  const [activeView, setActiveViewState] = React.useState<ActiveViewState>(getInitialView);
+  const [aiDrawerOpen, setAiDrawerOpenState] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AI_DRAWER_OPEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
   const [activeThreadId, setActiveThreadId] = React.useState<string>(() => {
     try {
       return localStorage.getItem(ACTIVE_THREAD_KEY) || '';
@@ -58,6 +102,26 @@ function WorkbenchApp() {
     scope: 'ephemeral',
     projectId: '',
   });
+  // 右侧同屏抽屉按项目记忆独立会话
+  const [drawerThreadByProject, setDrawerThreadByProject] = React.useState<Record<string, string>>({});
+
+  const setActiveView = React.useCallback((next: ActiveViewState) => {
+    setActiveViewState(next);
+    try {
+      localStorage.setItem(ACTIVE_VIEW_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setAiDrawerOpen = React.useCallback((next: boolean) => {
+    setAiDrawerOpenState(next);
+    try {
+      localStorage.setItem(AI_DRAWER_OPEN_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const setTheme = React.useCallback((next: 'light' | 'dark') => {
     setThemeState(next);
@@ -118,12 +182,22 @@ function WorkbenchApp() {
 
   const threads = React.useMemo(() => threadsQuery.data?.threads || [], [threadsQuery.data]);
 
+  // 验证持久化的项目视图依然有效
+  React.useEffect(() => {
+    if (
+      snapshotQuery.isSuccess &&
+      activeView.kind === 'project_page' &&
+      !projects.some((p) => p.id === activeView.projectId)
+    ) {
+      setActiveView({ kind: 'chat' });
+    }
+  }, [snapshotQuery.isSuccess, activeView, projects, setActiveView]);
+
   const activeThread = React.useMemo(
     () => threads.find((t) => t.thread_id === activeThreadId) || null,
     [threads, activeThreadId],
   );
 
-  // 若本地记住的会话已不存在，自动清空选中进入新对话空态
   React.useEffect(() => {
     if (threadsQuery.isSuccess && activeThreadId && !threads.some((t) => t.thread_id === activeThreadId)) {
       setActiveThreadId('');
@@ -135,16 +209,41 @@ function WorkbenchApp() {
     }
   }, [threadsQuery.isSuccess, activeThreadId, threads]);
 
-  // 4. 当前会话消息列表
+  // 同屏抽屉绑定的项目与会话
+  const currentProjectId = activeView.kind === 'project_page' ? activeView.projectId : '';
+  const currentProject = React.useMemo(
+    () => projects.find((p) => p.id === currentProjectId) || null,
+    [projects, currentProjectId],
+  );
+  const currentProjectThreads = React.useMemo(
+    () => threads.filter((t) => t.scope === 'project' && t.project_id === currentProjectId && !t.archived),
+    [threads, currentProjectId],
+  );
+  const drawerThreadId = currentProjectId ? drawerThreadByProject[currentProjectId] || '' : '';
+  const drawerThread = React.useMemo(
+    () => currentProjectThreads.find((t) => t.thread_id === drawerThreadId) || null,
+    [currentProjectThreads, drawerThreadId],
+  );
+
+  // 4. 全屏对话消息
   const messagesQuery = useQuery({
     queryKey: ['chat-messages', activeThreadId],
     queryFn: () => listChatMessages(activeThreadId),
-    enabled: authenticated && Boolean(activeThreadId),
+    enabled: authenticated && activeView.kind === 'chat' && Boolean(activeThreadId),
+    staleTime: 10_000,
+  });
+
+  // 5. 同屏抽屉对话消息
+  const drawerMessagesQuery = useQuery({
+    queryKey: ['chat-messages', drawerThreadId],
+    queryFn: () => listChatMessages(drawerThreadId),
+    enabled: authenticated && activeView.kind === 'project_page' && aiDrawerOpen && Boolean(drawerThreadId),
     staleTime: 10_000,
   });
 
   const handleSelectThread = (t: ChatThread) => {
     setActiveThreadId(t.thread_id);
+    setActiveView({ kind: 'chat' });
     try {
       localStorage.setItem(ACTIVE_THREAD_KEY, t.thread_id);
     } catch {
@@ -155,6 +254,7 @@ function WorkbenchApp() {
   const handleStartNewChat = (scope: 'project' | 'ephemeral', projectId = '') => {
     setActiveThreadId('');
     setDraftScope({ scope, projectId });
+    setActiveView({ kind: 'chat' });
     try {
       localStorage.removeItem(ACTIVE_THREAD_KEY);
     } catch {
@@ -200,6 +300,15 @@ function WorkbenchApp() {
     }
   };
 
+  const handleProjectDataMutated = React.useCallback(
+    (pid: string) => {
+      qc.invalidateQueries({ queryKey: ['logistics-board', pid] });
+      qc.invalidateQueries({ queryKey: ['project-dashboard', pid] });
+      qc.invalidateQueries({ queryKey: ['collab-requests', pid] });
+    },
+    [qc],
+  );
+
   const handleLogout = async () => {
     try {
       await logout();
@@ -237,6 +346,7 @@ function WorkbenchApp() {
         session={authQuery.data}
         projects={projects}
         threads={threads}
+        activeView={activeView}
         activeThreadId={activeThreadId}
         draftScope={draftScope}
         collapsed={sidebarCollapsed}
@@ -245,6 +355,7 @@ function WorkbenchApp() {
         onToggleCollapse={toggleSidebarCollapse}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+        onSelectProjectPage={(projectId, page) => setActiveView({ kind: 'project_page', projectId, page })}
         onSelectThread={handleSelectThread}
         onStartNewChat={handleStartNewChat}
         onRenameThread={handleRenameThread}
@@ -257,36 +368,157 @@ function WorkbenchApp() {
         onLogout={handleLogout}
       />
 
-      <ChatWorkspace
-        session={authQuery.data}
-        projects={projects}
-        activeThread={activeThread}
-        draftScope={draftScope}
-        messages={activeThreadId ? messagesQuery.data?.messages || [] : []}
-        loadingMessages={Boolean(activeThreadId) && messagesQuery.isLoading}
-        modelOptions={threadsQuery.data?.model_options || []}
-        defaultModel={threadsQuery.data?.default_model || ''}
-        apiConfigured={threadsQuery.data?.api_configured ?? true}
-        sidebarCollapsed={sidebarCollapsed}
-        onExpandSidebar={toggleSidebarCollapse}
-        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-        onThreadCreatedOrUpdated={(thr) => {
-          if (thr.thread_id && thr.thread_id !== activeThreadId) {
-            setActiveThreadId(thr.thread_id);
-            try {
-              localStorage.setItem(ACTIVE_THREAD_KEY, thr.thread_id);
-            } catch {
-              // ignore
+      {activeView.kind === 'chat' ? (
+        <ChatWorkspace
+          session={authQuery.data}
+          projects={projects}
+          activeThread={activeThread}
+          draftScope={draftScope}
+          messages={activeThreadId ? messagesQuery.data?.messages || [] : []}
+          loadingMessages={Boolean(activeThreadId) && messagesQuery.isLoading}
+          modelOptions={threadsQuery.data?.model_options || []}
+          defaultModel={threadsQuery.data?.default_model || ''}
+          apiConfigured={threadsQuery.data?.api_configured ?? true}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={toggleSidebarCollapse}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onThreadCreatedOrUpdated={(thr) => {
+            if (thr.thread_id && thr.thread_id !== activeThreadId) {
+              setActiveThreadId(thr.thread_id);
+              try {
+                localStorage.setItem(ACTIVE_THREAD_KEY, thr.thread_id);
+              } catch {
+                // ignore
+              }
             }
-          }
-          qc.invalidateQueries({ queryKey: ['chat-threads'] });
-        }}
-        onMessagesChanged={(tid) => {
-          qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
-          qc.invalidateQueries({ queryKey: ['chat-threads'] });
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+            qc.invalidateQueries({ queryKey: ['chat-threads'] });
+          }}
+          onMessagesChanged={(tid) => {
+            qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
+            qc.invalidateQueries({ queryKey: ['chat-threads'] });
+          }}
+          onProjectDataMutated={handleProjectDataMutated}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      ) : (
+        /* 项目业务页面 + 右侧 AI 同屏联动抽屉 */
+        <div className="flex min-w-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* 统一 44px Notion 业务面包屑顶栏 */}
+            <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  aria-label="打开菜单"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
+                >
+                  <Menu className="h-4 w-4" />
+                </button>
+
+                {sidebarCollapsed && (
+                  <Tooltip content="展开侧边栏" side="bottom">
+                    <button
+                      type="button"
+                      onClick={toggleSidebarCollapse}
+                      aria-label="展开侧边栏"
+                      className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <PanelLeftOpen className="h-4 w-4" />
+                    </button>
+                  </Tooltip>
+                )}
+
+                <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+                  <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                    <FolderKanban className="h-3.5 w-3.5 opacity-75" />
+                    <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
+                  </span>
+                  <span className="text-[var(--text-tertiary)]">/</span>
+                  <span className="truncate font-medium text-[var(--text-primary)]">
+                    {PAGE_LABELS[activeView.page]}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer',
+                    aiDrawerOpen
+                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                  )}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>AI 同屏助手</span>
+                </button>
+              </div>
+            </header>
+
+            {activeView.page === 'dashboard' && (
+              <DashboardView
+                projectId={activeView.projectId}
+                onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
+              />
+            )}
+            {activeView.page === 'master' && (
+              <MasterTableView projectId={activeView.projectId} session={authQuery.data} />
+            )}
+            {activeView.page === 'trips' && (
+              <TripsView projectId={activeView.projectId} session={authQuery.data} />
+            )}
+            {activeView.page === 'collab' && (
+              <CollabView projectId={activeView.projectId} session={authQuery.data} />
+            )}
+          </div>
+
+          {/* 右侧 AI 同屏联动侧边栏（桌面端并排分屏，移动端全屏浮层） */}
+          {aiDrawerOpen && (
+            <div className="fixed inset-0 z-40 flex justify-end bg-black/25 lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:bg-transparent lg:border-l lg:border-[var(--border-hairline)]">
+              <div className="h-full w-[min(92vw,420px)] lg:w-full bg-[var(--bg-canvas)] shadow-2xl lg:shadow-none">
+                <ChatWorkspace
+                  drawerMode
+                  session={authQuery.data}
+                  projects={projects}
+                  activeThread={drawerThread}
+                  draftScope={{ scope: 'project', projectId: activeView.projectId }}
+                  messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
+                  loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
+                  modelOptions={threadsQuery.data?.model_options || []}
+                  defaultModel={threadsQuery.data?.default_model || ''}
+                  apiConfigured={threadsQuery.data?.api_configured ?? true}
+                  sidebarCollapsed={sidebarCollapsed}
+                  drawerThreads={currentProjectThreads}
+                  onCloseDrawer={() => setAiDrawerOpen(false)}
+                  onSelectDrawerThread={(thr) =>
+                    setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }))
+                  }
+                  onNewDrawerThread={() =>
+                    setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: '' }))
+                  }
+                  onExpandSidebar={toggleSidebarCollapse}
+                  onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                  onThreadCreatedOrUpdated={(thr) => {
+                    if (thr.thread_id) {
+                      setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }));
+                    }
+                    qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                  }}
+                  onMessagesChanged={(tid) => {
+                    qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
+                    qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                  }}
+                  onProjectDataMutated={handleProjectDataMutated}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {authQuery.data.is_admin && (
         <SettingsDialog

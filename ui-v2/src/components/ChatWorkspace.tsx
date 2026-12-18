@@ -13,6 +13,7 @@ import {
   Menu,
   PanelLeftOpen,
   Paperclip,
+  Plus,
   RotateCcw,
   Sparkles,
   Square,
@@ -49,10 +50,16 @@ interface ChatWorkspaceProps {
   defaultModel: string;
   apiConfigured: boolean;
   sidebarCollapsed: boolean;
+  drawerMode?: boolean;
+  drawerThreads?: ChatThread[];
+  onCloseDrawer?: () => void;
+  onSelectDrawerThread?: (thread: ChatThread) => void;
+  onNewDrawerThread?: () => void;
   onExpandSidebar: () => void;
   onOpenMobileSidebar: () => void;
   onThreadCreatedOrUpdated: (thread: ChatThread) => void;
   onMessagesChanged: (threadId: string) => void;
+  onProjectDataMutated?: (projectId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -70,12 +77,21 @@ interface DownloadFileInfo {
   rows: number;
 }
 
-const COMPOSER_HEIGHT_KEY = 'zywoo_v2_composer_height';
+const COMPOSER_HEIGHT_KEY = 'zywoo_v2_composer_manual_height';
 const EFFORT_OPTIONS = [
   { value: 'fast', label: '极速' },
   { value: 'balanced', label: '均衡' },
   { value: 'deep', label: '深度' },
 ];
+
+const WRITE_TOOL_NAMES = new Set([
+  'batch_upsert_master_guests',
+  'remove_master_guest_tool',
+  'apply_reconcile_job',
+  'set_guest_room_preferences',
+  'propose_change_request',
+  'record_field_report',
+]);
 
 function extractDownloads(msg: ChatMessage): DownloadFileInfo[] {
   const out: DownloadFileInfo[] = [];
@@ -93,7 +109,6 @@ function extractDownloads(msg: ChatMessage): DownloadFileInfo[] {
           rows: Number(res.row_count || 0),
         });
       }
-      // run_data_script 可能返回 files 列表
       if (Array.isArray(res.files)) {
         for (const f of res.files as Array<Record<string, unknown>>) {
           const fu = typeof f?.download_url === 'string' ? f.download_url : '';
@@ -190,7 +205,7 @@ function ToolCallsFold({ toolCalls }: { toolCalls: ChatToolCallCard[] }) {
               <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
             )}
             <Wrench className="h-3 w-3 shrink-0 opacity-65" />
-            <span className="font-medium tabular-nums">已调用 {totalCount} 次工具</span>
+            <span className="font-medium tabular-nums shrink-0">已调用 {totalCount} 次工具</span>
             <span className="min-w-0 flex-1 truncate text-[var(--text-tertiary)]">
               {previewNames}
               {grouped.length > 3 ? ' …' : ''}
@@ -255,10 +270,16 @@ export function ChatWorkspace({
   defaultModel,
   apiConfigured,
   sidebarCollapsed,
+  drawerMode = false,
+  drawerThreads = [],
+  onCloseDrawer,
+  onSelectDrawerThread,
+  onNewDrawerThread,
   onExpandSidebar,
   onOpenMobileSidebar,
   onThreadCreatedOrUpdated,
   onMessagesChanged,
+  onProjectDataMutated,
   onOpenSettings,
 }: ChatWorkspaceProps) {
   const { toast } = useToast();
@@ -269,6 +290,17 @@ export function ChatWorkspace({
   const [dragOver, setDragOver] = React.useState(false);
   const [selectedModel, setSelectedModel] = React.useState(defaultModel || '');
   const [selectedEffort, setSelectedEffort] = React.useState('balanced');
+
+  // 顶部直观拖拽调高（null 表示自动随文字高度伸缩）
+  const [manualHeight, setManualHeight] = React.useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(COMPOSER_HEIGHT_KEY) || 0);
+      return saved >= 60 && saved <= 360 ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [resizingComposer, setResizingComposer] = React.useState(false);
 
   // 流式状态
   const [streaming, setStreaming] = React.useState(false);
@@ -285,7 +317,6 @@ export function ChatWorkspace({
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const liveToolIdRef = React.useRef(1);
 
-  // 同步当前会话的模型与思考深度
   React.useEffect(() => {
     if (activeThread) {
       setSelectedModel(activeThread.model || defaultModel || modelOptions[0]?.value || '');
@@ -295,31 +326,65 @@ export function ChatWorkspace({
     }
   }, [activeThread, defaultModel, modelOptions]);
 
-  // 切换会话时重置草稿流式显示
   React.useEffect(() => {
     setOptimisticUserMsg(null);
     setStreamText('');
     setLiveTools([]);
   }, [activeThread?.thread_id]);
 
-  // 恢复输入框记忆高度
-  React.useEffect(() => {
+  // 自动增高：未手动拉高时，随输入行数平滑伸缩（54px ~ 240px）
+  React.useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    try {
-      const savedH = Number(localStorage.getItem(COMPOSER_HEIGHT_KEY) || 0);
-      if (savedH >= 48 && savedH <= 320) {
-        el.style.height = `${savedH}px`;
-      }
-    } catch {
-      // ignore
+    if (manualHeight !== null) {
+      el.style.height = `${manualHeight}px`;
+      return;
     }
-  }, []);
+    el.style.height = 'auto';
+    const nextH = Math.max(54, Math.min(240, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+  }, [input, manualHeight]);
 
-  // 自动滚动到底部
+  // 自动滚底
   React.useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' });
   }, [messages.length, optimisticUserMsg, streamText, liveTools.length, streaming]);
+
+  // 顶部拖拽把手：向上拖增高、向下拖收窄（符合底部输入盒直觉）
+  const startTopResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = textareaRef.current?.offsetHeight || manualHeight || 64;
+    setResizingComposer(true);
+    let latestH = startH;
+
+    const onMove = (ev: MouseEvent) => {
+      const deltaY = startY - ev.clientY; // 鼠标往上移，deltaY > 0，高度增加
+      latestH = Math.max(54, Math.min(360, Math.round(startH + deltaY)));
+      setManualHeight(latestH);
+    };
+    const onUp = () => {
+      setResizingComposer(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        localStorage.setItem(COMPOSER_HEIGHT_KEY, String(latestH));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const resetAutoHeight = () => {
+    setManualHeight(null);
+    try {
+      localStorage.removeItem(COMPOSER_HEIGHT_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const effectiveScope = activeThread ? (activeThread.scope === 'project' ? 'project' : 'ephemeral') : draftScope.scope;
   const effectiveProjectId = activeThread ? activeThread.project_id : draftScope.projectId;
@@ -346,11 +411,62 @@ export function ChatWorkspace({
     }
   };
 
+  // 支持 Ctrl+V 直接粘贴截图和文件
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    const files: File[] = [];
+    if (dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === 'file') {
+          const raw = item.getAsFile();
+          if (raw) {
+            if (!raw.name || raw.name === 'image.png') {
+              const ext = (raw.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+              const now = new Date();
+              const stamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+              files.push(new File([raw], `粘贴图片_${stamp}.${ext}`, { type: raw.type || 'image/png' }));
+            } else {
+              files.push(raw);
+            }
+          }
+        }
+      }
+    } else if (dt.files && dt.files.length > 0) {
+      files.push(...Array.from(dt.files));
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      handleFilesSelected(files);
+    }
+  };
+
+  const removeAttachment = (idx: number) => {
+    setAttachments((prev) => {
+      const target = prev[idx];
+      if (target?.preview_url) {
+        try {
+          URL.revokeObjectURL(target.preview_url);
+        } catch {
+          // ignore
+        }
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
   const handleSend = async (overrideText?: string, overrideAttachments?: ChatAttachment[]) => {
     if (streaming) return;
     const textToSend = (overrideText !== undefined ? overrideText : input).trim();
     const attToSend = overrideAttachments !== undefined ? overrideAttachments : attachments;
     if (!textToSend && attToSend.length === 0) return;
+
+    const cleanAtts = attToSend.map(({ name, stage_path, stage_id, size }) => ({
+      name,
+      stage_path,
+      stage_id,
+      size,
+    }));
 
     const tempUser: ChatMessage = {
       msg_id: `local_${Date.now()}`,
@@ -371,6 +487,7 @@ export function ChatWorkspace({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     let resolvedThreadId = activeThread?.thread_id || '';
+    let hadWriteTool = false;
 
     try {
       await sendChatStream(
@@ -379,7 +496,7 @@ export function ChatWorkspace({
           scope: effectiveScope,
           project_id: effectiveScope === 'project' ? effectiveProjectId : '',
           content: textToSend,
-          attachments: attToSend,
+          attachments: cleanAtts,
           model: selectedModel || defaultModel,
           effort: selectedEffort,
         },
@@ -394,10 +511,12 @@ export function ChatWorkspace({
             setStreamText((prev) => prev + chunk);
           },
           onToolStart: (ev) => {
+            if (WRITE_TOOL_NAMES.has(ev.tool)) hadWriteTool = true;
             const id = liveToolIdRef.current++;
             setLiveTools((prev) => [...prev, { id, tool: ev.tool, status: 'running' }]);
           },
           onToolDone: (ev) => {
+            if (WRITE_TOOL_NAMES.has(ev.tool)) hadWriteTool = true;
             setLiveTools((prev) => {
               const next = [...prev];
               for (let i = next.length - 1; i >= 0; i--) {
@@ -426,6 +545,11 @@ export function ChatWorkspace({
               resolvedThreadId = done.thread.thread_id;
               onThreadCreatedOrUpdated(done.thread);
               onMessagesChanged(done.thread.thread_id);
+            }
+            const tcs = done.assistant_message?.tool_calls || [];
+            if (hadWriteTool || tcs.some((tc) => tc.tool && WRITE_TOOL_NAMES.has(tc.tool))) {
+              const pid = done.thread?.project_id || effectiveProjectId;
+              if (pid) onProjectDataMutated?.(pid);
             }
           },
           onError: (errMsg) => {
@@ -477,26 +601,12 @@ export function ChatWorkspace({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // 中文输入法选字回车保护
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
-    }
-  };
-
-  const handleTextareaMouseUp = () => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const h = el.offsetHeight;
-    if (h >= 48 && h <= 360) {
-      try {
-        localStorage.setItem(COMPOSER_HEIGHT_KEY, String(h));
-      } catch {
-        // ignore
-      }
     }
   };
 
@@ -530,7 +640,7 @@ export function ChatWorkspace({
 
   return (
     <div
-      className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]"
+      className="relative flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] h-full"
       onDragOver={(e) => {
         e.preventDefault();
         if (!dragOver) setDragOver(true);
@@ -546,7 +656,6 @@ export function ChatWorkspace({
         }
       }}
     >
-      {/* 拖拽上传柔和遮罩 */}
       {dragOver && (
         <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-[12px] border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/80 backdrop-blur-[2px]">
           <div className="flex items-center gap-2 rounded-[8px] bg-[var(--bg-elevated)] px-4 py-2.5 text-[13.5px] font-medium text-[var(--accent-text)] shadow-[var(--shadow-popover)]">
@@ -556,112 +665,163 @@ export function ChatWorkspace({
         </div>
       )}
 
-      {/* 顶部 Notion 极简面包屑栏 */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {/* 移动端菜单按钮 */}
-          <button
-            type="button"
-            onClick={onOpenMobileSidebar}
-            aria-label="打开菜单"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-
-          {/* 桌面端折叠时展开侧栏按钮 */}
-          {sidebarCollapsed && (
-            <Tooltip content="展开侧边栏" side="bottom">
-              <button
-                type="button"
-                onClick={onExpandSidebar}
-                aria-label="展开侧边栏"
-                className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            </Tooltip>
-          )}
-
-          {/* 面包屑 */}
-          <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-            {effectiveScope === 'project' ? (
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
-                <FolderKanban className="h-3.5 w-3.5 opacity-75" />
-                <span className="max-w-[160px] truncate">{activeProject?.title || '项目空间'}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>临时对话</span>
-              </span>
-            )}
-            {activeThread?.title && (
-              <>
-                <span className="text-[var(--text-tertiary)]">/</span>
-                <span className="truncate font-medium text-[var(--text-primary)]">{activeThread.title}</span>
-              </>
+      {/* 顶栏：抽屉同屏模式 vs 全屏模式 */}
+      {drawerMode ? (
+        <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="text-[13px] font-semibold text-[var(--text-primary)] shrink-0">AI 同屏助手</span>
+            {drawerThreads.length > 0 && onSelectDrawerThread && (
+              <NotionSelect
+                size="sm"
+                value={activeThread?.thread_id || '__new__'}
+                onValueChange={(val) => {
+                  if (val === '__new__') {
+                    onNewDrawerThread?.();
+                  } else {
+                    const hit = drawerThreads.find((t) => t.thread_id === val);
+                    if (hit) onSelectDrawerThread(hit);
+                  }
+                }}
+                options={[
+                  { value: '__new__', label: '+ 新建项目对话' },
+                  ...drawerThreads.slice(0, 15).map((t) => ({
+                    value: t.thread_id,
+                    label: t.title || '未命名会话',
+                  })),
+                ]}
+                className="max-w-[175px] border-transparent bg-transparent hover:bg-[var(--bg-hover)]"
+              />
             )}
           </div>
-        </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {onNewDrawerThread && (
+              <Tooltip content="新建对话" side="bottom">
+                <button
+                  type="button"
+                  onClick={onNewDrawerThread}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
+            {onCloseDrawer && (
+              <Tooltip content="收起 AI 侧边栏" side="bottom">
+                <button
+                  type="button"
+                  onClick={onCloseDrawer}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </header>
+      ) : (
+        <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenMobileSidebar}
+              aria-label="打开菜单"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!apiConfigured && session.is_admin && (
-            <Button size="sm" variant="secondary" onClick={onOpenSettings}>
-              配置模型 API
-            </Button>
-          )}
-          {activeThread && session.is_admin && (
-            <Tooltip content="导出当前会话完整运行日志 (.jsonl)" side="bottom">
-              <a
-                href={downloadTraceUrl({ threadId: activeThread.thread_id })}
-                className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">导出日志</span>
-              </a>
-            </Tooltip>
-          )}
-        </div>
-      </header>
+            {sidebarCollapsed && (
+              <Tooltip content="展开侧边栏" side="bottom">
+                <button
+                  type="button"
+                  onClick={onExpandSidebar}
+                  aria-label="展开侧边栏"
+                  className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <PanelLeftOpen className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+
+            <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+              {effectiveScope === 'project' ? (
+                <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                  <FolderKanban className="h-3.5 w-3.5 opacity-75" />
+                  <span className="max-w-[160px] truncate">{activeProject?.title || '项目空间'}</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>临时对话</span>
+                </span>
+              )}
+              {activeThread?.title && (
+                <>
+                  <span className="text-[var(--text-tertiary)]">/</span>
+                  <span className="truncate font-medium text-[var(--text-primary)]">{activeThread.title}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!apiConfigured && session.is_admin && (
+              <Button size="sm" variant="secondary" onClick={onOpenSettings}>
+                配置模型 API
+              </Button>
+            )}
+            {activeThread && session.is_admin && (
+              <Tooltip content="导出当前会话完整运行日志 (.jsonl)" side="bottom">
+                <a
+                  href={downloadTraceUrl({ threadId: activeThread.thread_id })}
+                  className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">导出日志</span>
+                </a>
+              </Tooltip>
+            )}
+          </div>
+        </header>
+      )}
 
       {/* 对话滚动画布 */}
-      <main className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto w-full max-w-[760px]">
+      <main className={cn('flex-1 overflow-y-auto', drawerMode ? 'px-3.5 py-4' : 'px-4 py-6')}>
+        <div className={cn('mx-auto w-full', drawerMode ? 'max-w-none' : 'max-w-[760px]')}>
           {loadingMessages && !displayedMessages.length ? (
-            <div className="flex items-center justify-center py-24 text-[13px] text-[var(--text-tertiary)] gap-2">
+            <div className="flex items-center justify-center py-20 text-[13px] text-[var(--text-tertiary)] gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>正在加载对话…</span>
             </div>
           ) : displayedMessages.length === 0 ? (
-            /* Notion 极简空态 */
-            <div className="mx-auto max-w-[640px] pt-10 pb-8">
+            <div className={cn('mx-auto', drawerMode ? 'pt-4 pb-4' : 'max-w-[640px] pt-10 pb-8')}>
               <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-[10px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
                 <Sparkles className="h-4.5 w-4.5 text-[var(--accent)]" />
               </div>
-              <h1 className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)]">
-                {effectiveScope === 'project' && activeProject
-                  ? `${activeProject.title}`
-                  : '有什么可以帮你？'}
+              <h1 className={cn('font-semibold tracking-tight text-[var(--text-primary)]', drawerMode ? 'text-[17px]' : 'text-[22px]')}>
+                {effectiveScope === 'project' && activeProject ? activeProject.title : '有什么可以帮你？'}
               </h1>
-              <p className="mt-1.5 text-[13.5px] text-[var(--text-secondary)]">
-                {effectiveScope === 'project'
-                  ? '已接入项目总表、参考表、交通时刻、沙箱制表与联网搜索。'
-                  : '无项目上下文的轻量助手，支持联网搜索、交通查询、文稿润色与上传表格分析。'}
+              <p className="mt-1.5 text-[13px] text-[var(--text-secondary)]">
+                {drawerMode
+                  ? '直接基于当前项目数据提问、核查或改表，改完后左侧表格会自动刷新。'
+                  : effectiveScope === 'project'
+                    ? '已接入项目总表、参考表、交通时刻、沙箱制表与联网搜索。'
+                    : '无项目上下文的轻量助手，支持联网搜索、交通查询、文稿润色与上传表格分析。'}
               </p>
 
-              <div className="mt-6 grid gap-2.5 sm:grid-cols-3">
+              <div className={cn('mt-5 grid gap-2', drawerMode ? 'grid-cols-1' : 'sm:grid-cols-3')}>
                 {starterPrompts.map((item) => (
                   <button
                     key={item.title}
                     type="button"
                     onClick={() => handleSend(item.text)}
-                    className="group flex flex-col items-start rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 text-left transition-all duration-150 hover:border-[var(--border-default)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    className="group flex flex-col items-start rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-left transition-all duration-150 hover:border-[var(--border-default)] hover:bg-[var(--bg-subtle)] cursor-pointer"
                   >
                     <span className="text-[13px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent-text)] transition-colors">
                       {item.title}
                     </span>
-                    <span className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                    <span className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                       {item.text}
                     </span>
                   </button>
@@ -669,27 +829,35 @@ export function ChatWorkspace({
               </div>
             </div>
           ) : (
-            <div className="space-y-7 pb-6">
+            <div className="space-y-6 pb-6">
               {displayedMessages.map((msg) => {
                 if (msg.role === 'user') {
                   return (
                     <div key={msg.msg_id} className="flex justify-end">
-                      <div className="max-w-[82%] space-y-1.5">
+                      <div className="max-w-[88%] space-y-1.5">
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap justify-end gap-1.5">
                             {msg.attachments.map((att, idx) => (
                               <span
                                 key={`${att.name}-${idx}`}
-                                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[12px] text-[var(--text-secondary)]"
+                                className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--text-secondary)]"
                               >
-                                <FileText className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                                <span className="max-w-[200px] truncate">{att.name}</span>
+                                {att.preview_url ? (
+                                  <img
+                                    src={att.preview_url}
+                                    alt={att.name}
+                                    className="h-5 w-5 rounded object-cover"
+                                  />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                )}
+                                <span className="max-w-[180px] truncate">{att.name}</span>
                               </span>
                             ))}
                           </div>
                         )}
                         {msg.content && (
-                          <div className="rounded-[12px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
+                          <div className="rounded-[12px] bg-[var(--bg-user-bubble)] px-3.5 py-2 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
                             {msg.content}
                           </div>
                         )}
@@ -711,10 +879,9 @@ export function ChatWorkspace({
                       {isError && <Badge tone="red">异常</Badge>}
                     </div>
 
-                    <div className="pl-7">
+                    <div className={drawerMode ? 'pl-1' : 'pl-7'}>
                       <MarkdownContent content={msg.content || ''} />
 
-                      {/* 下载文件卡片 */}
                       {downloads.length > 0 && (
                         <div className="mt-3 flex flex-wrap gap-2">
                           {downloads.map((f) => (
@@ -728,7 +895,7 @@ export function ChatWorkspace({
                             >
                               <FileSpreadsheet className="h-4 w-4 shrink-0 text-[var(--status-green)]" />
                               <div className="min-w-0">
-                                <div className="max-w-[240px] truncate text-[13px] font-medium text-[var(--text-primary)]">
+                                <div className="max-w-[220px] truncate text-[13px] font-medium text-[var(--text-primary)]">
                                   {f.filename}
                                 </div>
                                 <div className="text-[11.5px] text-[var(--text-tertiary)] tabular-nums">
@@ -742,14 +909,12 @@ export function ChatWorkspace({
                         </div>
                       )}
 
-                      {/* 工具调用折叠与用量 */}
                       {msg.tool_calls && msg.tool_calls.length > 0 && (
                         <ToolCallsFold toolCalls={msg.tool_calls} />
                       )}
 
-                      {/* 回复底部克制操作条 */}
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-tertiary)]">
-                        {msg.model && <span className="font-mono">{msg.model}</span>}
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-tertiary)]">
+                        {msg.model && <span className="font-mono max-w-[160px] truncate">{msg.model}</span>}
                         {msg.effort && <span>{getEffortLabel(msg.effort)}</span>}
                         {msg.created_at && <span className="tabular-nums">{formatShortTime(msg.created_at)}</span>}
 
@@ -795,7 +960,6 @@ export function ChatWorkspace({
                 );
               })}
 
-              {/* 流式生成实时块 */}
               {streaming && (
                 <div>
                   <div className="mb-1.5 flex items-center gap-2">
@@ -804,7 +968,7 @@ export function ChatWorkspace({
                     </span>
                     <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">正在思考与执行…</span>
                   </div>
-                  <div className="pl-7 space-y-2.5">
+                  <div className={cn('space-y-2.5', drawerMode ? 'pl-1' : 'pl-7')}>
                     {liveTools.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
                         {liveTools.map((lt) => (
@@ -847,35 +1011,76 @@ export function ChatWorkspace({
         </div>
       </main>
 
-      {/* 底部 Notion 悬浮输入盒 */}
-      <footer className="shrink-0 px-4 pb-4 pt-2">
-        <div className="mx-auto w-full max-w-[760px]">
+      {/* 底部 Notion 悬浮输入盒（顶部中央向上拖拽调高 + 支持 Ctrl+V 贴图） */}
+      <footer className={cn('shrink-0 pt-1', drawerMode ? 'px-3 pb-3' : 'px-4 pb-4')}>
+        <div className={cn('mx-auto w-full', drawerMode ? 'max-w-none' : 'max-w-[760px]')}>
           <div
-            className="rounded-[12px] bg-[var(--bg-elevated)] transition-shadow duration-150"
+            className="relative rounded-[12px] bg-[var(--bg-elevated)] transition-shadow duration-150"
             style={{
-              boxShadow: composerFocused ? 'var(--shadow-composer-focus)' : 'var(--shadow-composer)',
+              boxShadow: composerFocused || resizingComposer ? 'var(--shadow-composer-focus)' : 'var(--shadow-composer)',
             }}
           >
-            {/* 已上传附件列表 */}
+            {/* 顶部中央向上拖拽调高微把手（双击恢复自动高度） */}
+            <div
+              onMouseDown={startTopResize}
+              onDoubleClick={resetAutoHeight}
+              title="按住向上拖动调高输入框，双击恢复自动高度"
+              className="group/drag flex h-3 w-full cursor-ns-resize items-center justify-center rounded-t-[12px] select-none"
+            >
+              <span
+                className={cn(
+                  'h-[3px] w-8 rounded-full transition-colors duration-150',
+                  resizingComposer
+                    ? 'bg-[var(--accent)]'
+                    : 'bg-transparent group-hover/drag:bg-[var(--border-strong)]',
+                )}
+              />
+            </div>
+
+            {/* 已上传附件列表（图片支持缩略图预览） */}
             {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 px-3.5 pt-3">
-                {attachments.map((att, idx) => (
-                  <span
-                    key={`${att.stage_path}-${idx}`}
-                    className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--text-primary)]"
-                  >
-                    <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span className="max-w-[180px] truncate">{att.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                      aria-label="移除附件"
-                      className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              <div className="flex flex-wrap gap-2 px-3.5 pb-1.5">
+                {attachments.map((att, idx) =>
+                  att.is_image && att.preview_url ? (
+                    <div
+                      key={`${att.stage_path}-${idx}`}
+                      className="group/att relative flex items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1 pr-2"
                     >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+                      <img
+                        src={att.preview_url}
+                        alt={att.name}
+                        className="h-9 w-9 rounded-[5px] object-cover border border-[var(--border-hairline)]"
+                      />
+                      <span className="max-w-[120px] truncate text-[12px] text-[var(--text-primary)]">
+                        {att.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeAttachment(idx)}
+                        aria-label="移除图片"
+                        className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <span
+                      key={`${att.stage_path}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--text-primary)]"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      <span className="max-w-[160px] truncate">{att.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeAttachment(idx)}
+                        aria-label="移除附件"
+                        className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ),
+                )}
               </div>
             )}
 
@@ -885,6 +1090,7 @@ export function ChatWorkspace({
               onChange={(e) => setInput(e.target.value)}
               onFocus={() => setComposerFocused(true)}
               onBlur={() => setComposerFocused(false)}
+              onPaste={handlePaste}
               onCompositionStart={() => {
                 composingRef.current = true;
               }}
@@ -892,19 +1098,18 @@ export function ChatWorkspace({
                 composingRef.current = false;
               }}
               onKeyDown={handleKeyDown}
-              onMouseUp={handleTextareaMouseUp}
               placeholder={
                 effectiveScope === 'project'
-                  ? '输入指令，或拖拽 Excel / 文档到此分析（Enter 发送，Shift + Enter 换行）'
-                  : '问任何问题、联网查询，或上传文件处理…'
+                  ? '输入指令，或直接 Ctrl+V 粘贴截图 / 拖拽 Excel 分析…'
+                  : '问任何问题、粘贴截图，或拖拽文件处理…'
               }
               rows={2}
-              className="block min-h-[52px] max-h-[320px] w-full resize-y bg-transparent px-3.5 pt-3 pb-1.5 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+              className="block min-h-[54px] max-h-[360px] w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-0.5 pb-1.5 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
             />
 
-            {/* 输入盒底部工具条 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-              <div className="flex flex-wrap items-center gap-1.5">
+            {/* 输入盒底部工具条（严格单行不折行） */}
+            <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+              <div className="flex min-w-0 flex-1 items-center gap-1">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -912,19 +1117,19 @@ export function ChatWorkspace({
                   className="hidden"
                   onChange={(e) => e.target.files && handleFilesSelected(e.target.files)}
                 />
-                <Tooltip content="上传附件（Excel / CSV / Word / PDF 等）" side="top">
+                <Tooltip content="上传附件，或直接 Ctrl+V 粘贴图片" side="top">
                   <button
                     type="button"
                     disabled={uploading}
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-45"
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-45"
                   >
                     {uploading ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Paperclip className="h-3.5 w-3.5" />
                     )}
-                    <span>附件</span>
+                    {!drawerMode && <span>附件</span>}
                   </button>
                 </Tooltip>
 
@@ -934,7 +1139,10 @@ export function ChatWorkspace({
                     value={selectedModel}
                     onValueChange={setSelectedModel}
                     options={selectModelOptions}
-                    className="border-transparent bg-transparent hover:bg-[var(--bg-hover)] max-w-[210px]"
+                    className={cn(
+                      'border-transparent bg-transparent hover:bg-[var(--bg-hover)] min-w-0',
+                      drawerMode ? 'max-w-[140px]' : 'max-w-[200px]',
+                    )}
                   />
                 )}
 
@@ -943,11 +1151,11 @@ export function ChatWorkspace({
                   value={selectedEffort}
                   onValueChange={setSelectedEffort}
                   options={EFFORT_OPTIONS}
-                  className="border-transparent bg-transparent hover:bg-[var(--bg-hover)]"
+                  className="border-transparent bg-transparent hover:bg-[var(--bg-hover)] shrink-0"
                 />
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 {streaming ? (
                   <button
                     type="button"

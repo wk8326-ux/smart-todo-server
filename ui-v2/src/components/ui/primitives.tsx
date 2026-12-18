@@ -1,6 +1,7 @@
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as DropdownPrimitive from '@radix-ui/react-dropdown-menu';
+import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import { Check, ChevronDown, X } from 'lucide-react';
@@ -108,16 +109,23 @@ export function NotionSelect({
   size?: 'sm' | 'md';
   disabled?: boolean;
 }) {
+  const currentLabel = React.useMemo(
+    () => options.find((o) => o.value === value)?.label || placeholder,
+    [options, value, placeholder],
+  );
   return (
     <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
       <SelectPrimitive.Trigger
+        title={currentLabel}
         className={cn(
-          'inline-flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] transition-colors duration-150 cursor-pointer hover:bg-[var(--bg-hover)] focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-50',
+          'inline-flex items-center justify-between gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] whitespace-nowrap overflow-hidden transition-colors duration-150 cursor-pointer hover:bg-[var(--bg-hover)] focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-50',
           size === 'sm' ? 'h-7 px-2 text-[12px]' : 'h-8 px-2.5 text-[13px]',
           className,
         )}
       >
-        <SelectPrimitive.Value placeholder={placeholder} className="truncate text-left" />
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectPrimitive.Value placeholder={placeholder} />
+        </span>
         <SelectPrimitive.Icon asChild>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
         </SelectPrimitive.Icon>
@@ -126,7 +134,7 @@ export function NotionSelect({
         <SelectPrimitive.Content
           position="popper"
           sideOffset={4}
-          className="animate-pop-in z-50 min-w-[var(--radix-select-trigger-width)] max-w-[360px] overflow-hidden rounded-[8px] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
+          className="animate-pop-in z-50 min-w-[var(--radix-select-trigger-width)] max-w-[380px] overflow-hidden rounded-[8px] bg-[var(--bg-elevated)] p-1 shadow-[var(--shadow-popover)]"
         >
           <SelectPrimitive.Viewport className="max-h-72">
             {options.map((opt) => (
@@ -152,6 +160,39 @@ export function NotionSelect({
         </SelectPrimitive.Content>
       </SelectPrimitive.Portal>
     </SelectPrimitive.Root>
+  );
+}
+
+/* ========== Popover (Radix UI — 筛选气泡原生防出屏) ========== */
+export const Popover = PopoverPrimitive.Root;
+export const PopoverTrigger = PopoverPrimitive.Trigger;
+export const PopoverAnchor = PopoverPrimitive.Anchor;
+
+export function PopoverContent({
+  children,
+  className,
+  align = 'start',
+  sideOffset = 6,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  align?: 'start' | 'center' | 'end';
+  sideOffset?: number;
+}) {
+  return (
+    <PopoverPrimitive.Portal>
+      <PopoverPrimitive.Content
+        align={align}
+        sideOffset={sideOffset}
+        collisionPadding={12}
+        className={cn(
+          'animate-pop-in z-50 rounded-[10px] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-popover)] focus:outline-none',
+          className,
+        )}
+      >
+        {children}
+      </PopoverPrimitive.Content>
+    </PopoverPrimitive.Portal>
   );
 }
 

@@ -1,0 +1,802 @@
+import * as React from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Archive,
+  Download,
+  Loader2,
+  MoreVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  exportMasterExcelUrl,
+  getLogisticsBoard,
+  listArchivedGuests,
+  removeMasterGuests,
+  restoreArchivedGuest,
+  upsertMasterGuest,
+  type AuthSession,
+  type GuestRecord,
+  type LogisticsBoard,
+} from '../lib/api';
+import { cn } from '../lib/utils';
+import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
+import {
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Input,
+  useToast,
+} from './ui/primitives';
+
+interface MasterRow {
+  guest_id: string;
+  name: string;
+  dept: string;
+  gender: string;
+  mobile: string;
+  id_card: string;
+  is_staff_label: string;
+  vip_level: string;
+  inviter: string;
+  arr_date: string;
+  arr_flight: string;
+  arr_time: string;
+  dep_date: string;
+  dep_flight: string;
+  dep_time: string;
+  hotel_room: string;
+  diet: string;
+  note: string;
+  attendance_status: string;
+  extra: Record<string, string>;
+  raw: GuestRecord;
+}
+
+type ColGroupId = 'basic' | 'trips' | 'logistics' | 'extra';
+type QuickFilter = 'all' | 'missing_trip' | 'unassigned_room' | 'vip' | 'cancelled';
+
+function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys: string[] } {
+  if (!board) return { rows: [], extraKeys: [] };
+  const guests = Array.isArray(board.guests) ? board.guests : [];
+  const trips = Array.isArray(board.trips) ? board.trips : [];
+  const rooms = Array.isArray(board.rooms) ? board.rooms : [];
+  const stays = Array.isArray(board.room_stays) ? board.room_stays : [];
+
+  const hotelNameById = new Map<string, string>();
+  for (const h of board.hotels_config || []) {
+    const id = String(h.id || h.hotel_id || '');
+    const nm = String(h.name || h.hotel_name || '');
+    if (id && nm) hotelNameById.set(id, nm);
+  }
+
+  const arrTripMap = new Map<string, typeof trips[number]>();
+  const depTripMap = new Map<string, typeof trips[number]>();
+  for (const tr of trips) {
+    if (!tr.guest_id) continue;
+    if (tr.direction === 'departure') depTripMap.set(tr.guest_id, tr);
+    else arrTripMap.set(tr.guest_id, tr);
+  }
+
+  const roomMetaById = new Map<string, string>();
+  const roomByGuest = new Map<string, string>();
+  for (const rm of rooms) {
+    const hName = rm.hotel_name || (rm.hotel_id ? hotelNameById.get(rm.hotel_id) : '') || '';
+    const lbl = [hName, rm.room_no].filter(Boolean).join(' · ');
+    if (rm.room_id && lbl) roomMetaById.set(rm.room_id, lbl);
+    for (const sl of rm.slots || []) {
+      if (sl.type === 'guest' && sl.guest_id && lbl) {
+        roomByGuest.set(sl.guest_id, lbl);
+      }
+    }
+  }
+  for (const st of stays) {
+    if (st.status === 'cancelled' || !st.guest_id || !st.room_id) continue;
+    if (!roomByGuest.has(st.guest_id) && roomMetaById.has(st.room_id)) {
+      roomByGuest.set(st.guest_id, roomMetaById.get(st.room_id) || '');
+    }
+  }
+
+  const extraKeySet = new Set<string>();
+  const rows: MasterRow[] = [];
+
+  for (const g of guests) {
+    if (!g.guest_id || (g.status && g.status !== 'active')) continue;
+    const arr = arrTripMap.get(g.guest_id);
+    const dep = depTripMap.get(g.guest_id);
+
+    let extraObj: Record<string, string> = {};
+    if (g.extra_fields && typeof g.extra_fields === 'object') {
+      for (const [k, v] of Object.entries(g.extra_fields)) {
+        if (k && !k.startsWith('_')) {
+          extraKeySet.add(k);
+          extraObj[k] = v == null ? '' : String(v);
+        }
+      }
+    } else if (typeof g.extra_json === 'string' && g.extra_json.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(g.extra_json);
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k && !k.startsWith('_')) {
+            extraKeySet.add(k);
+            extraObj[k] = v == null ? '' : String(v);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const isStaff = g.is_staff === 1 || g.is_staff === true;
+    rows.push({
+      guest_id: g.guest_id,
+      name: String(g.name || '').trim(),
+      dept: String(g.dept || g.department || '').trim(),
+      gender: String(g.gender || '').trim(),
+      mobile: String(g.mobile || '').trim(),
+      id_card: String(g.id_card || '').trim(),
+      is_staff_label: isStaff ? '员工' : '嘉宾',
+      vip_level: String(g.vip_level || g.role || g.title || '').trim(),
+      inviter: String(g.inviter || '').trim(),
+      arr_date: String(arr?.trip_date || g.arr_date || '').trim(),
+      arr_flight: String(arr?.transport_no || g.arr_flight || '').trim(),
+      arr_time: String(arr?.trip_time || g.arr_time || '').trim(),
+      dep_date: String(dep?.trip_date || g.dep_date || '').trim(),
+      dep_flight: String(dep?.transport_no || g.dep_flight || '').trim(),
+      dep_time: String(dep?.trip_time || g.dep_time || '').trim(),
+      hotel_room: roomByGuest.get(g.guest_id) || '',
+      diet: String(g.diet || g.dietary || '').trim(),
+      note: String(g.note || g.source_note || '').trim(),
+      attendance_status: String(g.attendance_status || 'confirmed'),
+      extra: extraObj,
+      raw: g,
+    });
+  }
+
+  return { rows, extraKeys: Array.from(extraKeySet) };
+}
+
+export function MasterTableView({
+  projectId,
+  session,
+}: {
+  projectId: string;
+  session: AuthSession;
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const [search, setSearch] = React.useState('');
+  const [quickFilter, setQuickFilter] = React.useState<QuickFilter>('all');
+  const [activeGroups, setActiveGroups] = React.useState<Record<ColGroupId, boolean>>({
+    basic: true,
+    trips: true,
+    logistics: true,
+    extra: false,
+  });
+
+  // 弹窗状态
+  const [editGuest, setEditGuest] = React.useState<MasterRow | null>(null);
+  const [creatingNew, setCreatingNew] = React.useState(false);
+  const [archiveOpen, setArchiveOpen] = React.useState(false);
+
+  // 编辑/新增表单草稿
+  const [formState, setFormState] = React.useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = React.useState(false);
+
+  const canEdit = React.useMemo(() => {
+    if (session.is_admin && !session.account?.allowed_hotels?.length) return true;
+    const actions = session.capabilities?.actions || [];
+    return actions.includes('master.update') || session.account?.permissions?.master === 'edit';
+  }, [session]);
+
+  const boardQuery = useQuery({
+    queryKey: ['logistics-board', projectId],
+    queryFn: () => getLogisticsBoard(projectId),
+    staleTime: 15_000,
+  });
+
+  const archivedQuery = useQuery({
+    queryKey: ['archived-guests', projectId],
+    queryFn: () => listArchivedGuests(projectId),
+    enabled: archiveOpen,
+  });
+
+  const { rows: allRows, extraKeys } = React.useMemo(
+    () => buildMasterRows(boardQuery.data),
+    [boardQuery.data],
+  );
+
+  const filteredRows = React.useMemo(() => {
+    if (quickFilter === 'all') return allRows.filter((r) => r.attendance_status !== 'cancelled');
+    if (quickFilter === 'cancelled') return allRows.filter((r) => r.attendance_status === 'cancelled');
+    const active = allRows.filter((r) => r.attendance_status !== 'cancelled');
+    if (quickFilter === 'missing_trip') return active.filter((r) => !r.arr_flight);
+    if (quickFilter === 'unassigned_room') return active.filter((r) => !r.hotel_room);
+    if (quickFilter === 'vip') return active.filter((r) => Boolean(r.vip_level));
+    return active;
+  }, [allRows, quickFilter]);
+
+  const invalidateBoard = () => {
+    qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+    qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+    qc.invalidateQueries({ queryKey: ['collab-requests', projectId] });
+  };
+
+  const commitInlineField = React.useCallback(
+    async (row: MasterRow, field: string, value: string) => {
+      try {
+        const res = await upsertMasterGuest(projectId, {
+          guest_id: row.guest_id,
+          name: row.name,
+          [field]: value,
+        });
+        toast(res.needs_review ? '已提交协同审核' : '已保存更新', 'success');
+        invalidateBoard();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '更新失败', 'error');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId],
+  );
+
+  const columns = React.useMemo<GridColumnMeta<MasterRow>[]>(() => {
+    const cols: GridColumnMeta<MasterRow>[] = [
+      {
+        key: 'name',
+        label: '姓名',
+        width: 112,
+        stickyLeft: true,
+        getValue: (r) => r.name,
+        renderCell: (r) => (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className={cn('truncate', r.attendance_status === 'cancelled' && 'line-through opacity-55')}>
+              {r.name}
+            </span>
+            {r.attendance_status === 'cancelled' && <Badge tone="neutral">已退</Badge>}
+          </div>
+        ),
+      },
+    ];
+
+    if (activeGroups.basic) {
+      cols.push(
+        {
+          key: 'dept',
+          label: '部门',
+          width: 130,
+          editable: true,
+          getValue: (r) => r.dept,
+          onCommitEdit: (r, v) => commitInlineField(r, 'dept', v),
+        },
+        {
+          key: 'gender',
+          label: '性别',
+          width: 76,
+          editable: true,
+          editOptions: ['男', '女'],
+          getValue: (r) => r.gender,
+          onCommitEdit: (r, v) => commitInlineField(r, 'gender', v),
+        },
+        {
+          key: 'mobile',
+          label: '手机号',
+          width: 126,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.mobile,
+          renderCell: (_r, v) =>
+            v ? <span>{v}</span> : <span className="text-[var(--status-amber)] text-[12px]">待补</span>,
+          onCommitEdit: (r, v) => commitInlineField(r, 'mobile', v),
+        },
+        {
+          key: 'id_card',
+          label: '身份证号',
+          width: 170,
+          tabular: true,
+          getValue: (r) => r.id_card,
+        },
+        {
+          key: 'is_staff_label',
+          label: '类型',
+          width: 76,
+          getValue: (r) => r.is_staff_label,
+          renderCell: (_r, v) => <Badge tone={v === '员工' ? 'blue' : 'neutral'}>{v}</Badge>,
+        },
+        {
+          key: 'vip_level',
+          label: '身份/VIP',
+          width: 116,
+          editable: true,
+          getValue: (r) => r.vip_level,
+          onCommitEdit: (r, v) => commitInlineField(r, 'vip_level', v),
+        },
+        {
+          key: 'inviter',
+          label: '邀请人',
+          width: 100,
+          editable: true,
+          getValue: (r) => r.inviter,
+          onCommitEdit: (r, v) => commitInlineField(r, 'inviter', v),
+        },
+      );
+    }
+
+    if (activeGroups.trips) {
+      cols.push(
+        {
+          key: 'arr_date',
+          label: '去程日期',
+          width: 108,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.arr_date,
+          onCommitEdit: (r, v) => commitInlineField(r, 'arr_date', v),
+        },
+        {
+          key: 'arr_flight',
+          label: '去程班次',
+          width: 110,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.arr_flight,
+          renderCell: (_r, v) =>
+            v ? (
+              <span className="font-mono font-medium">{v}</span>
+            ) : (
+              <span className="text-[var(--status-amber)] text-[12px]">待补</span>
+            ),
+          onCommitEdit: (r, v) => commitInlineField(r, 'arr_flight', v),
+        },
+        {
+          key: 'arr_time',
+          label: '去程时刻',
+          width: 120,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.arr_time,
+          onCommitEdit: (r, v) => commitInlineField(r, 'arr_time', v),
+        },
+        {
+          key: 'dep_date',
+          label: '返程日期',
+          width: 108,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.dep_date,
+          onCommitEdit: (r, v) => commitInlineField(r, 'dep_date', v),
+        },
+        {
+          key: 'dep_flight',
+          label: '返程班次',
+          width: 110,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.dep_flight,
+          renderCell: (_r, v) => (v ? <span className="font-mono font-medium">{v}</span> : <span className="text-[var(--text-tertiary)]">—</span>),
+          onCommitEdit: (r, v) => commitInlineField(r, 'dep_flight', v),
+        },
+        {
+          key: 'dep_time',
+          label: '返程时刻',
+          width: 120,
+          tabular: true,
+          editable: true,
+          getValue: (r) => r.dep_time,
+          onCommitEdit: (r, v) => commitInlineField(r, 'dep_time', v),
+        },
+      );
+    }
+
+    if (activeGroups.logistics) {
+      cols.push(
+        {
+          key: 'hotel_room',
+          label: '酒店 / 房号',
+          width: 152,
+          getValue: (r) => r.hotel_room,
+          renderCell: (_r, v) =>
+            v ? <span>{v}</span> : <span className="text-[var(--text-tertiary)]">待排</span>,
+        },
+        {
+          key: 'diet',
+          label: '饮食忌口',
+          width: 112,
+          editable: true,
+          getValue: (r) => r.diet,
+          onCommitEdit: (r, v) => commitInlineField(r, 'diet', v),
+        },
+        {
+          key: 'note',
+          label: '备注',
+          width: 196,
+          editable: true,
+          getValue: (r) => r.note,
+          onCommitEdit: (r, v) => commitInlineField(r, 'note', v),
+        },
+      );
+    }
+
+    if (activeGroups.extra && extraKeys.length > 0) {
+      for (const ek of extraKeys) {
+        cols.push({
+          key: `extra__${ek}`,
+          label: ek,
+          width: 132,
+          getValue: (r) => r.extra[ek] || '',
+        });
+      }
+    }
+
+    return cols;
+  }, [activeGroups, extraKeys, commitInlineField]);
+
+  const openCreateModal = () => {
+    setEditGuest(null);
+    setCreatingNew(true);
+    setFormState({
+      name: '',
+      dept: '',
+      gender: '',
+      mobile: '',
+      id_card: '',
+      vip_level: '',
+      arr_date: '',
+      arr_flight: '',
+      arr_time: '',
+      dep_date: '',
+      dep_flight: '',
+      dep_time: '',
+      diet: '',
+      note: '',
+    });
+  };
+
+  const openEditModal = (row: MasterRow) => {
+    setCreatingNew(false);
+    setEditGuest(row);
+    setFormState({
+      name: row.name,
+      dept: row.dept,
+      gender: row.gender,
+      mobile: row.mobile,
+      id_card: row.id_card,
+      vip_level: row.vip_level,
+      arr_date: row.arr_date,
+      arr_flight: row.arr_flight,
+      arr_time: row.arr_time,
+      dep_date: row.dep_date,
+      dep_flight: row.dep_flight,
+      dep_time: row.dep_time,
+      diet: row.diet,
+      note: row.note,
+    });
+  };
+
+  const handleSaveModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formState.name?.trim()) {
+      toast('请填写姓名', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const payload: Record<string, unknown> = { ...formState, name: formState.name.trim() };
+      if (editGuest) payload.guest_id = editGuest.guest_id;
+      const res = await upsertMasterGuest(projectId, payload);
+      toast(res.needs_review ? '已提交协同审批' : editGuest ? '已保存修改' : '已新增人员', 'success');
+      setEditGuest(null);
+      setCreatingNew(false);
+      invalidateBoard();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '保存失败', 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleArchiveGuest = async (row: MasterRow) => {
+    try {
+      const res = await removeMasterGuests(projectId, [row.guest_id]);
+      toast(res.needs_review ? '已提交移出申请' : `已将「${row.name}」移入回收站`, 'success');
+      invalidateBoard();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '移出失败', 'error');
+    }
+  };
+
+  const handleRestoreGuest = async (g: GuestRecord) => {
+    try {
+      await restoreArchivedGuest(projectId, g.guest_id);
+      toast(`已恢复「${g.name}」至总表`, 'success');
+      qc.invalidateQueries({ queryKey: ['archived-guests', projectId] });
+      invalidateBoard();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '恢复失败', 'error');
+    }
+  };
+
+  const toggleGroup = (id: ColGroupId) => {
+    setActiveGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const groupMeta: Array<{ id: ColGroupId; label: string; count?: number }> = [
+    { id: 'basic', label: '基础信息' },
+    { id: 'trips', label: '行程信息' },
+    { id: 'logistics', label: '住餐状态' },
+    ...(extraKeys.length > 0 ? [{ id: 'extra' as ColGroupId, label: '扩展列', count: extraKeys.length }] : []),
+  ];
+
+  const filterChips: Array<{ id: QuickFilter; label: string }> = [
+    { id: 'all', label: '在册' },
+    { id: 'missing_trip', label: '缺去程' },
+    { id: 'unassigned_room', label: '待分房' },
+    { id: 'vip', label: 'VIP' },
+    { id: 'cancelled', label: '已退会' },
+  ];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* 顶部 Notion Database 工具栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 快捷视角切片 */}
+          <div className="inline-flex rounded-[7px] bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
+            {filterChips.map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => setQuickFilter(chip.id)}
+                className={cn(
+                  'rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer whitespace-nowrap',
+                  quickFilter === chip.id
+                    ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 列分组显隐胶囊 */}
+          <div className="hidden lg:flex items-center gap-1">
+            {groupMeta.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => toggleGroup(g.id)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[12px] transition-colors cursor-pointer',
+                  activeGroups[g.id]
+                    ? 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                    : 'border-transparent bg-transparent text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)]',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    activeGroups[g.id] ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]',
+                  )}
+                />
+                <span>{g.label}</span>
+                {g.count ? <span className="tabular-nums text-[11px] opacity-70">{g.count}</span> : null}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 右侧搜索与操作 */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜姓名 / 部门 / 手机…"
+              className="h-7 w-[170px] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] pl-7 pr-6 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <Button size="sm" variant="ghost" onClick={() => setArchiveOpen(true)} title="查看归档/回收站名单">
+            <Archive className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">回收站</span>
+          </Button>
+
+          <a
+            href={exportMasterExcelUrl(projectId)}
+            className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">导出</span>
+          </a>
+
+          <Button size="sm" variant="ghost" onClick={() => boardQuery.refetch()} disabled={boardQuery.isFetching}>
+            <RefreshCw className={cn('h-3.5 w-3.5', boardQuery.isFetching && 'animate-spin')} />
+          </Button>
+
+          {canEdit && (
+            <Button size="sm" variant="primary" onClick={openCreateModal}>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增人员</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* 主表格区 */}
+      {boardQuery.isLoading ? (
+        <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[var(--text-tertiary)]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>正在加载人员总表…</span>
+        </div>
+      ) : boardQuery.isError ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-[13px] text-[var(--status-red)]">
+          <span>{boardQuery.error instanceof Error ? boardQuery.error.message : '加载总表失败'}</span>
+          <Button size="sm" onClick={() => boardQuery.refetch()}>
+            重试
+          </Button>
+        </div>
+      ) : (
+        <NotionDataGrid
+          data={filteredRows}
+          columns={columns}
+          getRowId={(r) => r.guest_id}
+          globalSearch={search}
+          canEdit={canEdit}
+          emptyText="当前筛选条件下暂无人员记录"
+          renderRowActions={
+            canEdit
+              ? (row) => (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="行操作"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <MoreVertical className="h-3.5 w-3.5" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => openEditModal(row)}>
+                        <Pencil className="h-3.5 w-3.5 opacity-70" />
+                        <span>编辑全部字段</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem danger onSelect={() => handleArchiveGuest(row)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>移入回收站</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )
+              : undefined
+          }
+        />
+      )}
+
+      {/* 新增 / 编辑人员详情弹窗 */}
+      <Dialog
+        open={creatingNew || Boolean(editGuest)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCreatingNew(false);
+            setEditGuest(null);
+          }
+        }}
+      >
+        <DialogContent title={editGuest ? `编辑人员 · ${editGuest.name}` : '新增总表人员'} className="w-[min(92vw,580px)]">
+          <form onSubmit={handleSaveModal} className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                { key: 'name', label: '姓名 *', placeholder: '必填' },
+                { key: 'dept', label: '部门', placeholder: '如 公益一部' },
+                { key: 'gender', label: '性别', placeholder: '男 / 女' },
+                { key: 'mobile', label: '手机号', placeholder: '11 位手机号' },
+                { key: 'id_card', label: '身份证号', placeholder: '18 位身份证号' },
+                { key: 'vip_level', label: '身份 / VIP', placeholder: '如 VIP / 领导' },
+                { key: 'arr_date', label: '去程日期', placeholder: 'YYYY-MM-DD' },
+                { key: 'arr_flight', label: '去程航班/车次', placeholder: '如 CZ6657' },
+                { key: 'arr_time', label: '去程时刻', placeholder: '如 07:00-11:35' },
+                { key: 'dep_date', label: '返程日期', placeholder: 'YYYY-MM-DD' },
+                { key: 'dep_flight', label: '返程航班/车次', placeholder: '如 CZ6658' },
+                { key: 'dep_time', label: '返程时刻', placeholder: '如 12:20-16:50' },
+                { key: 'diet', label: '饮食忌口', placeholder: '如 清真 / 素食' },
+                { key: 'note', label: '备注', placeholder: '其他补充说明' },
+              ].map((f) => (
+                <div key={f.key} className="space-y-1">
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)]">{f.label}</label>
+                  <Input
+                    value={formState[f.key] || ''}
+                    onChange={(e) => setFormState((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                    placeholder={f.placeholder}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-hairline)]">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setCreatingNew(false);
+                  setEditGuest(null);
+                }}
+              >
+                取消
+              </Button>
+              <Button type="submit" variant="primary" disabled={submitting}>
+                {submitting ? '保存中…' : '保存'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 回收站（归档名单）弹窗 */}
+      <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>
+        <DialogContent
+          title="总表回收站"
+          description="已移出人员的归档记录（保留明文信息，方便退改签核查或一键恢复）"
+          className="w-[min(92vw,680px)]"
+        >
+          <div className="max-h-[65vh] overflow-y-auto p-4">
+            {archivedQuery.isLoading ? (
+              <div className="flex items-center justify-center py-12 text-[13px] text-[var(--text-tertiary)] gap-2">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>正在加载归档名单…</span>
+              </div>
+            ) : !(archivedQuery.data?.guests || []).length ? (
+              <div className="py-12 text-center text-[13px] text-[var(--text-tertiary)]">回收站为空</div>
+            ) : (
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {(archivedQuery.data?.guests || []).map((g) => (
+                  <div key={g.guest_id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 text-[13.5px] font-medium">
+                        <span>{g.name}</span>
+                        {g.dept && <Badge tone="neutral">{g.dept}</Badge>}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-[var(--text-secondary)] tabular-nums">
+                        {g.mobile && <span>手机：{g.mobile}</span>}
+                        {g.id_card && <span>身份证：{g.id_card}</span>}
+                        {g.archive_reason && <span>原因：{g.archive_reason}</span>}
+                      </div>
+                    </div>
+                    {canEdit && (
+                      <Button size="sm" variant="secondary" onClick={() => handleRestoreGuest(g)}>
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>恢复</span>
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -6,19 +6,24 @@ import {
   ChevronRight,
   Download,
   FolderKanban,
+  GitPullRequest,
+  LayoutDashboard,
   LogOut,
   MessageSquare,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
+  Plane,
   Plus,
   Settings,
   Sparkles,
   Sun,
+  Table2,
   Trash2,
 } from 'lucide-react';
 import type { AuthSession, ChatThread, ProjectItem } from '../lib/api';
+import type { ProjectSubPage } from './DashboardView';
 import { cn, formatRelativeDate } from '../lib/utils';
 import {
   Button,
@@ -33,10 +38,15 @@ import {
   Tooltip,
 } from './ui/primitives';
 
+export type ActiveViewState =
+  | { kind: 'chat' }
+  | { kind: 'project_page'; projectId: string; page: ProjectSubPage };
+
 interface SidebarProps {
   session: AuthSession;
   projects: ProjectItem[];
   threads: ChatThread[];
+  activeView: ActiveViewState;
   activeThreadId: string;
   draftScope: { scope: 'project' | 'ephemeral'; projectId: string };
   collapsed: boolean;
@@ -45,6 +55,7 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onToggleTheme: () => void;
+  onSelectProjectPage: (projectId: string, page: ProjectSubPage) => void;
   onSelectThread: (thread: ChatThread) => void;
   onStartNewChat: (scope: 'project' | 'ephemeral', projectId?: string) => void;
   onRenameThread: (threadId: string, newTitle: string) => Promise<void>;
@@ -56,6 +67,13 @@ interface SidebarProps {
 }
 
 const EXPANDED_PROJ_KEY = 'zywoo_v2_expanded_projects';
+
+const PROJECT_PAGES: Array<{ id: ProjectSubPage; label: string; icon: React.ReactNode }> = [
+  { id: 'dashboard', label: '态势总览', icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'master', label: '人员总表', icon: <Table2 className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'trips', label: '行程航班', icon: <Plane className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'collab', label: '协同变更流', icon: <GitPullRequest className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+];
 
 function loadExpandedProjects(): Record<string, boolean> {
   try {
@@ -71,6 +89,7 @@ export function Sidebar({
   session,
   projects,
   threads,
+  activeView,
   activeThreadId,
   draftScope,
   collapsed,
@@ -79,6 +98,7 @@ export function Sidebar({
   onToggleCollapse,
   onCloseMobile,
   onToggleTheme,
+  onSelectProjectPage,
   onSelectThread,
   onStartNewChat,
   onRenameThread,
@@ -92,11 +112,11 @@ export function Sidebar({
     loadExpandedProjects(),
   );
   const [showArchived, setShowArchived] = React.useState(false);
+  const [openMenuThreadId, setOpenMenuThreadId] = React.useState('');
   const [renameTarget, setRenameTarget] = React.useState<ChatThread | null>(null);
   const [renameText, setRenameText] = React.useState('');
   const [renaming, setRenaming] = React.useState(false);
 
-  // 默认展开第一个项目，方便首屏直接看到项目会话结构
   React.useEffect(() => {
     if (projects.length > 0 && Object.keys(expandedProjects).length === 0) {
       const next = { [projects[0].id]: true };
@@ -165,14 +185,16 @@ export function Sidebar({
   const avatarLetter = displayName.trim().slice(0, 1).toUpperCase() || 'Z';
 
   const renderThreadRow = (t: ChatThread, indent = false) => {
-    const isActive = t.thread_id === activeThreadId;
+    const isActive = activeView.kind === 'chat' && t.thread_id === activeThreadId;
+    const isMenuOpen = openMenuThreadId === t.thread_id;
+
     return (
       <div
         key={t.thread_id}
         className={cn(
           'group relative flex items-center gap-1.5 rounded-[6px] py-1.5 pr-1.5 text-[13px] transition-colors duration-100 cursor-pointer select-none',
           indent ? 'pl-7' : 'pl-2.5',
-          isActive
+          isActive || isMenuOpen
             ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
         )}
@@ -181,31 +203,40 @@ export function Sidebar({
           onCloseMobile();
         }}
       >
-        <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-65" />
+        <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-60" />
         <span className="min-w-0 flex-1 truncate">{t.title || '未命名会话'}</span>
-        {t.archived && (
-          <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1 text-[10.5px] text-[var(--text-tertiary)]">
-            归档
-          </span>
-        )}
-        <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums group-hover:hidden">
-          {formatRelativeDate(t.updated_at)}
-        </span>
+
+        {/* 固定宽度右侧槽位：日期与操作按钮平滑淡切，按钮永远保留在布局流中防止弹出菜单飘到左上角 */}
         <div
-          className="hidden shrink-0 group-hover:flex items-center"
+          className="relative flex h-6 w-11 shrink-0 items-center justify-end"
           onClick={(e) => e.stopPropagation()}
         >
-          <DropdownMenu>
+          <span
+            className={cn(
+              'pointer-events-none text-[11px] text-[var(--text-tertiary)] tabular-nums transition-opacity duration-100',
+              isMenuOpen ? 'opacity-0' : 'opacity-100 group-hover:opacity-0',
+            )}
+          >
+            {formatRelativeDate(t.updated_at)}
+          </span>
+
+          <DropdownMenu
+            open={isMenuOpen}
+            onOpenChange={(open) => setOpenMenuThreadId(open ? t.thread_id : '')}
+          >
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
                 aria-label="会话操作"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] cursor-pointer"
+                className={cn(
+                  'absolute right-0 top-0 inline-flex h-6 w-6 items-center justify-center rounded-[5px] text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] transition-opacity duration-100 cursor-pointer',
+                  isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+                )}
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" sideOffset={4}>
               <DropdownMenuItem onSelect={() => openRename(t)}>
                 <Pencil className="h-3.5 w-3.5 opacity-70" />
                 <span>重命名</span>
@@ -270,7 +301,7 @@ export function Sidebar({
           }}
           className={cn(
             'flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
-            !activeThreadId && draftScope.scope === 'ephemeral'
+            activeView.kind === 'chat' && !activeThreadId && draftScope.scope === 'ephemeral'
               ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
           )}
@@ -282,16 +313,16 @@ export function Sidebar({
 
       {/* 导航滚动区 */}
       <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
-        {/* 项目工作区 */}
+        {/* 项目页面树 */}
         <div>
           <div className="flex items-center justify-between px-2 pb-1">
             <span className="text-[11.5px] font-medium text-[var(--text-tertiary)]">项目空间</span>
             <a
               href="/"
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-              title="在新版业务表格上线前，可随时返回老版管理总表、排房、接送与餐食"
+              title="排房/接送/餐食暂可在老版打开"
             >
-              <span>老版业务</span>
+              <span>老版排房/餐食</span>
               <ArrowUpRight className="h-3 w-3" />
             </a>
           </div>
@@ -299,20 +330,14 @@ export function Sidebar({
           {projects.length === 0 ? (
             <div className="px-2.5 py-2 text-[12px] text-[var(--text-tertiary)]">暂无授权项目</div>
           ) : (
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {projects.map((proj) => {
                 const isOpen = !!expandedProjects[proj.id];
                 const pThreads = projectThreadMap.get(proj.id) || [];
-                const isDraftingThis = !activeThreadId && draftScope.scope === 'project' && draftScope.projectId === proj.id;
                 return (
                   <div key={proj.id}>
                     <div
-                      className={cn(
-                        'group flex items-center gap-1 rounded-[6px] px-1.5 py-1.5 text-[13px] transition-colors cursor-pointer select-none',
-                        isDraftingThis
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
-                      )}
+                      className="group flex items-center gap-1 rounded-[6px] px-1.5 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer select-none"
                       onClick={() => toggleProject(proj.id)}
                     >
                       <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-tertiary)]">
@@ -320,7 +345,7 @@ export function Sidebar({
                       </span>
                       <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
                       <span className="min-w-0 flex-1 truncate">{proj.title}</span>
-                      <Tooltip content="在该项目下新建对话" side="right">
+                      <Tooltip content="在该项目下新建 AI 对话" side="right">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -339,21 +364,55 @@ export function Sidebar({
 
                     {isOpen && (
                       <div className="mt-0.5 space-y-0.5">
-                        {pThreads.length === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onStartNewChat('project', proj.id);
-                              onCloseMobile();
-                            }}
-                            className="flex w-full items-center gap-1.5 rounded-[6px] py-1 pl-7 pr-2 text-[12px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)] cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                            <span>开始项目对话</span>
-                          </button>
-                        ) : (
-                          pThreads.map((t) => renderThreadRow(t, true))
-                        )}
+                        {/* 核心业务子页面 */}
+                        {PROJECT_PAGES.map((pg) => {
+                          const isPgActive =
+                            activeView.kind === 'project_page' &&
+                            activeView.projectId === proj.id &&
+                            activeView.page === pg.id;
+                          return (
+                            <button
+                              key={pg.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectProjectPage(proj.id, pg.id);
+                                onCloseMobile();
+                              }}
+                              className={cn(
+                                'flex w-full items-center gap-2 rounded-[6px] py-1.5 pl-7 pr-2 text-left text-[13px] transition-colors cursor-pointer',
+                                isPgActive
+                                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                              )}
+                            >
+                              {pg.icon}
+                              <span className="truncate">{pg.label}</span>
+                            </button>
+                          );
+                        })}
+
+                        {/* 项目 AI 会话分组 */}
+                        <div className="pt-1.5">
+                          <div className="flex items-center justify-between pl-7 pr-2 pb-0.5">
+                            <span className="text-[11px] font-medium text-[var(--text-tertiary)]">AI 会话</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onStartNewChat('project', proj.id);
+                                onCloseMobile();
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                              <span>新对话</span>
+                            </button>
+                          </div>
+                          {pThreads.length === 0 ? (
+                            <div className="pl-7 py-1 text-[12px] text-[var(--text-tertiary)]">暂无项目对话</div>
+                          ) : (
+                            pThreads.map((t) => renderThreadRow(t, true))
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -474,16 +533,10 @@ export function Sidebar({
 
   return (
     <>
-      {/* 桌面端常驻/可折叠侧栏 */}
       {!collapsed && <div className="hidden md:flex h-full">{innerContent}</div>}
-
-      {/* 移动端抽屉侧栏 */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
-          <div
-            className="animate-overlay-in fixed inset-0 bg-black/35"
-            onClick={onCloseMobile}
-          />
+          <div className="animate-overlay-in fixed inset-0 bg-black/35" onClick={onCloseMobile} />
           <div className="relative z-10 flex h-full">{innerContent}</div>
         </div>
       )}
