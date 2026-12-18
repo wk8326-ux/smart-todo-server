@@ -30,7 +30,8 @@ import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type ActiveViewState } from './components/Sidebar';
 import { TransfersView } from './components/TransfersView';
 import { TripsView } from './components/TripsView';
-import { ToastProvider, Tooltip, TooltipProvider, useToast } from './components/ui/primitives';
+import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
+import { ResizeSeparator, ToastProvider, Tooltip, TooltipProvider, useToast } from './components/ui/primitives';
 
 const THEME_KEY = 'zywoo_v2_theme';
 const SIDEBAR_COLLAPSED_KEY = 'zywoo_v2_sidebar_collapsed';
@@ -73,11 +74,30 @@ function getInitialView(): ActiveViewState {
   return { kind: 'chat' };
 }
 
-function WorkbenchApp() {
+function useIsDesktopLg(): boolean {
+  const [ok, setOk] = React.useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
+  );
+  React.useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setOk(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return ok;
+}
+
+function WorkbenchApp({
+  theme,
+  onSetTheme,
+}: {
+  theme: 'light' | 'dark';
+  onSetTheme: (next: 'light' | 'dark') => void;
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const isDesktopLg = useIsDesktopLg();
 
-  const [theme, setThemeState] = React.useState<'light' | 'dark'>(getInitialTheme);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
@@ -130,15 +150,11 @@ function WorkbenchApp() {
     }
   }, []);
 
-  const setTheme = React.useCallback((next: 'light' | 'dark') => {
-    setThemeState(next);
-    document.documentElement.setAttribute('data-theme', next);
-    try {
-      localStorage.setItem(THEME_KEY, next);
-    } catch {
-      // ignore
-    }
-  }, []);
+  const setTheme = onSetTheme;
+  const aiSplitStorage = useDefaultLayout({
+    id: 'zywoo_v2_ai_split',
+    panelIds: ['main-workspace', 'ai-drawer'],
+  });
 
   React.useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -408,156 +424,322 @@ function WorkbenchApp() {
           onOpenSettings={() => setSettingsOpen(true)}
         />
       ) : (
-        /* 项目业务页面 + 右侧 AI 同屏联动抽屉 */
+        /* 项目业务页面 + 右侧可自由拖宽 AI 同屏联动分栏 */
         <div className="flex min-w-0 flex-1 overflow-hidden">
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            {/* 统一 44px Notion 业务面包屑顶栏 */}
-            <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setMobileSidebarOpen(true)}
-                  aria-label="打开菜单"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
-                >
-                  <Menu className="h-4 w-4" />
-                </button>
+          {aiDrawerOpen && isDesktopLg ? (
+            <Group
+              orientation="horizontal"
+              defaultLayout={aiSplitStorage.defaultLayout}
+              onLayoutChanged={aiSplitStorage.onLayoutChanged}
+              className="flex min-w-0 flex-1 overflow-hidden"
+            >
+              <Panel id="main-workspace" minSize="45%" className="flex min-w-0 flex-col overflow-hidden">
+                <div className="flex h-full min-w-0 flex-col overflow-hidden">
+                  {/* 统一 44px Notion 业务面包屑顶栏 */}
+                  <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setMobileSidebarOpen(true)}
+                        aria-label="打开菜单"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
+                      >
+                        <Menu className="h-4 w-4" />
+                      </button>
 
-                {sidebarCollapsed && (
-                  <Tooltip content="展开侧边栏" side="bottom">
+                      {sidebarCollapsed && (
+                        <Tooltip content="展开侧边栏" side="bottom">
+                          <button
+                            type="button"
+                            onClick={toggleSidebarCollapse}
+                            aria-label="展开侧边栏"
+                            className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            <PanelLeftOpen className="h-4 w-4" />
+                          </button>
+                        </Tooltip>
+                      )}
+
+                      <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+                        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                          <FolderKanban className="h-3.5 w-3.5 opacity-75" />
+                          <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
+                        </span>
+                        <span className="text-[var(--text-tertiary)]">/</span>
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {PAGE_LABELS[activeView.page]}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+                        className={cn(
+                          'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
+                          aiDrawerOpen
+                            ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                            : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                        )}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>AI 助手</span>
+                      </button>
+                    </div>
+                  </header>
+
+                  {activeView.page === 'dashboard' && (
+                    <DashboardView
+                      projectId={activeView.projectId}
+                      onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'master' && (
+                    <MasterTableView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'trips' && (
+                    <TripsView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'rooms' && (
+                    <RoomsView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'transfers' && (
+                    <TransfersView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'meals' && (
+                    <MealsView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                  {activeView.page === 'collab' && (
+                    <CollabView
+                      projectId={activeView.projectId}
+                      session={authQuery.data}
+                      onUiContextChange={setActiveUiContext}
+                    />
+                  )}
+                </div>
+              </Panel>
+              <ResizeSeparator />
+              <Panel
+                id="ai-drawer"
+                defaultSize={400}
+                minSize={300}
+                maxSize="52%"
+                groupResizeBehavior="preserve-pixel-size"
+                className="bg-[var(--bg-canvas)]"
+              >
+                <div className="h-full w-full">
+                  <ChatWorkspace
+                    drawerMode
+                    session={authQuery.data}
+                    projects={projects}
+                    activeThread={drawerThread}
+                    draftScope={{ scope: 'project', projectId: activeView.projectId }}
+                    messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
+                    loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
+                    modelOptions={threadsQuery.data?.model_options || []}
+                    defaultModel={threadsQuery.data?.default_model || ''}
+                    apiConfigured={threadsQuery.data?.api_configured ?? true}
+                    sidebarCollapsed={sidebarCollapsed}
+                    drawerThreads={currentProjectThreads}
+                    uiContext={activeUiContext}
+                    onCloseDrawer={() => setAiDrawerOpen(false)}
+                    onSelectDrawerThread={(thr) =>
+                      setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }))
+                    }
+                    onNewDrawerThread={() =>
+                      setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: '' }))
+                    }
+                    onExpandSidebar={toggleSidebarCollapse}
+                    onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                    onThreadCreatedOrUpdated={(thr) => {
+                      if (thr.thread_id) {
+                        setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }));
+                      }
+                      qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                    }}
+                    onMessagesChanged={(tid) => {
+                      qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
+                      qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                    }}
+                    onProjectDataMutated={handleProjectDataMutated}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                  />
+                </div>
+              </Panel>
+            </Group>
+          ) : (
+            <>
+              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+                {/* 统一 44px Notion 业务面包屑顶栏 */}
+                <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={toggleSidebarCollapse}
-                      aria-label="展开侧边栏"
-                      className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                      onClick={() => setMobileSidebarOpen(true)}
+                      aria-label="打开菜单"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
                     >
-                      <PanelLeftOpen className="h-4 w-4" />
+                      <Menu className="h-4 w-4" />
                     </button>
-                  </Tooltip>
+
+                    {sidebarCollapsed && (
+                      <Tooltip content="展开侧边栏" side="bottom">
+                        <button
+                          type="button"
+                          onClick={toggleSidebarCollapse}
+                          aria-label="展开侧边栏"
+                          className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <PanelLeftOpen className="h-4 w-4" />
+                        </button>
+                      </Tooltip>
+                    )}
+
+                    <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+                      <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                        <FolderKanban className="h-3.5 w-3.5 opacity-75" />
+                        <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
+                      </span>
+                      <span className="text-[var(--text-tertiary)]">/</span>
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {PAGE_LABELS[activeView.page]}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+                      className={cn(
+                        'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
+                        aiDrawerOpen
+                          ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+                      )}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>AI 助手</span>
+                    </button>
+                  </div>
+                </header>
+
+                {activeView.page === 'dashboard' && (
+                  <DashboardView
+                    projectId={activeView.projectId}
+                    onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
+                    onUiContextChange={setActiveUiContext}
+                  />
                 )}
+                {activeView.page === 'master' && (
+                  <MasterTableView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+                {activeView.page === 'trips' && (
+                  <TripsView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+                {activeView.page === 'rooms' && (
+                  <RoomsView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+                {activeView.page === 'transfers' && (
+                  <TransfersView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+                {activeView.page === 'meals' && (
+                  <MealsView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+                {activeView.page === 'collab' && (
+                  <CollabView
+                    projectId={activeView.projectId}
+                    session={authQuery.data}
+                    onUiContextChange={setActiveUiContext}
+                  />
+                )}
+              </div>
 
-                <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-                  <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
-                    <FolderKanban className="h-3.5 w-3.5 opacity-75" />
-                    <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
-                  </span>
-                  <span className="text-[var(--text-tertiary)]">/</span>
-                  <span className="truncate font-medium text-[var(--text-primary)]">
-                    {PAGE_LABELS[activeView.page]}
-                  </span>
+              {aiDrawerOpen && !isDesktopLg && (
+                <div className="fixed inset-0 z-40 flex justify-end bg-black/30">
+                  <div className="h-full w-[min(92vw,420px)] bg-[var(--bg-canvas)] shadow-2xl">
+                    <ChatWorkspace
+                      drawerMode
+                      session={authQuery.data}
+                      projects={projects}
+                      activeThread={drawerThread}
+                      draftScope={{ scope: 'project', projectId: activeView.projectId }}
+                      messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
+                      loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
+                      modelOptions={threadsQuery.data?.model_options || []}
+                      defaultModel={threadsQuery.data?.default_model || ''}
+                      apiConfigured={threadsQuery.data?.api_configured ?? true}
+                      sidebarCollapsed={sidebarCollapsed}
+                      drawerThreads={currentProjectThreads}
+                      uiContext={activeUiContext}
+                      onCloseDrawer={() => setAiDrawerOpen(false)}
+                      onSelectDrawerThread={(thr) =>
+                        setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }))
+                      }
+                      onNewDrawerThread={() =>
+                        setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: '' }))
+                      }
+                      onExpandSidebar={toggleSidebarCollapse}
+                      onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                      onThreadCreatedOrUpdated={(thr) => {
+                        if (thr.thread_id) {
+                          setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }));
+                        }
+                        qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                      }}
+                      onMessagesChanged={(tid) => {
+                        qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
+                        qc.invalidateQueries({ queryKey: ['chat-threads'] });
+                      }}
+                      onProjectDataMutated={handleProjectDataMutated}
+                      onOpenSettings={() => setSettingsOpen(true)}
+                    />
+                  </div>
                 </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
-                  className={cn(
-                    'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
-                    aiDrawerOpen
-                      ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
-                  )}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>AI 助手</span>
-                </button>
-              </div>
-            </header>
-
-            {activeView.page === 'dashboard' && (
-              <DashboardView
-                projectId={activeView.projectId}
-                onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'master' && (
-              <MasterTableView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'trips' && (
-              <TripsView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'rooms' && (
-              <RoomsView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'transfers' && (
-              <TransfersView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'meals' && (
-              <MealsView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-            {activeView.page === 'collab' && (
-              <CollabView
-                projectId={activeView.projectId}
-                session={authQuery.data}
-                onUiContextChange={setActiveUiContext}
-              />
-            )}
-          </div>
-
-          {/* 右侧 AI 同屏联动侧边栏（桌面端并排分屏，移动端全屏浮层） */}
-          {aiDrawerOpen && (
-            <div className="fixed inset-0 z-40 flex justify-end bg-black/25 lg:static lg:inset-auto lg:z-auto lg:w-[420px] lg:shrink-0 lg:bg-transparent lg:border-l lg:border-[var(--border-hairline)]">
-              <div className="h-full w-[min(92vw,420px)] lg:w-full bg-[var(--bg-canvas)] shadow-2xl lg:shadow-none">
-                <ChatWorkspace
-                  drawerMode
-                  session={authQuery.data}
-                  projects={projects}
-                  activeThread={drawerThread}
-                  draftScope={{ scope: 'project', projectId: activeView.projectId }}
-                  messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
-                  loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
-                  modelOptions={threadsQuery.data?.model_options || []}
-                  defaultModel={threadsQuery.data?.default_model || ''}
-                  apiConfigured={threadsQuery.data?.api_configured ?? true}
-                  sidebarCollapsed={sidebarCollapsed}
-                  drawerThreads={currentProjectThreads}
-                  uiContext={activeUiContext}
-                  onCloseDrawer={() => setAiDrawerOpen(false)}
-                  onSelectDrawerThread={(thr) =>
-                    setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }))
-                  }
-                  onNewDrawerThread={() =>
-                    setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: '' }))
-                  }
-                  onExpandSidebar={toggleSidebarCollapse}
-                  onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-                  onThreadCreatedOrUpdated={(thr) => {
-                    if (thr.thread_id) {
-                      setDrawerThreadByProject((prev) => ({ ...prev, [activeView.projectId]: thr.thread_id }));
-                    }
-                    qc.invalidateQueries({ queryKey: ['chat-threads'] });
-                  }}
-                  onMessagesChanged={(tid) => {
-                    qc.invalidateQueries({ queryKey: ['chat-messages', tid] });
-                    qc.invalidateQueries({ queryKey: ['chat-threads'] });
-                  }}
-                  onProjectDataMutated={handleProjectDataMutated}
-                  onOpenSettings={() => setSettingsOpen(true)}
-                />
-              </div>
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -580,10 +762,26 @@ function WorkbenchApp() {
 }
 
 export default function App() {
+  const [theme, setThemeState] = React.useState<'light' | 'dark'>(getInitialTheme);
+
+  const handleSetTheme = React.useCallback((next: 'light' | 'dark') => {
+    setThemeState(next);
+    document.documentElement.setAttribute('data-theme', next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  React.useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+  }, [theme]);
+
   return (
     <TooltipProvider>
-      <ToastProvider>
-        <WorkbenchApp />
+      <ToastProvider theme={theme}>
+        <WorkbenchApp theme={theme} onSetTheme={handleSetTheme} />
       </ToastProvider>
     </TooltipProvider>
   );

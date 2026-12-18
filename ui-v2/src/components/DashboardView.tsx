@@ -59,6 +59,7 @@ interface WidgetPref {
 const LAYOUT_KEY = 'zywoo_v2_dashboard_layout_v1';
 const KPI_STYLE_KEY = 'zywoo_v2_dashboard_kpi_style';
 const PALETTE_KEY = 'zywoo_v2_dashboard_palette';
+const CUSTOM_COLORS_KEY = 'zywoo_v2_dashboard_custom_colors';
 
 interface ChartPalette {
   id: string;
@@ -70,6 +71,15 @@ interface ChartPalette {
   danger: string; // 冲突 / 超载
   idle: string; // 空余床位 / 待排
 }
+
+const COLOR_SLOTS: Array<{ key: keyof Omit<ChartPalette, 'id' | 'name'>; label: string }> = [
+  { key: 'c1', label: '主数据（去程/嘉宾）' },
+  { key: 'c2', label: '次数据（返程/员工）' },
+  { key: 'ok', label: '正常 / 已排 / 入住' },
+  { key: 'warn', label: '预警 / 待排 / 预留' },
+  { key: 'danger', label: '冲突 / 超载' },
+  { key: 'idle', label: '空余 / 底色' },
+];
 
 const CHART_PALETTES: ChartPalette[] = [
   {
@@ -365,17 +375,45 @@ export function DashboardView({
       return 'aurora';
     }
   });
-  const pal = React.useMemo(
-    () => CHART_PALETTES.find((p) => p.id === paletteId) || CHART_PALETTES[0],
-    [paletteId],
-  );
+  const [customColors, setCustomColors] = React.useState<Partial<Omit<ChartPalette, 'id' | 'name'>>>(() => {
+    try {
+      const raw = localStorage.getItem(CUSTOM_COLORS_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const pal = React.useMemo<ChartPalette>(() => {
+    const base = CHART_PALETTES.find((p) => p.id === paletteId) || CHART_PALETTES[0];
+    return {
+      ...base,
+      ...customColors,
+      name: Object.keys(customColors).length > 0 ? '自定义配色' : base.name,
+    };
+  }, [paletteId, customColors]);
+
   const selectPalette = (id: string) => {
     setPaletteId(id);
+    setCustomColors({});
     try {
       localStorage.setItem(PALETTE_KEY, id);
+      localStorage.removeItem(CUSTOM_COLORS_KEY);
     } catch {
       // ignore
     }
+  };
+
+  const updateCustomColor = (key: keyof Omit<ChartPalette, 'id' | 'name'>, hex: string) => {
+    setCustomColors((prev) => {
+      const next = { ...prev, [key]: hex };
+      try {
+        localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const saveLayout = React.useCallback((next: WidgetPref[]) => {
@@ -933,35 +971,79 @@ export function DashboardView({
             {d.project_title || '态势总览'}
           </h1>
           <div className="flex items-center gap-1.5">
-            {/* 数据图表高级配色方案切换 */}
+            {/* 自定义取色盘 + 预设方案 */}
             <Popover>
               <PopoverTrigger asChild>
                 <Button size="sm" variant="secondary">
                   <Palette className="h-3.5 w-3.5" />
-                  <span>{pal.name}</span>
+                  <span>调色盘</span>
                 </Button>
               </PopoverTrigger>
-              <PopoverContent align="end" className="w-[210px] p-2 space-y-1">
-                <div className="px-2 py-1 text-[11.5px] font-medium text-[var(--text-tertiary)]">图表色板</div>
-                {CHART_PALETTES.map((p) => (
+              <PopoverContent align="end" className="w-[276px] p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-semibold">自定义图表配色</span>
                   <button
-                    key={p.id}
                     type="button"
-                    onClick={() => selectPalette(p.id)}
-                    className={cn(
-                      'flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-[12.5px] cursor-pointer transition-colors',
-                      p.id === pal.id ? 'bg-[var(--bg-active)] font-medium' : 'hover:bg-[var(--bg-hover)]',
-                    )}
+                    onClick={() => selectPalette('aurora')}
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    <span>{p.name}</span>
-                    <span className="flex items-center gap-1">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.c1 }} />
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.c2 }} />
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.ok }} />
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: p.warn }} />
-                    </span>
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重置</span>
                   </button>
-                ))}
+                </div>
+
+                {/* 6 槽位自由取色器 */}
+                <div className="space-y-1.5">
+                  {COLOR_SLOTS.map((slot) => (
+                    <div key={slot.key} className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="text-[var(--text-secondary)] truncate">{slot.label}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="color"
+                          value={pal[slot.key]}
+                          onChange={(e) => updateCustomColor(slot.key, e.target.value)}
+                          className="h-6 w-7 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0"
+                        />
+                        <input
+                          type="text"
+                          value={pal[slot.key]}
+                          onChange={(e) => {
+                            const v = e.target.value.trim();
+                            if (/^#[0-9a-fA-F]{6}$/.test(v)) updateCustomColor(slot.key, v);
+                          }}
+                          className="h-6 w-[66px] rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 font-mono text-[11px] text-[var(--text-primary)]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 快捷预设 */}
+                <div className="border-t border-[var(--border-hairline)] pt-2 space-y-1">
+                  <div className="text-[11px] text-[var(--text-tertiary)]">快速预设</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {CHART_PALETTES.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => selectPalette(p.id)}
+                        className={cn(
+                          'flex items-center justify-between rounded-[6px] border px-2 py-1 text-[11.5px] cursor-pointer transition-colors',
+                          p.id === paletteId && Object.keys(customColors).length === 0
+                            ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium'
+                            : 'border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]',
+                        )}
+                      >
+                        <span>{p.name}</span>
+                        <span className="flex items-center gap-0.5">
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.c1 }} />
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.c2 }} />
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.ok }} />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </PopoverContent>
             </Popover>
 

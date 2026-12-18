@@ -5,6 +5,8 @@ import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
+import { Separator, type SeparatorProps } from 'react-resizable-panels';
+import { Toaster, toast as sonnerToast } from 'sonner';
 import { cn } from '../../lib/utils';
 
 /* ========== Button ========== */
@@ -296,7 +298,7 @@ export function DropdownMenuItem({
   className,
 }: {
   children: React.ReactNode;
-  onSelect?: () => void;
+  onSelect?: (event: Event) => void;
   danger?: boolean;
   disabled?: boolean;
   className?: string;
@@ -424,15 +426,34 @@ export function PillSearchInput({
   );
 }
 
-/* ========== Lightweight Toast ========== */
-export interface ToastItem {
-  id: number;
-  message: string;
-  tone: 'neutral' | 'success' | 'error';
+/* ========== Resizable Separator（react-resizable-panels 统一样式句柄，双击复原） ========== */
+export function ResizeSeparator({ className, ...props }: SeparatorProps) {
+  return (
+    <Separator
+      title="拖拽调整宽度（双击复原）"
+      className={cn(
+        'group relative w-[5px] shrink-0 cursor-col-resize bg-transparent focus:outline-none select-none',
+        className,
+      )}
+      {...props}
+    >
+      <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[var(--border-hairline)] transition-all duration-150 group-hover:w-[2px] group-hover:bg-[var(--border-strong)] group-data-[separator=active]:w-[2px] group-data-[separator=active]:bg-[var(--accent)]" />
+    </Separator>
+  );
+}
+
+/* ========== Toast（基于 Sonner，支持带「撤回」按钮的高级交互） ========== */
+export interface ToastOptions {
+  description?: string;
+  duration?: number;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 interface ToastCtxValue {
-  toast: (message: string, tone?: 'neutral' | 'success' | 'error') => void;
+  toast: (message: string, tone?: 'neutral' | 'success' | 'error', options?: ToastOptions) => void;
 }
 
 const ToastContext = React.createContext<ToastCtxValue>({ toast: () => {} });
@@ -441,39 +462,48 @@ export function useToast() {
   return React.useContext(ToastContext);
 }
 
-export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const [items, setItems] = React.useState<ToastItem[]>([]);
-  const idRef = React.useRef(1);
-
-  const toast = React.useCallback((message: string, tone: 'neutral' | 'success' | 'error' = 'neutral') => {
-    const id = idRef.current++;
-    setItems((prev) => [...prev.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => {
-      setItems((prev) => prev.filter((it) => it.id !== id));
-    }, 2800);
-  }, []);
+export function ToastProvider({ children, theme = 'light' }: { children: React.ReactNode; theme?: 'light' | 'dark' }) {
+  const toast = React.useCallback(
+    (message: string, tone: 'neutral' | 'success' | 'error' = 'neutral', options?: ToastOptions) => {
+      const opts = {
+        description: options?.description,
+        duration: options?.duration ?? (options?.action ? 4500 : 2800),
+        action: options?.action
+          ? {
+              label: options.action.label,
+              onClick: options.action.onClick,
+            }
+          : undefined,
+      };
+      if (tone === 'error') {
+        sonnerToast.error(message, opts);
+      } else if (tone === 'success') {
+        sonnerToast.success(message, opts);
+      } else {
+        sonnerToast(message, opts);
+      }
+    },
+    [],
+  );
 
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2">
-        {items.map((it) => (
-          <div
-            key={it.id}
-            className={cn(
-              'animate-pop-in pointer-events-auto flex items-center gap-2 rounded-[8px] px-3.5 py-2 text-[13px] font-medium shadow-[var(--shadow-popover)]',
-              it.tone === 'error'
-                ? 'bg-[var(--status-red)] text-white'
-                : it.tone === 'success'
-                  ? 'bg-[#2f2e2a] text-white dark:bg-[#343434]'
-                  : 'bg-[#2f2e2a] text-white dark:bg-[#343434]',
-            )}
-          >
-            {it.tone === 'success' && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
-            <span>{it.message}</span>
-          </div>
-        ))}
-      </div>
+      <Toaster
+        position="bottom-right"
+        theme={theme}
+        richColors={false}
+        closeButton={false}
+        toastOptions={{
+          classNames: {
+            toast:
+              '!rounded-[10px] !border !border-[var(--border-default)] !bg-[var(--bg-elevated)] !text-[var(--text-primary)] !shadow-[var(--shadow-popover)] !text-[13px] !py-2.5 !px-3.5',
+            description: '!text-[12px] !text-[var(--text-secondary)]',
+            actionButton:
+              '!rounded-full !bg-[var(--btn-primary-bg)] !text-[var(--btn-primary-text)] !text-[11.5px] !font-medium !px-2.5 !h-6 hover:!opacity-90 !cursor-pointer',
+          },
+        }}
+      />
     </ToastContext.Provider>
   );
 }

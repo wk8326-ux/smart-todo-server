@@ -11,19 +11,27 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { Command } from 'cmdk';
+import { Group, Panel, useDefaultLayout, type PanelImperativeHandle } from 'react-resizable-panels';
 import {
   AlertTriangle,
   ArrowRightLeft,
   BedDouble,
+  Calculator,
   CalendarDays,
   Check,
+  Crown,
   Download,
   Eraser,
+  Filter,
   GanttChart,
   LayoutGrid,
+  Link2,
   Loader2,
   Lock,
   Minus,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -34,6 +42,7 @@ import {
   Trash2,
   Undo2,
   Unlock,
+  UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -48,6 +57,7 @@ import {
   type LogisticsBoard,
   type RoomRecord,
   type RoomStayRecord,
+  type StayConflictRecord,
 } from '../lib/api';
 import { cn } from '../lib/utils';
 import {
@@ -61,6 +71,10 @@ import {
   DropdownMenuTrigger,
   Input,
   PillSearchInput,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  ResizeSeparator,
   SegmentedPills,
   Tooltip,
   useToast,
@@ -78,8 +92,141 @@ function getWeekdayCn(ymd: string): string {
   return Number.isNaN(dt.getTime()) ? '' : WEEKDAYS[dt.getDay()];
 }
 
-function getGuestPref(g: GuestRecord, board?: LogisticsBoard) {
-  return g.room_pref || board?.room_prefs?.[g.guest_id] || null;
+function addDaysYmd(ymd: string, delta: number): string {
+  if (!ymd || ymd.length < 10) return ymd;
+  const dt = new Date(`${ymd}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return ymd;
+  dt.setDate(dt.getDate() + delta);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function rtPrefMatches(pref: string, actual: string): boolean {
+  const p = String(pref || '').trim();
+  const a = String(actual || '').trim();
+  if (!p || !a) return true;
+  if (a.includes(p) || p.includes(a)) return true;
+  if (p === '标间' && (a.includes('双床') || a.includes('标准'))) return true;
+  if (p === '大床' && (a.includes('大床') || a.includes('单间'))) return true;
+  if (p === '套房' && a.includes('套')) return true;
+  return false;
+}
+
+/** 工作人员图形图标（与老版一致：实心人像剪影，非丑陋文字块） */
+function StaffIcon() {
+  return (
+    <span
+      title="工作人员"
+      className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-amber-400"
+    >
+      <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+        <circle cx="12" cy="7.5" r="4.3" />
+        <path d="M4 20.5c0-3.9 3.6-6.5 8-6.5s8 2.6 8 6.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" />
+      </svg>
+    </span>
+  );
+}
+
+interface ResolvedPref {
+  mode: 'default' | 'solo' | 'paired';
+  roomTypePref: string;
+  groupId: string;
+  teammates: GuestRecord[];
+}
+
+function resolveGuestPref(g: GuestRecord, groupMembersMap: Map<string, GuestRecord[]>): ResolvedPref {
+  const modeRaw = String(g.room_pref_mode || g.room_pref?.mode || '').trim();
+  const roomTypePref = String(g.room_type_pref || g.room_pref?.room_type_pref || '').trim();
+  const groupId = String(g.room_group_id || g.room_pref?.group_id || '').trim();
+  const teammates = groupId
+    ? (groupMembersMap.get(groupId) || []).filter((x) => x.guest_id !== g.guest_id)
+    : [];
+  const mode: 'default' | 'solo' | 'paired' =
+    modeRaw === 'solo' ? 'solo' : modeRaw === 'paired' || teammates.length > 0 ? 'paired' : 'default';
+  return { mode, roomTypePref, groupId, teammates };
+}
+
+function PrefPill({
+  pref,
+  actualRoomType,
+  canEdit,
+  onClick,
+  showEmptyHover,
+}: {
+  pref: ResolvedPref;
+  actualRoomType?: string;
+  canEdit: boolean;
+  onClick?: () => void;
+  showEmptyHover?: boolean;
+}) {
+  const mismatch = Boolean(actualRoomType && pref.roomTypePref && !rtPrefMatches(pref.roomTypePref, actualRoomType));
+
+  let iconNode: React.ReactNode = null;
+  let text = '';
+  let cls = '';
+  let tip = '点击设置住宿偏好';
+
+  if (pref.mode === 'solo') {
+    iconNode = <Lock className="h-2.5 w-2.5 shrink-0" />;
+    text = pref.roomTypePref ? `单住·${pref.roomTypePref}` : '单住';
+    cls = mismatch
+      ? 'bg-rose-500/25 text-rose-300 border-rose-500/50'
+      : 'bg-amber-500/20 text-amber-300 border-amber-500/35';
+    tip = `必须单住${pref.roomTypePref ? ` · 偏好${pref.roomTypePref}` : ''}${mismatch ? '（当前房型不符！）' : ''}`;
+  } else if (pref.mode === 'paired') {
+    iconNode = <Link2 className="h-2.5 w-2.5 shrink-0" />;
+    text = pref.roomTypePref ? `同住·${pref.roomTypePref}` : '同住';
+    cls = mismatch
+      ? 'bg-rose-500/25 text-rose-300 border-rose-500/50'
+      : 'bg-violet-500/25 text-violet-300 border-violet-500/40';
+    tip = `绑定同住：${pref.teammates.map((t) => t.name).join('、') || '已分组'}${pref.roomTypePref ? ` · 偏好${pref.roomTypePref}` : ''}${mismatch ? '（当前房型不符！）' : ''}`;
+  } else if (pref.roomTypePref) {
+    text = pref.roomTypePref;
+    cls = mismatch
+      ? 'bg-rose-500/25 text-rose-300 border-rose-500/50'
+      : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/35';
+    tip = `偏好房型：${pref.roomTypePref}${mismatch ? '（当前房型不符！）' : ''}`;
+  }
+
+  if (!text) {
+    if (!showEmptyHover || !canEdit) return null;
+    return (
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick?.();
+        }}
+        className="shrink-0 rounded px-1 text-[10px] text-[var(--text-tertiary)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        偏好
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={!canEdit}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.();
+      }}
+      title={tip}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0 text-[10px] font-medium leading-[15px] whitespace-nowrap transition-opacity',
+        cls,
+        canEdit ? 'cursor-pointer hover:opacity-85' : 'cursor-default',
+      )}
+    >
+      {iconNode}
+      <span>{text}</span>
+    </button>
+  );
 }
 
 function getEffectiveHotels(board?: LogisticsBoard): Array<HotelConfig & { id: string; name: string }> {
@@ -94,24 +241,25 @@ function getEffectiveHotels(board?: LogisticsBoard): Array<HotelConfig & { id: s
   const map = new Map<string, HotelConfig & { id: string; name: string }>();
   for (const r of board?.rooms || []) {
     const id = String(r.hotel_id || r.hotel_name || 'default');
-    if (!map.has(id)) {
-      map.set(id, { id, name: String(r.hotel_name || '主酒店') });
-    }
+    if (!map.has(id)) map.set(id, { id, name: String(r.hotel_name || '主酒店') });
   }
   return Array.from(map.values());
 }
 
-/* ========== 高密度可拖拽人员条（支持待分池 & 房内紧凑单行） ========== */
+/* ========== 高密度可拖拽人员条（房内 & 待分池双态，全部图形化图标 + 偏好彩标） ========== */
 function CompactGuestRow({
   dragId,
   guest,
   stay,
   windowInfo,
   pref,
+  actualRoomType,
   selectedDay,
   inRoom,
+  isSearchHit,
   canEdit,
   extraAction,
+  onClickRow,
   onClickPref,
   onRemove,
 }: {
@@ -119,11 +267,14 @@ function CompactGuestRow({
   guest: GuestRecord;
   stay?: RoomStayRecord;
   windowInfo?: { check_in: string; check_out: string; nights?: number };
-  pref?: { mode?: string; room_type_pref?: string; partner_names?: string[] } | null;
+  pref: ResolvedPref;
+  actualRoomType?: string;
   selectedDay: string;
   inRoom?: boolean;
+  isSearchHit?: boolean;
   canEdit: boolean;
   extraAction?: React.ReactNode;
+  onClickRow?: () => void;
   onClickPref?: () => void;
   onRemove?: () => void;
 }) {
@@ -138,9 +289,8 @@ function CompactGuestRow({
   const isVip = Boolean(guest.vip_level);
   const isCheckedIn = Boolean(stay?.checked_in_days?.includes(selectedDay));
   const isLocked = Boolean(stay?.locked);
+  const isContinuing = Boolean(stay && stay.check_in < selectedDay);
 
-  const prefModeLbl = pref?.mode === 'solo' ? '单住' : pref?.mode === 'paired' ? '同住' : '';
-  const prefText = [prefModeLbl, pref?.room_type_pref || ''].filter(Boolean).join('·');
   const dateRange = stay
     ? `${stay.check_in.slice(8, 10)}-${stay.check_out.slice(8, 10)}`
     : windowInfo
@@ -148,91 +298,93 @@ function CompactGuestRow({
       : '';
 
   if (inRoom) {
-    // 房内超紧凑单行：一屏轻松容纳 25-30 间房
     return (
       <div
         ref={setNodeRef}
         {...listeners}
         {...attributes}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClickRow?.();
+        }}
+        title={`${guest.name} · ${guest.dept || '未分组'}${stay ? ` · ${shortMd(stay.check_in)}–${shortMd(stay.check_out)}` : ''}（点击调整入住日期/拆段换房，拖拽可换房）`}
         className={cn(
-          'group/occ flex items-center justify-between gap-1 rounded-[5px] border px-1.5 py-1 text-[12px] leading-tight transition-colors select-none touch-none',
-          canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
-          isCheckedIn
-            ? 'border-emerald-500/35 bg-emerald-500/10'
-            : isLocked
-              ? 'border-amber-500/35 bg-amber-500/10'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-default)]',
+          'group/occ flex flex-col gap-0.5 rounded-[5px] border px-1.5 py-1 text-[12px] leading-tight transition-colors select-none touch-none',
+          canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+          isSearchHit
+            ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400/50'
+            : isCheckedIn
+              ? 'border-emerald-500/40 bg-emerald-500/10'
+              : isLocked
+                ? 'border-amber-500/40 bg-amber-500/10'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-default)]',
           isDragging && 'opacity-30',
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1">
-          <span
-            className={cn(
-              'h-2 w-2 shrink-0 rounded-full',
-              isMale ? 'bg-sky-400' : isFemale ? 'bg-pink-400' : 'bg-zinc-500',
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <span
+              className={cn(
+                'h-2 w-2 shrink-0 rounded-full',
+                isMale ? 'bg-sky-400' : isFemale ? 'bg-pink-400' : 'bg-zinc-500',
+              )}
+            />
+            {isStaff && <StaffIcon />}
+            {isVip && (
+              <span title={`VIP：${guest.vip_level}`} className="inline-flex shrink-0 text-amber-400">
+                <Crown className="h-3 w-3" />
+              </span>
             )}
-          />
-          <span className="truncate font-medium text-[var(--text-primary)]">{guest.name}</span>
-          {isVip && (
-            <span className="shrink-0 rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-400">
-              V
-            </span>
-          )}
-          {isStaff && (
-            <span className="shrink-0 rounded bg-indigo-500/20 px-1 text-[10px] text-indigo-300">工</span>
-          )}
-          {guest.dept && (
-            <span className="min-w-0 truncate text-[10.5px] text-[var(--text-tertiary)]">{guest.dept}</span>
-          )}
+            <span className="truncate font-medium text-[var(--text-primary)]">{guest.name}</span>
+            {guest.dept && (
+              <span className="min-w-0 truncate text-[10.5px] text-[var(--text-tertiary)]">{guest.dept}</span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {isContinuing && (
+              <span title="前晚续住" className="text-[10px] text-sky-400/80">
+                续
+              </span>
+            )}
+            {dateRange && (
+              <span className="text-[10px] text-[var(--text-tertiary)] tabular-nums">{dateRange}</span>
+            )}
+            {isLocked && <Lock className="h-2.5 w-2.5 text-amber-400" />}
+            {isCheckedIn && <Check className="h-2.5 w-2.5 text-emerald-400" />}
+            {onRemove && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemove();
+                }}
+                aria-label="移出房间"
+                className="hidden group-hover/occ:inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-tertiary)] hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {prefText && (
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onClickPref?.();
-              }}
-              className={cn(
-                'rounded px-1 text-[10px] font-medium cursor-pointer',
-                pref?.mode === 'solo'
-                  ? 'bg-amber-500/20 text-amber-300'
-                  : pref?.mode === 'paired'
-                    ? 'bg-violet-500/25 text-violet-300'
-                    : 'bg-cyan-500/20 text-cyan-300',
-              )}
-              title={pref?.partner_names?.length ? `同住绑定：${pref.partner_names.join('、')}` : prefText}
-            >
-              {prefText}
-            </button>
-          )}
-          {dateRange && (
-            <span className="text-[10px] text-[var(--text-tertiary)] tabular-nums hidden xl:inline">{dateRange}</span>
-          )}
-          {isLocked && <Lock className="h-2.5 w-2.5 text-amber-400" />}
-          {isCheckedIn && <Check className="h-2.5 w-2.5 text-emerald-400" />}
-          {onRemove && (
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onRemove();
-              }}
-              aria-label="移出"
-              className="hidden group-hover/occ:inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-tertiary)] hover:bg-rose-500/20 hover:text-rose-400 cursor-pointer"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          )}
-        </div>
+        {/* 房内特殊偏好彩色标记行（有偏好时始终醒目可见！） */}
+        {(pref.mode !== 'default' || pref.roomTypePref) && (
+          <div className="flex items-center gap-1 pl-3">
+            <PrefPill pref={pref} actualRoomType={actualRoomType} canEdit={canEdit} onClick={onClickPref} />
+            {pref.teammates.length > 0 && (
+              <span className="truncate text-[10px] text-violet-300/85">
+                {pref.teammates.map((t) => t.name).join('·')}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   }
 
-  // 待分池超紧凑卡片（2 行，44px 高，一屏看 15+ 人）
+  // 待分池超紧凑卡片
   return (
     <div
       ref={setNodeRef}
@@ -245,22 +397,20 @@ function CompactGuestRow({
       )}
     >
       <div className="flex items-center justify-between gap-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <span
             className={cn(
               'h-2 w-2 shrink-0 rounded-full',
               isMale ? 'bg-sky-400' : isFemale ? 'bg-pink-400' : 'bg-zinc-500',
             )}
           />
-          <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{guest.name}</span>
+          {isStaff && <StaffIcon />}
           {isVip && (
-            <span className="shrink-0 rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-400">
-              VIP
+            <span title={`VIP：${guest.vip_level}`} className="inline-flex shrink-0 text-amber-400">
+              <Crown className="h-3 w-3" />
             </span>
           )}
-          {isStaff && (
-            <span className="shrink-0 rounded bg-indigo-500/20 px-1 text-[10px] text-indigo-300">员</span>
-          )}
+          <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{guest.name}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {dateRange && <span className="text-[10.5px] text-[var(--text-tertiary)] tabular-nums">{dateRange}</span>}
@@ -268,64 +418,49 @@ function CompactGuestRow({
         </div>
       </div>
 
-      <div className="mt-1 flex items-center justify-between gap-1.5 pl-3.5 text-[11px]">
+      <div className="mt-1 flex items-center justify-between gap-1.5 pl-3 text-[11px]">
         <span className="min-w-0 truncate text-[var(--text-tertiary)]">{guest.dept || '未分组'}</span>
-        {canEdit && (
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onClickPref?.();
-            }}
-            className={cn(
-              'shrink-0 rounded px-1.5 py-0.2 text-[10.5px] font-medium transition-colors cursor-pointer',
-              prefText
-                ? pref?.mode === 'solo'
-                  ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
-                  : pref?.mode === 'paired'
-                    ? 'bg-violet-500/25 text-violet-300 hover:bg-violet-500/35'
-                    : 'bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
-                : 'text-[var(--text-tertiary)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
-            )}
-          >
-            {prefText || '偏好'}
-          </button>
-        )}
+        <PrefPill pref={pref} canEdit={canEdit} onClick={onClickPref} showEmptyHover />
       </div>
     </div>
   );
 }
 
-/* ========== 高密度房间卡（零虚胖留白，语义彩边） ========== */
+/* ========== 高密度房间卡 ========== */
 function HighDensityRoomCard({
   room,
   dayStays,
   guestMap,
-  board,
+  groupMembersMap,
   selectedDay,
-  hasConflict,
+  conflict,
+  matchedGuestIds,
   isClosedDay,
   canEdit,
   onPickGuest,
   onRenameRoom,
   onRoomOp,
   onRemoveStay,
+  onOpenStayModal,
   onOpenPref,
+  onOpenConflict,
 }: {
   room: RoomRecord;
   dayStays: RoomStayRecord[];
   guestMap: Map<string, GuestRecord>;
-  board?: LogisticsBoard;
+  groupMembersMap: Map<string, GuestRecord[]>;
   selectedDay: string;
-  hasConflict: boolean;
+  conflict?: StayConflictRecord;
+  matchedGuestIds: Set<string>;
   isClosedDay: boolean;
   canEdit: boolean;
   onPickGuest: () => void;
   onRenameRoom: (nextNo: string) => void;
   onRoomOp: (op: string, extra?: Record<string, unknown>) => void;
   onRemoveStay: (stayId: string, guestId: string) => void;
+  onOpenStayModal: (stay: RoomStayRecord) => void;
   onOpenPref: (guest: GuestRecord) => void;
+  onOpenConflict: (c: StayConflictRecord) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({
     id: `room::${room.room_id}`,
@@ -335,33 +470,31 @@ function HighDensityRoomCard({
   const [editingNo, setEditingNo] = React.useState(false);
   const [noDraft, setNoDraft] = React.useState(room.room_no || '');
 
+  const placeholders = (room.slots || []).filter((s) => s.type === 'placeholder');
   const cap = Math.max(1, Number(room.capacity || 2) + Number(room.extra_cap || 0));
-  const used = dayStays.length;
+  const used = dayStays.length + placeholders.length;
   const isOverCap = used > cap;
   const isFull = used === cap;
-  const allCheckedIn = used > 0 && dayStays.every((s) => s.checked_in_days?.includes(selectedDay));
+  const allCheckedIn = dayStays.length > 0 && dayStays.every((s) => s.checked_in_days?.includes(selectedDay));
+  const hasSearchHit = dayStays.some((s) => matchedGuestIds.has(s.guest_id));
 
   const borderTone = isOver
     ? 'border-indigo-400 ring-2 ring-indigo-500/30 bg-indigo-500/10'
-    : hasConflict || isOverCap
-      ? 'border-rose-500/60 bg-rose-500/[0.04]'
-      : room.locked
-        ? 'border-amber-500/45 bg-amber-500/[0.03]'
-        : allCheckedIn
-          ? 'border-emerald-500/40 bg-emerald-500/[0.03]'
-          : isFull
-            ? 'border-emerald-500/25 bg-[var(--bg-elevated)]'
-            : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-default)]';
+    : conflict || isOverCap
+      ? 'border-rose-500/65 bg-rose-500/[0.04]'
+      : hasSearchHit
+        ? 'border-amber-400/75 ring-1 ring-amber-400/30 bg-[var(--bg-elevated)]'
+        : room.locked
+          ? 'border-amber-500/45 bg-amber-500/[0.03]'
+          : allCheckedIn
+            ? 'border-emerald-500/40 bg-emerald-500/[0.03]'
+            : isFull
+              ? 'border-emerald-500/25 bg-[var(--bg-elevated)]'
+              : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-default)]';
 
   return (
-    <div
-      ref={setNodeRef}
-      className={cn(
-        'group/rm flex flex-col rounded-[8px] border p-2 transition-all duration-150',
-        borderTone,
-      )}
-    >
-      {/* 紧凑房头（1行 22px） */}
+    <div ref={setNodeRef} className={cn('group/rm flex flex-col rounded-[8px] border p-2 transition-all duration-150', borderTone)}>
+      {/* 房头 */}
       <div className="mb-1.5 flex items-center justify-between gap-1">
         <div className="flex min-w-0 items-center gap-1">
           {editingNo ? (
@@ -371,16 +504,12 @@ function HighDensityRoomCard({
               onChange={(e) => setNoDraft(e.target.value)}
               onBlur={() => {
                 setEditingNo(false);
-                if (noDraft.trim() && noDraft.trim() !== (room.room_no || '')) {
-                  onRenameRoom(noDraft.trim());
-                }
+                if (noDraft.trim() && noDraft.trim() !== (room.room_no || '')) onRenameRoom(noDraft.trim());
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   setEditingNo(false);
-                  if (noDraft.trim() && noDraft.trim() !== (room.room_no || '')) {
-                    onRenameRoom(noDraft.trim());
-                  }
+                  if (noDraft.trim() && noDraft.trim() !== (room.room_no || '')) onRenameRoom(noDraft.trim());
                 } else if (e.key === 'Escape') {
                   setNoDraft(room.room_no || '');
                   setEditingNo(false);
@@ -407,7 +536,16 @@ function HighDensityRoomCard({
               +{room.extra_cap}床
             </span>
           )}
-          {hasConflict && <AlertTriangle className="h-3 w-3 shrink-0 text-rose-400" />}
+          {conflict && (
+            <button
+              type="button"
+              onClick={() => onOpenConflict(conflict)}
+              title={`${conflict.desc}（点击解决冲突）`}
+              className="inline-flex items-center text-rose-400 hover:text-rose-300 cursor-pointer"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -441,7 +579,7 @@ function HighDensityRoomCard({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    title="房间操作"
+                    title="房间操作（锁房/占位/加减床/实住/删房）"
                     className={cn(
                       'inline-flex h-5 w-5 items-center justify-center rounded transition-colors cursor-pointer',
                       room.locked
@@ -455,22 +593,26 @@ function HighDensityRoomCard({
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onSelect={() => onRoomOp('toggle_lock')}>
                     {room.locked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                    <span>{room.locked ? '解锁房间' : '锁定房间'}</span>
+                    <span>{room.locked ? '解锁房间' : '锁定房间（粗排跳过）'}</span>
                   </DropdownMenuItem>
-                  {used > 0 && (
+                  {dayStays.length > 0 && (
                     <DropdownMenuItem onSelect={() => onRoomOp('toggle_checkin', { day: selectedDay })}>
                       <Check className="h-3.5 w-3.5" />
                       <span>{allCheckedIn ? '取消今日实住' : '确认今日已入住'}</span>
                     </DropdownMenuItem>
                   )}
+                  <DropdownMenuItem onSelect={() => onRoomOp('add_placeholder', { label: '单住占位' })}>
+                    <UserCheck className="h-3.5 w-3.5" />
+                    <span>设为单住占位</span>
+                  </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => onRoomOp('extra_bed')}>
                     <Plus className="h-3.5 w-3.5" />
-                    <span>加床 (+1)</span>
+                    <span>增加床位 (+1)</span>
                   </DropdownMenuItem>
                   {Number(room.extra_cap || 0) > 0 && (
                     <DropdownMenuItem onSelect={() => onRoomOp('reduce_bed')}>
                       <Minus className="h-3.5 w-3.5" />
-                      <span>减床 (-1)</span>
+                      <span>减少床位 (-1)</span>
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuSeparator />
@@ -485,7 +627,7 @@ function HighDensityRoomCard({
         </div>
       </div>
 
-      {/* 房内成员（紧凑零黑坑） */}
+      {/* 房内成员 + 单住占位 */}
       <div className="space-y-1">
         {used === 0 ? (
           <button
@@ -503,30 +645,416 @@ function HighDensityRoomCard({
             {isOver ? '松手入住' : '空房 · 拖入或点击'}
           </button>
         ) : (
-          dayStays.map((st) => {
-            const g = guestMap.get(st.guest_id) || { guest_id: st.guest_id, name: '未知' };
-            return (
-              <CompactGuestRow
-                key={st.stay_id || `${room.room_id}_${st.guest_id}`}
-                dragId={`guest::${g.guest_id}::${room.room_id}`}
-                guest={g}
-                stay={st}
-                pref={getGuestPref(g, board)}
-                selectedDay={selectedDay}
-                inRoom
-                canEdit={canEdit && !isClosedDay}
-                onClickPref={() => onOpenPref(g)}
-                onRemove={() => onRemoveStay(String(st.stay_id || ''), g.guest_id)}
-              />
-            );
-          })
+          <>
+            {dayStays.map((st) => {
+              const g = guestMap.get(st.guest_id) || { guest_id: st.guest_id, name: '未知' };
+              return (
+                <CompactGuestRow
+                  key={st.stay_id || `${room.room_id}_${st.guest_id}`}
+                  dragId={`guest::${g.guest_id}::${room.room_id}`}
+                  guest={g}
+                  stay={st}
+                  pref={resolveGuestPref(g, groupMembersMap)}
+                  actualRoomType={room.room_type}
+                  selectedDay={selectedDay}
+                  inRoom
+                  isSearchHit={matchedGuestIds.has(g.guest_id)}
+                  canEdit={canEdit && !isClosedDay}
+                  onClickRow={() => onOpenStayModal(st)}
+                  onClickPref={() => onOpenPref(g)}
+                  onRemove={() => onRemoveStay(String(st.stay_id || ''), g.guest_id)}
+                />
+              );
+            })}
+            {placeholders.map((_ph, idx) => (
+              <div
+                key={`ph_${idx}`}
+                className="flex items-center justify-between rounded-[5px] border border-dashed border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300"
+              >
+                <span>预留占位</span>
+                {canEdit && !isClosedDay && (
+                  <button
+                    type="button"
+                    onClick={() => onRoomOp('remove_slot', { placeholder_index: idx })}
+                    className="hover:text-rose-300 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </>
         )}
       </div>
     </div>
   );
 }
 
-/* ========== 主组件：住宿排房完整专业版 ========== */
+/* ========== 真·酒店 PMS 交互式房态甘特时间轴（跨房拖拽 + 左右边缘拖拉改日期 + 池拖入某房某天） ========== */
+const GANTT_DAY_W = 104;
+const GANTT_LANE_H = 26;
+
+function GanttDropCell({
+  roomId,
+  day,
+  isSelectedDay,
+  isClosed,
+  onClick,
+}: {
+  roomId: string;
+  day: string;
+  isSelectedDay: boolean;
+  isClosed: boolean;
+  onClick: () => void;
+}) {
+  const { setNodeRef, isOver } = useDroppable({
+    id: `gantt::${roomId}::${day}`,
+    disabled: isClosed,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      onClick={onClick}
+      style={{ width: GANTT_DAY_W }}
+      className={cn(
+        'h-full shrink-0 border-r border-[var(--border-hairline)] transition-colors cursor-pointer',
+        isOver
+          ? 'bg-indigo-500/25 ring-1 ring-inset ring-indigo-400'
+          : isSelectedDay
+            ? 'bg-[var(--bg-hover)]/55'
+            : isClosed
+              ? 'bg-emerald-500/[0.04]'
+              : 'hover:bg-[var(--bg-hover)]/35',
+      )}
+    />
+  );
+}
+
+function GanttStayBar({
+  stay,
+  room,
+  guest,
+  pref,
+  laneIdx,
+  timelineDays,
+  canEdit,
+  isClosedAny,
+  isSearchHit,
+  onClickStay,
+  onResizeStay,
+}: {
+  stay: RoomStayRecord;
+  room: RoomRecord;
+  guest: GuestRecord;
+  pref: ResolvedPref;
+  laneIdx: number;
+  timelineDays: string[];
+  canEdit: boolean;
+  isClosedAny: boolean;
+  isSearchHit: boolean;
+  onClickStay: () => void;
+  onResizeStay: (stay: RoomStayRecord, nextCheckIn: string, nextCheckOut: string) => void;
+}) {
+  const [resizePreview, setResizePreview] = React.useState<{
+    edge: 'left' | 'right';
+    checkIn: string;
+    checkOut: string;
+  } | null>(null);
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `guest::${stay.guest_id}::${room.room_id}`,
+    disabled: !canEdit || isClosedAny || Boolean(resizePreview),
+  });
+
+  const effIn = resizePreview ? resizePreview.checkIn : stay.check_in;
+  const effOut = resizePreview ? resizePreview.checkOut : stay.check_out;
+
+  const firstDay = timelineDays[0] || effIn;
+  const lastDay = timelineDays[timelineDays.length - 1] || effIn;
+  const maxDayExclusive = addDaysYmd(lastDay, 1);
+
+  const startIdx = Math.max(
+    0,
+    timelineDays.findIndex((d) => d >= effIn),
+  );
+  // 计算在时间轴可见范围内的晚数
+  let spanDays = 0;
+  for (let i = startIdx; i < timelineDays.length; i += 1) {
+    if (timelineDays[i] >= effIn && timelineDays[i] < effOut) spanDays += 1;
+  }
+  if (spanDays <= 0) return null;
+
+  const leftPx = startIdx * GANTT_DAY_W + 3;
+  const widthPx = Math.max(44, spanDays * GANTT_DAY_W - 6);
+  const topPx = 4 + laneIdx * (GANTT_LANE_H + 3);
+
+  const isMale = guest.gender === '男';
+  const isStaff = guest.is_staff === 1 || guest.is_staff === true;
+  const mismatch = Boolean(pref.roomTypePref && !rtPrefMatches(pref.roomTypePref, room.room_type || ''));
+
+  const startEdgeResize = (edge: 'left' | 'right', ev: React.PointerEvent) => {
+    if (!canEdit || isClosedAny) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    const originX = ev.clientX;
+    let latestIn = stay.check_in;
+    let latestOut = stay.check_out;
+
+    const onMove = (me: PointerEvent) => {
+      const delta = Math.round((me.clientX - originX) / GANTT_DAY_W);
+      if (edge === 'left') {
+        const candidate = addDaysYmd(stay.check_in, delta);
+        if (candidate < stay.check_out && candidate >= firstDay) {
+          latestIn = candidate;
+          setResizePreview({ edge, checkIn: candidate, checkOut: stay.check_out });
+        }
+      } else {
+        const candidate = addDaysYmd(stay.check_out, delta);
+        if (candidate > stay.check_in && candidate <= maxDayExclusive) {
+          latestOut = candidate;
+          setResizePreview({ edge, checkIn: stay.check_in, checkOut: candidate });
+        }
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setResizePreview(null);
+      if (latestIn !== stay.check_in || latestOut !== stay.check_out) {
+        onResizeStay(stay, latestIn, latestOut);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!resizePreview) onClickStay();
+      }}
+      style={{ left: leftPx, width: widthPx, top: topPx, height: GANTT_LANE_H }}
+      title={`${guest.name}${guest.dept ? ` · ${guest.dept}` : ''} (${shortMd(effIn)}–${shortMd(effOut)}) · 拖动换房，拖左右边缘改日期，点击拆段`}
+      className={cn(
+        'group/bar absolute z-10 flex items-center gap-1 rounded-[5px] border px-2 text-[11px] font-medium select-none transition-shadow',
+        isStaff
+          ? 'border-amber-500/45 bg-amber-500/20 text-amber-200'
+          : isMale
+            ? 'border-sky-500/45 bg-sky-500/20 text-sky-200'
+            : 'border-pink-500/45 bg-pink-500/20 text-pink-200',
+        mismatch && 'ring-1 ring-rose-500/80',
+        isSearchHit && 'ring-2 ring-amber-400',
+        isDragging && 'opacity-35',
+        resizePreview && 'z-30 shadow-lg ring-2 ring-indigo-400',
+        canEdit && !isClosedAny ? 'cursor-grab active:cursor-grabbing hover:brightness-110' : 'cursor-pointer',
+      )}
+    >
+      {/* 左侧调入住日手柄 */}
+      {canEdit && !isClosedAny && (
+        <div
+          onPointerDown={(e) => startEdgeResize('left', e)}
+          onClick={(e) => e.stopPropagation()}
+          title="拖动调整入住日期"
+          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize rounded-l-[5px] hover:bg-white/25"
+        />
+      )}
+
+      {isStaff && <StaffIcon />}
+      <span className="truncate font-semibold">{guest.name}</span>
+      {pref.mode === 'solo' && (
+        <span className="shrink-0 rounded bg-amber-500/30 px-1 text-[9.5px] text-amber-200">单</span>
+      )}
+      {pref.mode === 'paired' && (
+        <span className="shrink-0 rounded bg-violet-500/35 px-1 text-[9.5px] text-violet-200">合</span>
+      )}
+      {mismatch && (
+        <span className="shrink-0 rounded bg-rose-500/35 px-1 text-[9.5px] text-rose-200">偏{pref.roomTypePref}</span>
+      )}
+      {guest.dept && widthPx >= 150 && (
+        <span className="ml-auto truncate text-[10px] opacity-70">{guest.dept}</span>
+      )}
+
+      {/* 右侧调退房日手柄 */}
+      {canEdit && !isClosedAny && (
+        <div
+          onPointerDown={(e) => startEdgeResize('right', e)}
+          onClick={(e) => e.stopPropagation()}
+          title="拖动调整退房日期"
+          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize rounded-r-[5px] hover:bg-white/25"
+        />
+      )}
+
+      {/* 拖拉改期实时预览浮标 */}
+      {resizePreview && (
+        <div className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#18181b] px-2 py-0.5 text-[10.5px] font-medium text-white shadow-md border border-white/15 tabular-nums">
+          {shortMd(effIn)} → {shortMd(effOut)} · {spanDays}晚
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InteractiveGanttBoard({
+  rooms,
+  timelineDays,
+  effectiveDay,
+  closedSet,
+  dayStats,
+  staysByRoom,
+  guestMap,
+  groupMembersMap,
+  matchedGuestIds,
+  canEdit,
+  onSelectDayCards,
+  onOpenStayModal,
+  onResizeStay,
+}: {
+  rooms: RoomRecord[];
+  timelineDays: string[];
+  effectiveDay: string;
+  closedSet: Set<string>;
+  dayStats: Map<string, { assigned: number; expected: number; conflictCount: number }>;
+  staysByRoom: Map<string, RoomStayRecord[]>;
+  guestMap: Map<string, GuestRecord>;
+  groupMembersMap: Map<string, GuestRecord[]>;
+  matchedGuestIds: Set<string>;
+  canEdit: boolean;
+  onSelectDayCards: (day: string) => void;
+  onOpenStayModal: (stay: RoomStayRecord) => void;
+  onResizeStay: (stay: RoomStayRecord, nextCheckIn: string, nextCheckOut: string) => void;
+}) {
+  const totalTimelineW = timelineDays.length * GANTT_DAY_W;
+
+  return (
+    <div className="overflow-auto rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+      <div style={{ minWidth: 152 + totalTimelineW }}>
+        {/* 顶部粘滞日期表头 */}
+        <div className="sticky top-0 z-30 flex border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+          <div className="sticky left-0 z-40 flex w-[152px] shrink-0 items-center justify-between border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] font-semibold">
+            <span>房号 · 房型</span>
+            <span className="text-[10px] font-normal text-[var(--text-tertiary)]">{rooms.length}间</span>
+          </div>
+          <div className="flex">
+            {timelineDays.map((d) => {
+              const st = dayStats.get(d);
+              const isClosed = closedSet.has(d);
+              const isSel = d === effectiveDay;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => onSelectDayCards(d)}
+                  style={{ width: GANTT_DAY_W }}
+                  className={cn(
+                    'flex shrink-0 flex-col items-center justify-center border-r border-[var(--border-hairline)] py-1.5 text-[11px] transition-colors cursor-pointer',
+                    isSel ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                  )}
+                >
+                  <div className="flex items-center gap-1 font-semibold tabular-nums">
+                    <span>{shortMd(d)}</span>
+                    <span className="text-[10px] font-normal opacity-65">周{getWeekdayCn(d)}</span>
+                    {isClosed && <Lock className="h-2.5 w-2.5 text-emerald-400" />}
+                  </div>
+                  <div className="text-[10px] opacity-70 tabular-nums">
+                    {st ? `${st.assigned}/${st.expected}` : '0/0'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 房间泳道行 */}
+        <div className="divide-y divide-[var(--border-hairline)]">
+          {rooms.map((rm) => {
+            const rawStays = (staysByRoom.get(rm.room_id) || [])
+              .filter((s) => s.check_in && s.check_out && s.check_in < s.check_out)
+              .sort((a, b) => a.check_in.localeCompare(b.check_in));
+
+            // 贪心分配泳道避免多人同房条重叠
+            const laneEnds: string[] = [];
+            const laidOut = rawStays.map((st) => {
+              let laneIdx = laneEnds.findIndex((endDay) => endDay <= st.check_in);
+              if (laneIdx === -1) {
+                laneIdx = laneEnds.length;
+                laneEnds.push(st.check_out);
+              } else {
+                laneEnds[laneIdx] = st.check_out;
+              }
+              return { stay: st, laneIdx };
+            });
+
+            const laneCount = Math.max(1, laneEnds.length);
+            const rowHeight = Math.max(36, 8 + laneCount * (GANTT_LANE_H + 3));
+            const cap = Math.max(1, Number(rm.capacity || 2) + Number(rm.extra_cap || 0));
+
+            return (
+              <div key={rm.room_id} className="flex" style={{ height: rowHeight }}>
+                {/* 左侧固定房号列 */}
+                <div className="sticky left-0 z-20 flex w-[152px] shrink-0 items-center justify-between gap-1 border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <span className="truncate text-[12px] font-semibold tabular-nums">{rm.room_no || '—'}</span>
+                      {rm.locked && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-400" />}
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--text-tertiary)]">
+                      {rm.room_type} · {cap}床
+                    </div>
+                  </div>
+                </div>
+
+                {/* 右侧按日背景格 + 悬浮入住条 */}
+                <div className="relative flex" style={{ width: totalTimelineW }}>
+                  {timelineDays.map((d) => (
+                    <GanttDropCell
+                      key={d}
+                      roomId={rm.room_id}
+                      day={d}
+                      isSelectedDay={d === effectiveDay}
+                      isClosed={closedSet.has(d)}
+                      onClick={() => onSelectDayCards(d)}
+                    />
+                  ))}
+
+                  {laidOut.map(({ stay, laneIdx }) => {
+                    const g = guestMap.get(stay.guest_id) || { guest_id: stay.guest_id, name: '未知' };
+                    const isClosedAny = timelineDays.some(
+                      (d) => d >= stay.check_in && d < stay.check_out && closedSet.has(d),
+                    );
+                    return (
+                      <GanttStayBar
+                        key={stay.stay_id || `${rm.room_id}_${stay.guest_id}`}
+                        stay={stay}
+                        room={rm}
+                        guest={g}
+                        pref={resolveGuestPref(g, groupMembersMap)}
+                        laneIdx={laneIdx}
+                        timelineDays={timelineDays}
+                        canEdit={canEdit}
+                        isClosedAny={isClosedAny}
+                        isSearchHit={matchedGuestIds.has(stay.guest_id)}
+                        onClickStay={() => onOpenStayModal(stay)}
+                        onResizeStay={onResizeStay}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ========== 主组件：100% 零遗漏高密度排房工作台 ========== */
 export function RoomsView({
   projectId,
   session,
@@ -545,17 +1073,44 @@ export function RoomsView({
   const [poolCollapsed, setPoolCollapsed] = React.useState(false);
   const [poolScope, setPoolScope] = React.useState<'hotel' | 'unassigned' | 'other'>('hotel');
   const [poolSearch, setPoolSearch] = React.useState('');
+  // 完整 3 维筛选：性别 / 身份（客户 vs 工作人员）/ 部门多选
   const [sexFilter, setSexFilter] = React.useState<'all' | '男' | '女'>('all');
+  const [roleFilter, setRoleFilter] = React.useState<'all' | 'client' | 'staff'>('all');
+  const [deptFilters, setDeptFilters] = React.useState<string[]>([]);
+  // 房间聚焦快筛
+  const [focusFilter, setFocusFilter] = React.useState<'all' | 'conflict' | 'arriving' | 'departing' | 'empty' | 'unconfirmed'>('all');
+  const [confirmClearAll, setConfirmClearAll] = React.useState(false);
+
   const [activeDragGuest, setActiveDragGuest] = React.useState<GuestRecord | null>(null);
   const [busyAction, setBusyAction] = React.useState('');
 
-  // 弹窗：选人入房 / 偏好与绑定同住 / 酒店房型配置
+  // 五大实战弹窗
   const [pickerRoom, setPickerRoom] = React.useState<RoomRecord | null>(null);
   const [pickerQuery, setPickerQuery] = React.useState('');
+
   const [prefGuest, setPrefGuest] = React.useState<GuestRecord | null>(null);
   const [prefMode, setPrefMode] = React.useState<'default' | 'solo' | 'paired'>('default');
   const [prefRoomType, setPrefRoomType] = React.useState('');
-  const [prefPartnerId, setPrefPartnerId] = React.useState('');
+  const [prefPartnerIds, setPrefPartnerIds] = React.useState<string[]>([]);
+  const [prefPartnerSearch, setPrefPartnerSearch] = React.useState('');
+
+  const [stayModal, setStayModal] = React.useState<{
+    stay: RoomStayRecord;
+    checkIn: string;
+    checkOut: string;
+    splitDay: string;
+    splitRoomId: string;
+  } | null>(null);
+
+  const [conflictModal, setConflictModal] = React.useState<{
+    conflict: StayConflictRecord;
+    mixedNote: string;
+  } | null>(null);
+
+  const [feeModal, setFeeModal] = React.useState<{
+    mode: 'room_nights' | 'closed_nights' | 'booked';
+    discount: number;
+  } | null>(null);
 
   const [hotelModal, setHotelModal] = React.useState<{
     mode: 'add' | 'edit';
@@ -568,7 +1123,14 @@ export function RoomsView({
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const { setNodeRef: setPoolDropRef, isOver: isPoolOver } = useDroppable({ id: 'pool::unassign' });
+  const poolPanelRef = React.useRef<PanelImperativeHandle | null>(null);
+  const poolScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const roomsSplitStorage = useDefaultLayout({
+    id: 'zywoo_v2_rooms_split',
+    panelIds: ['rooms-pool', 'rooms-canvas'],
+  });
 
+  const isHotelRestricted = Boolean(session.account?.allowed_hotels?.length);
   const canEdit = React.useMemo(() => {
     if (session.is_admin) return true;
     const acts = session.capabilities?.actions || [];
@@ -599,27 +1161,25 @@ export function RoomsView({
     const raw = board?.timeline_days || [];
     if (raw.length > 0) return raw;
     const s = new Set<string>();
-    for (const st of board?.room_stays || []) {
-      if (st.check_in) s.add(st.check_in);
-    }
+    for (const st of board?.room_stays || []) if (st.check_in) s.add(st.check_in);
     return s.size > 0 ? Array.from(s).sort() : [new Date().toISOString().slice(0, 10)];
   }, [board]);
 
   const closedSet = React.useMemo(() => {
-    const globalClosed = board?.closed_days || [];
-    const byHotel = activeHotel && board?.closed_days_by_hotel?.[activeHotel.id] ? board.closed_days_by_hotel[activeHotel.id] : [];
-    return new Set([...globalClosed, ...byHotel]);
+    const g = board?.closed_days || [];
+    const byH = activeHotel && board?.closed_days_by_hotel?.[activeHotel.id] ? board.closed_days_by_hotel[activeHotel.id] : [];
+    return new Set([...g, ...byH]);
   }, [board, activeHotel]);
 
   React.useEffect(() => {
     if (!timelineDays.length) return;
     if (!selectedDay || !timelineDays.includes(selectedDay)) {
-      const openDay = timelineDays.find((d) => !closedSet.has(d)) || timelineDays[0];
-      setSelectedDay(openDay);
+      setSelectedDay(timelineDays.find((d) => !closedSet.has(d)) || timelineDays[0]);
     }
   }, [timelineDays, selectedDay, closedSet]);
 
   const effectiveDay = selectedDay || timelineDays[0] || '';
+  const nextDayStr = addDaysYmd(effectiveDay, 1);
   const isClosedDay = closedSet.has(effectiveDay);
 
   const activeGuests = React.useMemo(
@@ -627,6 +1187,19 @@ export function RoomsView({
     [board],
   );
   const guestMap = React.useMemo(() => new Map(activeGuests.map((g) => [g.guest_id, g])), [activeGuests]);
+
+  // 真实同住绑定分组映射（基于后端 guest.room_group_id！）
+  const groupMembersMap = React.useMemo(() => {
+    const map = new Map<string, GuestRecord[]>();
+    for (const g of activeGuests) {
+      const gid = String(g.room_group_id || g.room_pref?.group_id || '').trim();
+      if (!gid) continue;
+      const arr = map.get(gid) || [];
+      arr.push(g);
+      map.set(gid, arr);
+    }
+    return map;
+  }, [activeGuests]);
 
   const activeStays = React.useMemo(
     () => (board?.room_stays || []).filter((s) => s.status !== 'cancelled' && guestMap.has(s.guest_id)),
@@ -661,11 +1234,11 @@ export function RoomsView({
     [board, validHotelIds],
   );
 
-  // 每日时间轴统计（完全按老版精确口径：每晚 已排 / 应住 / 冲突 / 封账）
+  // 每日时间轴统计
   const dayStats = React.useMemo(() => {
     const out = new Map<string, { assigned: number; expected: number; conflictCount: number }>();
-    const hotelAssignedGuests = activeHotel ? activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id) : [];
-    const hasHotelScope = Boolean(activeHotel && (hotelAssignedGuests.length > 0 || activeStays.some((s) => hotelRoomIds.has(s.room_id))));
+    const hotelAssigned = activeHotel ? activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id) : [];
+    const hasHotelScope = Boolean(activeHotel && (hotelAssigned.length > 0 || activeStays.some((s) => hotelRoomIds.has(s.room_id))));
 
     for (const d of timelineDays) {
       const anyStayOnDay = new Set<string>();
@@ -673,19 +1246,15 @@ export function RoomsView({
       for (const st of activeStays) {
         if (!(st.check_in <= d && d < st.check_out)) continue;
         anyStayOnDay.add(st.guest_id);
-        if (!hasHotelScope || hotelRoomIds.has(st.room_id)) {
-          assignedOnDay.add(st.guest_id);
-        }
+        if (!hasHotelScope || hotelRoomIds.has(st.room_id)) assignedOnDay.add(st.guest_id);
       }
       const expectedSet = new Set(assignedOnDay);
-      const baseList = hasHotelScope ? hotelAssignedGuests : activeGuests;
+      const baseList = hasHotelScope ? hotelAssigned : activeGuests;
       for (const g of baseList) {
         if (anyStayOnDay.has(g.guest_id)) continue;
         if (hasHotelScope && g.assigned_hotel_from && d < g.assigned_hotel_from) continue;
         const w = tripWindows[g.guest_id];
-        if (!w || (w.check_in <= d && d < w.check_out)) {
-          expectedSet.add(g.guest_id);
-        }
+        if (!w || (w.check_in <= d && d < w.check_out)) expectedSet.add(g.guest_id);
       }
       const conflictCount = (board?.stay_conflicts || []).filter(
         (c) => c.day === d && (!c.room_id || hotelRoomIds.has(c.room_id)),
@@ -695,7 +1264,7 @@ export function RoomsView({
     return out;
   }, [timelineDays, activeHotel, activeGuests, activeStays, hotelRoomIds, tripWindows, getGuestHotelId, board]);
 
-  // 三个待分池（本店当日待排 / 未分店 / 他店）
+  // 三大待分池
   const pools = React.useMemo(() => {
     const stayedDaySet = new Set<string>();
     for (const st of activeStays) {
@@ -704,7 +1273,6 @@ export function RoomsView({
     const unassigned: GuestRecord[] = [];
     const hotelPending: GuestRecord[] = [];
     const other: GuestRecord[] = [];
-
     for (const g of activeGuests) {
       const gh = getGuestHotelId(g);
       if (!gh) {
@@ -721,63 +1289,179 @@ export function RoomsView({
     return { hotel: hotelPending, unassigned, other };
   }, [activeGuests, activeStays, effectiveDay, activeHotel, tripWindows, getGuestHotelId]);
 
+  const poolDeptCounts = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of pools[poolScope] || []) {
+      const dp = String(g.dept || '').trim();
+      if (dp) map.set(dp, (map.get(dp) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b, 'zh-CN'));
+  }, [pools, poolScope]);
+
   const filteredPool = React.useMemo(() => {
     const base = pools[poolScope] || [];
     const q = poolSearch.trim().toLowerCase();
     return base.filter((g) => {
       if (sexFilter !== 'all' && g.gender !== sexFilter) return false;
-      if (q && !`${g.name} ${g.dept || ''} ${g.mobile || ''}`.toLowerCase().includes(q)) return false;
+      const isStaff = g.is_staff === 1 || g.is_staff === true;
+      if (roleFilter === 'staff' && !isStaff) return false;
+      if (roleFilter === 'client' && isStaff) return false;
+      if (deptFilters.length > 0 && !deptFilters.includes(String(g.dept || '').trim())) return false;
+      if (q) {
+        const last4 = String(g.id_card || '').slice(-4);
+        if (!`${g.name} ${g.dept || ''} ${g.mobile || ''} ${last4}`.toLowerCase().includes(q)) return false;
+      }
       return true;
     });
-  }, [pools, poolScope, poolSearch, sexFilter]);
+  }, [pools, poolScope, poolSearch, sexFilter, roleFilter, deptFilters]);
+
+  const poolVirtualizer = useVirtualizer({
+    count: filteredPool.length,
+    getScrollElement: () => poolScrollRef.current,
+    estimateSize: () => 56,
+    overscan: 10,
+  });
+
+  // 搜索框同时高亮已在房间里的命中人员
+  const matchedSeatedGuestIds = React.useMemo(() => {
+    const q = poolSearch.trim().toLowerCase();
+    const s = new Set<string>();
+    if (!q) return s;
+    for (const g of activeGuests) {
+      const last4 = String(g.id_card || '').slice(-4);
+      if (`${g.name} ${g.dept || ''} ${g.mobile || ''} ${last4}`.toLowerCase().includes(q)) s.add(g.guest_id);
+    }
+    return s;
+  }, [activeGuests, poolSearch]);
+
+  const dayConflicts = React.useMemo(
+    () => (board?.stay_conflicts || []).filter((c) => c.day === effectiveDay && (!c.room_id || hotelRoomIds.has(c.room_id))),
+    [board, effectiveDay, hotelRoomIds],
+  );
+  const conflictByRoom = React.useMemo(() => {
+    const m = new Map<string, StayConflictRecord>();
+    for (const c of dayConflicts) if (c.room_id && !m.has(c.room_id)) m.set(c.room_id, c);
+    return m;
+  }, [dayConflicts]);
+
+  // 房间聚焦统计与过滤
+  const focusCounts = React.useMemo(() => {
+    let conflict = 0;
+    let arriving = 0;
+    let departing = 0;
+    let empty = 0;
+    let unconfirmed = 0;
+    for (const rm of hotelRooms) {
+      const stList = (staysByRoom.get(rm.room_id) || []).filter((s) => s.check_in <= effectiveDay && effectiveDay < s.check_out);
+      const phCnt = (rm.slots || []).filter((sl) => sl.type === 'placeholder').length;
+      const cap = Math.max(1, Number(rm.capacity || 2) + Number(rm.extra_cap || 0));
+      if (conflictByRoom.has(rm.room_id)) conflict += 1;
+      if (stList.some((s) => s.check_in === effectiveDay)) arriving += 1;
+      if (stList.some((s) => s.check_out === nextDayStr)) departing += 1;
+      if (stList.length + phCnt < cap) empty += 1;
+      if (stList.some((s) => (s.check_in === effectiveDay || s.check_out === nextDayStr) && !(s.checked_in_days || []).includes(effectiveDay))) {
+        unconfirmed += 1;
+      }
+    }
+    return { conflict, arriving, departing, empty, unconfirmed };
+  }, [hotelRooms, staysByRoom, effectiveDay, nextDayStr, conflictByRoom]);
+
+  const visibleHotelRooms = React.useMemo(() => {
+    if (focusFilter === 'all') return hotelRooms;
+    return hotelRooms.filter((rm) => {
+      const stList = (staysByRoom.get(rm.room_id) || []).filter((s) => s.check_in <= effectiveDay && effectiveDay < s.check_out);
+      const phCnt = (rm.slots || []).filter((sl) => sl.type === 'placeholder').length;
+      const cap = Math.max(1, Number(rm.capacity || 2) + Number(rm.extra_cap || 0));
+      if (focusFilter === 'conflict') return conflictByRoom.has(rm.room_id);
+      if (focusFilter === 'arriving') return stList.some((s) => s.check_in === effectiveDay);
+      if (focusFilter === 'departing') return stList.some((s) => s.check_out === nextDayStr);
+      if (focusFilter === 'empty') return stList.length + phCnt < cap;
+      if (focusFilter === 'unconfirmed') {
+        return stList.some((s) => (s.check_in === effectiveDay || s.check_out === nextDayStr) && !(s.checked_in_days || []).includes(effectiveDay));
+      }
+      return true;
+    });
+  }, [hotelRooms, focusFilter, staysByRoom, effectiveDay, nextDayStr, conflictByRoom]);
 
   const roomsByType = React.useMemo(() => {
     const map = new Map<string, RoomRecord[]>();
-    for (const r of hotelRooms) {
+    for (const r of visibleHotelRooms) {
       const key = r.room_type || '标准房型';
       const arr = map.get(key) || [];
       arr.push(r);
       map.set(key, arr);
     }
     return Array.from(map.entries());
-  }, [hotelRooms]);
-
-  const conflictRoomSet = React.useMemo(() => {
-    const s = new Set<string>();
-    for (const c of board?.stay_conflicts || []) {
-      if (c.day === effectiveDay && c.room_id) s.add(c.room_id);
-    }
-    return s;
-  }, [board, effectiveDay]);
+  }, [visibleHotelRooms]);
 
   const capConflictByHotel = React.useMemo(
     () => new Map((board?.hotel_cap_conflicts || []).map((c) => [c.hotel_id, c])),
     [board],
   );
 
-  // 上报实时排房上下文给右侧 AI 同屏助手
+  const activeFilterCount = (sexFilter !== 'all' ? 1 : 0) + (roleFilter !== 'all' ? 1 : 0) + deptFilters.length;
+  const hasPoolFilter = activeFilterCount > 0 || Boolean(poolSearch.trim());
+  const allHotelLocked = hotelRooms.length > 0 && hotelRooms.every((r) => Boolean(r.locked));
+  const hotelOwnedCount = activeHotel ? activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id).length : 0;
+  const undoDepth = Number(board?.room_undo_depth || 0);
+
+  // 实时上报排房上下文给右侧 AI 同屏助手
   React.useEffect(() => {
     if (!onUiContextChange || !board) return;
     const st = dayStats.get(effectiveDay);
     onUiContextChange(
       [
         `当前视图：住宿排房（${activeHotel?.name || '酒店'} · ${effectiveDay} 周${getWeekdayCn(effectiveDay)}）`,
-        `当晚已排 ${st?.assigned ?? 0} / 应住 ${st?.expected ?? 0} 人${isClosedDay ? '（已封账）' : ''}`,
-        `本店待排 ${pools.hotel.length} 人，未分店 ${pools.unassigned.length} 人`,
-        pools.hotel.length > 0 ? `本店待排：${pools.hotel.slice(0, 25).map((g) => g.name).join('、')}` : '',
+        `当晚已排 ${st?.assigned ?? 0} / 应住 ${st?.expected ?? 0} 人${isClosedDay ? '（已封账）' : ''}${dayConflicts.length ? ` · 冲突 ${dayConflicts.length} 项` : ''}`,
+        `本店待分 ${pools.hotel.length} 人，未分店 ${pools.unassigned.length} 人`,
+        filteredPool.length > 0 ? `左侧筛选结果 ${filteredPool.length} 人：${filteredPool.slice(0, 25).map((g) => g.name).join('、')}` : '',
       ]
         .filter(Boolean)
         .join('\n'),
     );
-  }, [onUiContextChange, board, activeHotel, effectiveDay, dayStats, isClosedDay, pools]);
+  }, [onUiContextChange, board, activeHotel, effectiveDay, dayStats, isClosedDay, dayConflicts.length, pools, filteredPool]);
+
+  const UNDOABLE_ACTIONS = React.useMemo(
+    () =>
+      new Set([
+        'place_guest',
+        'place_guest_stay',
+        'remove_slot',
+        'remove_stay',
+        'remove_guest_from_all',
+        'rough_assign',
+        'repack_room_type',
+        'clear_unlocked',
+        'update_stay_dates',
+        'split_stay',
+        'resolve_stay_conflict',
+        'extra_bed',
+        'reduce_bed',
+        'add_placeholder',
+        'add_one_room',
+        'delete_room',
+      ]),
+    [],
+  );
 
   const runAction = async (action: string, payload: Record<string, unknown>, okMsg: string) => {
     setBusyAction(action);
     try {
       await logisticsRoomAction(projectId, action, payload);
-      toast(okMsg, 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+      if (action !== 'undo' && UNDOABLE_ACTIONS.has(action)) {
+        toast(okMsg, 'success', {
+          action: {
+            label: '撤回',
+            onClick: () => {
+              void runAction('undo', {}, '已撤回上一步排房');
+            },
+          },
+        });
+      } else {
+        toast(okMsg, 'success');
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : '操作失败', 'error');
     } finally {
@@ -785,11 +1469,34 @@ export function RoomsView({
     }
   };
 
+  const handleClearScope = async (scope: 'day_hotel' | 'day_all' | 'all_hotel' | 'all_all') => {
+    if (!activeHotel) return;
+    if (scope === 'all_all' && !confirmClearAll) {
+      setConfirmClearAll(true);
+      return;
+    }
+    setConfirmClearAll(false);
+    const payload: Record<string, unknown> = {};
+    if (scope === 'day_hotel') {
+      payload.hotel_id = activeHotel.id;
+      payload.day = effectiveDay;
+    } else if (scope === 'day_all') {
+      payload.day = effectiveDay;
+    } else if (scope === 'all_hotel') {
+      payload.hotel_id = activeHotel.id;
+    }
+    const labels = {
+      day_hotel: `已清空 ${activeHotel.name} ${shortMd(effectiveDay)} 未锁房`,
+      day_all: `已清空全部酒店 ${shortMd(effectiveDay)} 未锁房`,
+      all_hotel: `已清空 ${activeHotel.name} 全期未封账未锁房`,
+      all_all: '已清空全部酒店全期未封账未锁房',
+    };
+    await runAction('clear_unlocked', payload, `${labels[scope]}（已锁与封账保留）`);
+  };
+
   const handleDragStart = (ev: DragStartEvent) => {
     const id = String(ev.active.id || '');
-    if (id.startsWith('guest::')) {
-      setActiveDragGuest(guestMap.get(id.split('::')[1]) || null);
-    }
+    if (id.startsWith('guest::')) setActiveDragGuest(guestMap.get(id.split('::')[1]) || null);
   };
 
   const handleDragEnd = async (ev: DragEndEvent) => {
@@ -805,6 +1512,17 @@ export function RoomsView({
       await runAction('remove_guest_from_all', { guest_id: guestId }, '已退回待分池');
       return;
     }
+    if (overId.startsWith('gantt::')) {
+      const [, targetRoomId, targetDay] = overId.split('::');
+      if (!targetRoomId) return;
+      if (targetRoomId === sourceRoomId && (!targetDay || targetDay === effectiveDay)) return;
+      await runAction(
+        'place_guest_stay',
+        { room_id: targetRoomId, guest_id: guestId, from_day: targetDay || effectiveDay, check_cap: true },
+        `已排入房态时间轴（${shortMd(targetDay || effectiveDay)}起）`,
+      );
+      return;
+    }
     if (overId.startsWith('room::')) {
       const targetRoomId = overId.slice(6);
       if (targetRoomId === sourceRoomId) return;
@@ -817,22 +1535,35 @@ export function RoomsView({
   };
 
   const openPrefModal = (g: GuestRecord) => {
-    const p = getGuestPref(g, board);
+    const p = resolveGuestPref(g, groupMembersMap);
     setPrefGuest(g);
-    setPrefMode((p?.mode as 'default' | 'solo' | 'paired') || 'default');
-    setPrefRoomType(p?.room_type_pref || '');
-    setPrefPartnerId(p?.partner_ids?.find((id) => id !== g.guest_id) || '');
+    setPrefMode(p.mode);
+    setPrefRoomType(p.roomTypePref);
+    setPrefPartnerIds(p.teammates.map((t) => t.guest_id));
+    setPrefPartnerSearch('');
   };
 
   const savePref = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prefGuest) return;
     const payload: Record<string, unknown> =
-      prefMode === 'paired' && prefPartnerId
-        ? { guest_ids: [prefGuest.guest_id, prefPartnerId], mode: 'paired', room_type_pref: prefRoomType }
+      prefMode === 'paired' && prefPartnerIds.length > 0
+        ? { guest_ids: [prefGuest.guest_id, ...prefPartnerIds], mode: 'paired', room_type_pref: prefRoomType }
         : { guest_id: prefGuest.guest_id, mode: prefMode, room_type_pref: prefRoomType, unbind: prefMode !== 'paired' };
     await runAction('set_room_pref', payload, `已保存「${prefGuest.name}」住宿偏好`);
     setPrefGuest(null);
+  };
+
+  const openStayModal = (st: RoomStayRecord) => {
+    const splitDays = timelineDays.filter((d) => d > st.check_in && d < st.check_out && !closedSet.has(d));
+    const otherRooms = (board?.rooms || []).filter((r) => r.room_id !== st.room_id);
+    setStayModal({
+      stay: st,
+      checkIn: st.check_in,
+      checkOut: st.check_out,
+      splitDay: splitDays[0] || '',
+      splitRoomId: otherRooms[0]?.room_id || '',
+    });
   };
 
   const openAddHotelModal = () => {
@@ -873,42 +1604,121 @@ export function RoomsView({
     e.preventDefault();
     if (!hotelModal || !hotelModal.name.trim()) return;
     try {
-      await callAppTool('app_logistics_room_action', {
+      const targetId =
+        hotelModal.mode === 'edit' && hotelModal.id
+          ? hotelModal.id
+          : `h_${Date.now().toString(36).slice(-6)}`;
+      const normalizedTypes = hotelModal.types.map((t, idx) => ({
+        id: t.id || `${targetId}_rt_${idx + 1}`,
+        name: t.name.trim() || '标间',
+        cap: Math.max(1, Number(t.cap) || 2),
+        count: Math.max(1, Number(t.count) || 1),
+        unit_price: Math.max(0, Number(t.unit_price) || 0),
+        order: idx + 1,
+      }));
+
+      const nextHotelsConfig =
+        hotelModal.mode === 'edit'
+          ? hotels.map((h) =>
+              h.id === targetId
+                ? {
+                    ...h,
+                    name: hotelModal.name.trim(),
+                    active_from: hotelModal.active_from,
+                    active_to: hotelModal.active_to,
+                    roomTypes: normalizedTypes,
+                  }
+                : {
+                    ...h,
+                    roomTypes: (h.roomTypes || h.room_types || []).map((t, idx) => ({
+                      id: t.id || `${h.id}_rt_${idx + 1}`,
+                      name: t.name,
+                      cap: Math.max(1, Number(t.cap ?? t.capacity ?? 2)),
+                      count: Math.max(1, Number(t.count ?? 1)),
+                      unit_price: Math.max(0, Number(t.unit_price ?? 0)),
+                      order: idx + 1,
+                    })),
+                  },
+            )
+          : [
+              ...hotels.map((h) => ({
+                ...h,
+                roomTypes: (h.roomTypes || h.room_types || []).map((t, idx) => ({
+                  id: t.id || `${h.id}_rt_${idx + 1}`,
+                  name: t.name,
+                  cap: Math.max(1, Number(t.cap ?? t.capacity ?? 2)),
+                  count: Math.max(1, Number(t.count ?? 1)),
+                  unit_price: Math.max(0, Number(t.unit_price ?? 0)),
+                  order: idx + 1,
+                })),
+              })),
+              {
+                id: targetId,
+                name: hotelModal.name.trim(),
+                billing_mode: 'room_nights',
+                nights: Math.max(1, timelineDays.length),
+                discount: 1.0,
+                active_from: hotelModal.active_from,
+                active_to: hotelModal.active_to,
+                roomTypes: normalizedTypes,
+              },
+            ];
+
+      await callAppTool('app_save_hotels_config', {
         task_id: projectId,
-        action: 'save_hotel',
-        payload: {
-          hotel_id: hotelModal.mode === 'edit' ? hotelModal.id : '',
-          name: hotelModal.name.trim(),
-          active_from: hotelModal.active_from,
-          active_to: hotelModal.active_to,
-          room_types: hotelModal.types.map((t) => ({
-            ...(t.id ? { id: t.id } : {}),
-            name: t.name.trim() || '标间',
-            capacity: Math.max(1, Number(t.cap) || 2),
-            count: Math.max(1, Number(t.count) || 1),
-            unit_price: Number(t.unit_price) || 0,
-          })),
-        },
+        hotels_config: nextHotelsConfig,
+        sync_rooms: true,
       });
       toast(hotelModal.mode === 'add' ? '已新增酒店与房型' : '已更新酒店配置', 'success');
+      if (hotelModal.mode === 'add') setSelectedHotelId(targetId);
       setHotelModal(null);
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
-      toast(err instanceof Error ? err.message : '保存酒店配置失败', 'error');
+      toast(err instanceof Error ? err.message : '保存失败', 'error');
     }
   };
 
   const hotelRoomTypeNames = React.useMemo(() => {
     const s = new Set<string>();
-    for (const rt of activeHotel?.roomTypes || activeHotel?.room_types || []) {
-      if (rt.name) s.add(rt.name);
-    }
-    for (const r of hotelRooms) {
-      if (r.room_type) s.add(r.room_type);
-    }
+    for (const rt of activeHotel?.roomTypes || activeHotel?.room_types || []) if (rt.name) s.add(rt.name);
+    for (const r of hotelRooms) if (r.room_type) s.add(r.room_type);
     return Array.from(s);
   }, [activeHotel, hotelRooms]);
+
+  // 房费核算计算
+  const feeBreakdown = React.useMemo(() => {
+    if (!feeModal || !activeHotel) return { rows: [], grandTotal: 0, cycleNights: 1 };
+    const rts = activeHotel.roomTypes || activeHotel.room_types || [];
+    const cycleNights = Math.max(1, timelineDays.length);
+    let grandTotal = 0;
+    const rows = rts.map((rt) => {
+      const rtRms = hotelRooms.filter((r) => (rt.id && r.room_type_id ? r.room_type_id === rt.id : r.room_type === rt.name));
+      let actualNights = 0;
+      let closedNights = 0;
+      for (const r of rtRms) {
+        const rStays = staysByRoom.get(r.room_id) || [];
+        const hasPh = (r.slots || []).some((sl) => sl.type === 'placeholder');
+        for (const d of timelineDays) {
+          if (hasPh || rStays.some((st) => st.check_in <= d && d < st.check_out)) {
+            actualNights += 1;
+            if (closedSet.has(d)) closedNights += 1;
+          }
+        }
+      }
+      const billNights =
+        feeModal.mode === 'booked'
+          ? rtRms.length * cycleNights
+          : feeModal.mode === 'closed_nights'
+            ? closedNights
+            : actualNights;
+      const price = Number(rt.unit_price || 0);
+      const sub = billNights * price * feeModal.discount;
+      grandTotal += sub;
+      return { name: rt.name, price, bookedCnt: rtRms.length, billNights, sub };
+    });
+    return { rows, grandTotal, cycleNights };
+  }, [feeModal, activeHotel, hotelRooms, staysByRoom, timelineDays, closedSet]);
 
   if (boardQuery.isLoading) {
     return (
@@ -919,10 +1729,13 @@ export function RoomsView({
     );
   }
 
+  const isAssignMode = poolScope === 'unassigned';
+  const batchIds = filteredPool.map((g) => g.guest_id);
+
   return (
     <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-        {/* 第 1 行：酒店卡片切换 + 核心批量动作 */}
+        {/* 第 1 行：酒店卡片切换 + 智能批量按钮 + 撤回 + 更多（含 4 级明确范围清空与房费核算） */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {hotels.map((h) => {
@@ -941,6 +1754,7 @@ export function RoomsView({
               return (
                 <div
                   key={h.id}
+                  onClick={() => setSelectedHotelId(h.id)}
                   className={cn(
                     'inline-flex items-center gap-2 rounded-[8px] border px-2.5 py-1 text-[12px] transition-all cursor-pointer select-none',
                     isAct
@@ -948,7 +1762,6 @@ export function RoomsView({
                       : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-default)]',
                     cf && 'border-rose-500/50',
                   )}
-                  onClick={() => setSelectedHotelId(h.id)}
                 >
                   <span className="font-semibold">{h.name}</span>
                   <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
@@ -958,19 +1771,6 @@ export function RoomsView({
                     <span className="rounded bg-rose-500/20 px-1 text-[10.5px] font-medium text-rose-400 tabular-nums">
                       缺{cf.shortage}床
                     </span>
-                  )}
-                  {isAct && canEdit && session.is_admin && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openEditHotelModal(h);
-                      }}
-                      title="配置酒店与房型配额"
-                      className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      <Settings2 className="h-3 w-3" />
-                    </button>
                   )}
                 </div>
               );
@@ -989,54 +1789,171 @@ export function RoomsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {canEdit && activeHotel && (
-              <>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={isClosedDay || busyAction === 'rough_assign'}
-                  onClick={() =>
-                    runAction('rough_assign', { hotel_id: activeHotel.id, day: effectiveDay }, '已完成智能粗排')
-                  }
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>粗排</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busyAction === 'undo'}
-                  onClick={() => runAction('undo', {}, '已撤回上一步')}
-                >
-                  <Undo2 className="h-3.5 w-3.5" />
-                  <span>撤回</span>
-                </Button>
+            {canEdit && activeHotel && poolScope === 'hotel' && batchIds.length > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  runAction('assign_guests_hotel', { hotel_id: '', guest_ids: batchIds }, `已将 ${batchIds.length} 人退回未分店`)
+                }
+              >
+                <span>退回未分店 ({batchIds.length})</span>
+              </Button>
+            )}
 
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button size="sm" variant="ghost" disabled={isClosedDay}>
-                      <Eraser className="h-3.5 w-3.5" />
-                      <span>清空</span>
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        runAction('clear_unlocked', { hotel_id: activeHotel.id, day: effectiveDay }, '已清空本店当日未锁房')
-                      }
-                    >
-                      清空本店 {shortMd(effectiveDay)} 未锁房
+            {canEdit && activeHotel && poolScope !== 'other' && (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={batchIds.length === 0 || (!isAssignMode && isClosedDay) || busyAction === 'rough_assign'}
+                onClick={() =>
+                  isAssignMode
+                    ? runAction('assign_guests_hotel', { hotel_id: activeHotel.id, guest_ids: batchIds }, `已归入 ${activeHotel.name} (${batchIds.length}人)`)
+                    : runAction(
+                        'rough_assign',
+                        { hotel_id: activeHotel.id, guest_ids: batchIds, day: effectiveDay },
+                        `已完成智能粗排 (${batchIds.length}人)`,
+                      )
+                }
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  {isAssignMode
+                    ? `归入本店 (${batchIds.length})`
+                    : hasPoolFilter
+                      ? `粗排筛选 (${batchIds.length})`
+                      : `粗排当日${batchIds.length > 0 ? ` (${batchIds.length})` : ''}`}
+                </span>
+              </Button>
+            )}
+
+            {canEdit && !isHotelRestricted && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={undoDepth === 0 || busyAction === 'undo'}
+                onClick={() => runAction('undo', {}, '已撤回上一步排房')}
+                title={undoDepth > 0 ? `可撤回 ${undoDepth} 步` : '暂无可撤回操作'}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span>撤回</span>
+              </Button>
+            )}
+
+            {/* 清空（明确 4 级范围，绝无歧义） */}
+            {canEdit && activeHotel && (
+              <DropdownMenu onOpenChange={(o) => !o && setConfirmClearAll(false)}>
+                <DropdownMenuTrigger asChild>
+                  <Button size="sm" variant="secondary">
+                    <Eraser className="h-3.5 w-3.5" />
+                    <span>清空</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-[244px]">
+                  <div className="px-2.5 py-1 text-[11px] text-[var(--text-tertiary)]">
+                    仅清空未锁定房间（已锁与封账日受保护）
+                  </div>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem disabled={isClosedDay} onSelect={() => handleClearScope('day_hotel')}>
+                    <div className="flex flex-col">
+                      <span className="font-medium">1. 清空当前</span>
+                      <span className="text-[11px] text-[var(--text-tertiary)]">
+                        {shortMd(effectiveDay)} · {activeHotel.name}
+                      </span>
+                    </div>
+                  </DropdownMenuItem>
+                  {!isHotelRestricted && (
+                    <DropdownMenuItem disabled={isClosedDay} onSelect={() => handleClearScope('day_all')}>
+                      <div className="flex flex-col">
+                        <span className="font-medium">2. 清空当日入住</span>
+                        <span className="text-[11px] text-[var(--text-tertiary)]">
+                          {shortMd(effectiveDay)} · 全部酒店
+                        </span>
+                      </div>
                     </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        runAction('clear_unlocked', { hotel_id: activeHotel.id, scope: 'hotel_all' }, '已清空本店全期未锁房')
-                      }
-                    >
-                      清空本店全期未锁房
+                  )}
+                  <DropdownMenuItem onSelect={() => handleClearScope('all_hotel')}>
+                    <div className="flex flex-col">
+                      <span className="font-medium">3. 清空当前酒店全期</span>
+                      <span className="text-[11px] text-[var(--text-tertiary)]">
+                        全部未封账日 · {activeHotel.name}
+                      </span>
+                    </div>
+                  </DropdownMenuItem>
+                  {!isHotelRestricted && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        danger
+                        onSelect={(e) => {
+                          if (!confirmClearAll) {
+                            e.preventDefault();
+                            setConfirmClearAll(true);
+                          } else {
+                            handleClearScope('all_all');
+                          }
+                        }}
+                      >
+                        <div className="flex flex-col">
+                          <span className="font-semibold">
+                            {confirmClearAll ? '再次点击确认：全部清空？' : '4. 全部清空'}
+                          </span>
+                          <span className="text-[11px] opacity-80">全部酒店 · 全部未封账日</span>
+                        </div>
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+
+            {/* 更多酒店管理（设置/房费核算/全锁/全部退回） */}
+            {canEdit && activeHotel && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="icon" variant="ghost" title="酒店配置、房费核算、批量锁定">
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-[220px]">
+                  {session.is_admin && (
+                    <DropdownMenuItem onSelect={() => openEditHotelModal(activeHotel)}>
+                      <Settings2 className="h-3.5 w-3.5 opacity-75" />
+                      <span>酒店与房型设置</span>
                     </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </>
+                  )}
+                  <DropdownMenuItem
+                    onSelect={() => setFeeModal({ mode: 'room_nights', discount: 1 })}
+                  >
+                    <Calculator className="h-3.5 w-3.5 opacity-75" />
+                    <span>房费核算</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={hotelRooms.length === 0}
+                    onSelect={() =>
+                      runAction(
+                        'batch_set_lock',
+                        { room_ids: hotelRooms.map((r) => r.room_id), locked: !allHotelLocked },
+                        allHotelLocked ? '已解锁本酒店全部房间' : '已锁定本酒店全部房间',
+                      )
+                    }
+                  >
+                    {allHotelLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                    <span>{allHotelLocked ? `解锁本店房间 (${hotelRooms.length})` : `锁定本店房间 (${hotelRooms.length})`}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={hotelOwnedCount === 0}
+                    onSelect={() => {
+                      const ids = activeGuests.filter((g) => getGuestHotelId(g) === activeHotel.id).map((g) => g.guest_id);
+                      runAction('assign_guests_hotel', { hotel_id: '', guest_ids: ids }, `已将本店 ${ids.length} 人退回未分店`);
+                    }}
+                  >
+                    <Undo2 className="h-3.5 w-3.5 opacity-75" />
+                    <span>退回本店全部归属 ({hotelOwnedCount})</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
 
             <a
@@ -1047,13 +1964,13 @@ export function RoomsView({
               <span>导出</span>
             </a>
 
-            <Button size="sm" variant="ghost" onClick={() => boardQuery.refetch()} disabled={boardQuery.isFetching}>
+            <Button size="icon" variant="ghost" onClick={() => boardQuery.refetch()} disabled={boardQuery.isFetching}>
               <RefreshCw className={cn('h-3.5 w-3.5', boardQuery.isFetching && 'animate-spin')} />
             </Button>
           </div>
         </div>
 
-        {/* 第 2 行：完整按日时间轴 + 按日卡片/甘特双视图 + 本店封账 */}
+        {/* 第 2 行：完整按日时间轴 + 冲突直达 + 双视图 + 本店封账 */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-3 py-1.5">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5">
             <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)] mr-1" />
@@ -1080,13 +1997,7 @@ export function RoomsView({
                   <span
                     className={cn(
                       'h-1.5 w-1.5 rounded-full shrink-0',
-                      hasCf
-                        ? 'bg-rose-400'
-                        : isDone
-                          ? 'bg-emerald-400'
-                          : hasPending
-                            ? 'bg-amber-400'
-                            : 'bg-zinc-500',
+                      hasCf ? 'bg-rose-400' : isDone ? 'bg-emerald-400' : hasPending ? 'bg-amber-400' : 'bg-zinc-500',
                     )}
                   />
                   <span>
@@ -1103,6 +2014,17 @@ export function RoomsView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {dayConflicts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setConflictModal({ conflict: dayConflicts[0], mixedNote: '夫妻/家属同住已确认' })}
+                className="inline-flex h-6 items-center gap-1 rounded-full bg-rose-500/20 px-2.5 text-[11.5px] font-medium text-rose-400 hover:bg-rose-500/30 cursor-pointer tabular-nums"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                <span>冲突 {dayConflicts.length}</span>
+              </button>
+            )}
+
             <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-hairline)] p-0.5">
               <button
                 type="button"
@@ -1148,13 +2070,29 @@ export function RoomsView({
           </div>
         </div>
 
-        {/* 主画布：左侧可折叠待分池 + 右侧高密度房间矩阵 / 甘特图 */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {viewMode === 'cards' && !poolCollapsed && (
+        {/* 主体：可自由拖宽与折叠的待分池 + 容器自适应高密度房间矩阵 / PMS 交互甘特图 */}
+        <Group
+          orientation="horizontal"
+          defaultLayout={roomsSplitStorage.defaultLayout}
+          onLayoutChanged={roomsSplitStorage.onLayoutChanged}
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <Panel
+            id="rooms-pool"
+            panelRef={poolPanelRef}
+            defaultSize={264}
+            minSize={196}
+            maxSize={440}
+            collapsible
+            collapsedSize={0}
+            groupResizeBehavior="preserve-pixel-size"
+            onResize={(sz) => setPoolCollapsed(sz.asPercentage <= 0.5)}
+            className="flex min-h-0 flex-col overflow-hidden"
+          >
             <aside
               ref={setPoolDropRef}
               className={cn(
-                'flex w-[248px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 transition-colors',
+                'flex h-full min-h-0 flex-col bg-[var(--bg-subtle)]/40 transition-colors',
                 isPoolOver && 'bg-amber-500/10',
               )}
             >
@@ -1162,7 +2100,10 @@ export function RoomsView({
                 <div className="flex items-center justify-between gap-1">
                   <SegmentedPills
                     value={poolScope}
-                    onChange={setPoolScope}
+                    onChange={(v) => {
+                      setPoolScope(v);
+                      setDeptFilters([]);
+                    }}
                     items={[
                       { id: 'hotel', label: '本店', count: pools.hotel.length },
                       { id: 'unassigned', label: '未分', count: pools.unassigned.length },
@@ -1171,108 +2112,291 @@ export function RoomsView({
                   />
                   <button
                     type="button"
-                    onClick={() => setPoolCollapsed(true)}
-                    title="收起待排池"
+                    onClick={() => poolPanelRef.current?.collapse()}
+                    title="收起待排池（也可拖动分隔线折叠）"
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <PanelLeftClose className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
+                {/* 搜索 + 完整 3 维筛选气泡（身份：客户/工作人员 + 性别 + 部门多选） */}
                 <div className="flex items-center gap-1">
-                  <PillSearchInput value={poolSearch} onChange={setPoolSearch} placeholder="搜姓名/部门…" className="flex-1" />
-                  <div className="inline-flex rounded-full border border-[var(--border-hairline)] p-0.5 text-[11px]">
-                    {(['all', '男', '女'] as const).map((sx) => (
+                  <PillSearchInput
+                    value={poolSearch}
+                    onChange={setPoolSearch}
+                    placeholder="搜姓名/部门/尾号…"
+                    className="flex-1"
+                  />
+
+                  <Popover>
+                    <PopoverTrigger asChild>
                       <button
-                        key={sx}
                         type="button"
-                        onClick={() => setSexFilter(sx)}
+                        title="按身份（客户/工作人员）、性别、部门多维筛选"
                         className={cn(
-                          'rounded-full px-1.5 py-0.5 cursor-pointer',
-                          sexFilter === sx ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                          'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11.5px] transition-colors cursor-pointer',
+                          activeFilterCount > 0
+                            ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] font-medium'
+                            : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
                         )}
                       >
-                        {sx === 'all' ? '全' : sx}
+                        <Filter className="h-3 w-3" />
+                        {activeFilterCount > 0 && <span className="tabular-nums">{activeFilterCount}</span>}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-[260px] p-3 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] font-semibold">待分池筛选</span>
+                        {activeFilterCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSexFilter('all');
+                              setRoleFilter('all');
+                              setDeptFilters([]);
+                            }}
+                            className="text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            清空
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 身份：客户 / 工作人员 */}
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-[var(--text-tertiary)]">人员身份</div>
+                        <SegmentedPills
+                          value={roleFilter}
+                          onChange={setRoleFilter}
+                          items={[
+                            { id: 'all', label: '全部' },
+                            { id: 'client', label: '客户' },
+                            { id: 'staff', label: '工作人员' },
+                          ]}
+                        />
+                      </div>
+
+                      {/* 性别 */}
+                      <div className="space-y-1">
+                        <div className="text-[11px] text-[var(--text-tertiary)]">性别</div>
+                        <SegmentedPills
+                          value={sexFilter}
+                          onChange={setSexFilter}
+                          items={[
+                            { id: 'all', label: '全部' },
+                            { id: '男', label: '男' },
+                            { id: '女', label: '女' },
+                          ]}
+                        />
+                      </div>
+
+                      {/* 部门多选 */}
+                      {poolDeptCounts.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] text-[var(--text-tertiary)]">部门（可多选）</div>
+                          <div className="max-h-40 overflow-y-auto space-y-0.5 pr-0.5">
+                            {poolDeptCounts.map(([dp, cnt]) => {
+                              const on = deptFilters.includes(dp);
+                              return (
+                                <button
+                                  key={dp}
+                                  type="button"
+                                  onClick={() =>
+                                    setDeptFilters((prev) => (prev.includes(dp) ? prev.filter((x) => x !== dp) : [...prev, dp]))
+                                  }
+                                  className="flex w-full items-center justify-between rounded-[5px] px-1.5 py-1 text-[12px] hover:bg-[var(--bg-hover)] cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className={cn(
+                                        'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border',
+                                        on
+                                          ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                                          : 'border-[var(--border-strong)]',
+                                      )}
+                                    >
+                                      {on && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                                    </span>
+                                    <span className="truncate">{dp}</span>
+                                  </span>
+                                  <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">{cnt}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                {/* 已激活筛选胶囊快捷回显 */}
+                {activeFilterCount > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {roleFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setRoleFilter('all')}
+                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[10.5px] cursor-pointer"
+                      >
+                        <span>{roleFilter === 'staff' ? '工作人员' : '客户'}</span>
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                    {sexFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setSexFilter('all')}
+                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[10.5px] cursor-pointer"
+                      >
+                        <span>{sexFilter}</span>
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                    {deptFilters.map((dp) => (
+                      <button
+                        key={dp}
+                        type="button"
+                        onClick={() => setDeptFilters((prev) => prev.filter((x) => x !== dp))}
+                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--bg-active)] px-2 py-0.5 text-[10.5px] cursor-pointer"
+                      >
+                        <span className="max-w-[100px] truncate">{dp}</span>
+                        <X className="h-2.5 w-2.5" />
                       </button>
                     ))}
                   </div>
-                </div>
+                )}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              <div ref={poolScrollRef} className="flex-1 overflow-y-auto p-2">
                 {isPoolOver && (
-                  <div className="rounded-[6px] border border-dashed border-amber-400 bg-amber-500/15 py-1.5 text-center text-[11.5px] text-amber-300">
+                  <div className="mb-1.5 rounded-[6px] border border-dashed border-amber-400 bg-amber-500/15 py-1.5 text-center text-[11.5px] text-amber-300">
                     松手移回待分池
                   </div>
                 )}
                 {filteredPool.length === 0 ? (
                   <div className="py-10 text-center text-[12px] text-[var(--text-tertiary)]">
-                    {poolScope === 'hotel' ? '当日待排已清零' : '无匹配人员'}
+                    {poolScope === 'hotel' && !hasPoolFilter ? '当日待排已清零' : '无匹配人员'}
                   </div>
                 ) : (
-                  filteredPool.map((g) => (
-                    <CompactGuestRow
-                      key={g.guest_id}
-                      dragId={`guest::${g.guest_id}::`}
-                      guest={g}
-                      windowInfo={tripWindows[g.guest_id]}
-                      pref={getGuestPref(g, board)}
-                      selectedDay={effectiveDay}
-                      canEdit={canEdit && !isClosedDay}
-                      onClickPref={() => openPrefModal(g)}
-                      extraAction={
-                        canEdit && activeHotel && poolScope !== 'hotel' ? (
-                          <button
-                            type="button"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              runAction(
-                                poolScope === 'unassigned' ? 'assign_guests_hotel' : 'transfer_guest_hotel',
-                                poolScope === 'unassigned'
-                                  ? { hotel_id: activeHotel.id, guest_ids: [g.guest_id] }
-                                  : { guest_id: g.guest_id, hotel_id: activeHotel.id, from_day: effectiveDay },
-                                `已调配「${g.name}」至 ${activeHotel.name}`,
-                              );
-                            }}
-                            title={`调入 ${activeHotel.name}`}
-                            className="inline-flex h-5 items-center gap-0.5 rounded bg-indigo-500/20 px-1.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/35 cursor-pointer"
-                          >
-                            <ArrowRightLeft className="h-2.5 w-2.5" />
-                            <span>调入</span>
-                          </button>
-                        ) : undefined
-                      }
-                    />
-                  ))
+                  <div
+                    className="relative w-full"
+                    style={{ height: `${poolVirtualizer.getTotalSize()}px` }}
+                  >
+                    {poolVirtualizer.getVirtualItems().map((vRow) => {
+                      const g = filteredPool[vRow.index];
+                      if (!g) return null;
+                      return (
+                        <div
+                          key={g.guest_id}
+                          data-index={vRow.index}
+                          ref={poolVirtualizer.measureElement}
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: 0,
+                            width: '100%',
+                            transform: `translateY(${vRow.start}px)`,
+                          }}
+                          className="pb-1"
+                        >
+                          <CompactGuestRow
+                            dragId={`guest::${g.guest_id}::`}
+                            guest={g}
+                            windowInfo={tripWindows[g.guest_id]}
+                            pref={resolveGuestPref(g, groupMembersMap)}
+                            selectedDay={effectiveDay}
+                            canEdit={canEdit && !isClosedDay}
+                            onClickPref={() => openPrefModal(g)}
+                            extraAction={
+                              canEdit && activeHotel && poolScope !== 'hotel' ? (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    runAction(
+                                      poolScope === 'unassigned' ? 'assign_guests_hotel' : 'transfer_guest_hotel',
+                                      poolScope === 'unassigned'
+                                        ? { hotel_id: activeHotel.id, guest_ids: [g.guest_id] }
+                                        : { guest_id: g.guest_id, hotel_id: activeHotel.id, from_day: effectiveDay },
+                                      `已调配「${g.name}」至 ${activeHotel.name}`,
+                                    );
+                                  }}
+                                  title={`调入 ${activeHotel.name}`}
+                                  className="inline-flex h-5 items-center gap-0.5 rounded bg-indigo-500/20 px-1.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/35 cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="h-2.5 w-2.5" />
+                                  <span>调入</span>
+                                </button>
+                              ) : undefined
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </aside>
-          )}
+          </Panel>
 
-          {/* 右侧主画布 */}
-          <div className="relative flex-1 overflow-auto p-3">
-            {viewMode === 'cards' && poolCollapsed && (
-              <button
-                type="button"
-                onClick={() => setPoolCollapsed(false)}
-                className="mb-2 inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <PanelLeftOpen className="h-3.5 w-3.5" />
-                <span>展开待排池 ({pools.hotel.length})</span>
-              </button>
-            )}
+          <ResizeSeparator />
+
+          {/* 右侧主画布（CSS Container Query 自适应卡片网格 + 交互式甘特时间轴） */}
+          <Panel id="rooms-canvas" minSize="45%" className="flex min-h-0 flex-col overflow-hidden">
+          <div className="rooms-cq-wrap relative flex-1 overflow-auto p-3">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {poolCollapsed && (
+                  <Button size="sm" variant="secondary" onClick={() => poolPanelRef.current?.expand()}>
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
+                    <span>待排池 ({pools.hotel.length})</span>
+                  </Button>
+                )}
+
+                {/* 房间聚焦快筛（老版高效率排房利器） */}
+                {viewMode === 'cards' ? (
+                  <SegmentedPills
+                    value={focusFilter}
+                    onChange={setFocusFilter}
+                    items={[
+                      { id: 'all', label: '全部', count: hotelRooms.length },
+                      ...(focusCounts.conflict > 0 ? [{ id: 'conflict' as const, label: '冲突', count: focusCounts.conflict }] : []),
+                      { id: 'empty', label: '空床', count: focusCounts.empty },
+                      { id: 'arriving', label: '今日入住', count: focusCounts.arriving },
+                      { id: 'departing', label: '今日离店', count: focusCounts.departing },
+                      { id: 'unconfirmed', label: '待实住', count: focusCounts.unconfirmed },
+                    ]}
+                  />
+                ) : (
+                  <div className="text-[11.5px] text-[var(--text-tertiary)]">
+                    支持从左侧待排池直接拖人进某房某天 · 拖入住条换房 · 拖左右边缘改晚数 · 点击拆段
+                  </div>
+                )}
+              </div>
+            </div>
 
             {viewMode === 'cards' ? (
               roomsByType.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-24 text-center space-y-2">
                   <BedDouble className="h-8 w-8 text-[var(--text-tertiary)] opacity-45" />
-                  <div className="text-[13.5px] text-[var(--text-secondary)]">暂无酒店房型库存</div>
-                  {canEdit && session.is_admin && (
-                    <Button size="sm" variant="primary" onClick={openAddHotelModal}>
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>添加酒店</span>
+                  <div className="text-[13.5px] text-[var(--text-secondary)]">
+                    {focusFilter === 'all' ? '暂无酒店房型库存' : '当前聚焦条件下无匹配房间'}
+                  </div>
+                  {focusFilter !== 'all' ? (
+                    <Button size="sm" variant="secondary" onClick={() => setFocusFilter('all')}>
+                      显示全部房间
                     </Button>
+                  ) : (
+                    canEdit &&
+                    session.is_admin && (
+                      <Button size="sm" variant="primary" onClick={openAddHotelModal}>
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>添加酒店</span>
+                      </Button>
+                    )
                   )}
                 </div>
               ) : (
@@ -1310,13 +2434,24 @@ export function RoomsView({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() =>
+                                onClick={() => {
+                                  const rtMeta = (activeHotel.roomTypes || activeHotel.room_types || []).find(
+                                    (t) => t.name === typeName,
+                                  );
+                                  const sampleRoom = rooms[0];
                                   runAction(
                                     'add_one_room',
-                                    { hotel_id: activeHotel.id, hotel_name: activeHotel.name, room_type: typeName },
+                                    {
+                                      hotel_id: activeHotel.id,
+                                      hotel_name: activeHotel.name,
+                                      room_type_id: rtMeta?.id || sampleRoom?.room_type_id || `${activeHotel.id}_rt_extra`,
+                                      room_type: typeName,
+                                      capacity: Number(rtMeta?.cap ?? rtMeta?.capacity ?? sampleRoom?.capacity ?? 2),
+                                      unit_price: Number(rtMeta?.unit_price ?? sampleRoom?.unit_price ?? 0),
+                                    },
                                     `已新增 1 间${typeName}`,
-                                  )
-                                }
+                                  );
+                                }}
                               >
                                 <Plus className="h-3 w-3" />
                                 <span>加房</span>
@@ -1325,8 +2460,7 @@ export function RoomsView({
                           )}
                         </div>
 
-                        {/* 超高密度自适应网格：一屏轻松扫 25–30 间房，零大黑坑 */}
-                        <div className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(204px,1fr))]">
+                        <div className="rooms-cq-grid">
                           {rooms.map((rm) => {
                             const dayStays = (staysByRoom.get(rm.room_id) || []).filter(
                               (st) => st.check_in <= effectiveDay && effectiveDay < st.check_out,
@@ -1337,9 +2471,10 @@ export function RoomsView({
                                 room={rm}
                                 dayStays={dayStays}
                                 guestMap={guestMap}
-                                board={board}
+                                groupMembersMap={groupMembersMap}
                                 selectedDay={effectiveDay}
-                                hasConflict={conflictRoomSet.has(rm.room_id)}
+                                conflict={conflictByRoom.get(rm.room_id)}
+                                matchedGuestIds={matchedSeatedGuestIds}
                                 isClosedDay={isClosedDay}
                                 canEdit={canEdit}
                                 onPickGuest={() => {
@@ -1357,7 +2492,9 @@ export function RoomsView({
                                     ? runAction('remove_stay', { stay_id: stayId }, '已退回待分池')
                                     : runAction('remove_guest_from_all', { guest_id: guestId }, '已退回待分池')
                                 }
+                                onOpenStayModal={openStayModal}
                                 onOpenPref={openPrefModal}
+                                onOpenConflict={(c) => setConflictModal({ conflict: c, mixedNote: '夫妻/家属同住已确认' })}
                               />
                             );
                           })}
@@ -1368,84 +2505,35 @@ export function RoomsView({
                 </div>
               )
             ) : (
-              /* 房态甘特图（全周期跨夜连住一览，点击日期跳回当日卡片） */
-              <div className="overflow-auto rounded-[8px] border border-[var(--border-hairline)]">
-                <table className="w-full border-separate border-spacing-0 text-[11.5px]">
-                  <thead>
-                    <tr>
-                      <th className="sticky left-0 top-0 z-30 w-[124px] border-b border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-2 text-left font-semibold">
-                        房号 · 房型
-                      </th>
-                      {timelineDays.map((d) => (
-                        <th
-                          key={d}
-                          onClick={() => {
-                            setSelectedDay(d);
-                            setViewMode('cards');
-                          }}
-                          className={cn(
-                            'sticky top-0 z-20 min-w-[92px] border-b border-r border-[var(--border-hairline)] px-2 py-1.5 text-center font-medium tabular-nums cursor-pointer hover:bg-[var(--bg-hover)]',
-                            d === effectiveDay ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]',
-                          )}
-                        >
-                          <div>{shortMd(d)}</div>
-                          <div className="text-[10px] opacity-65">周{getWeekdayCn(d)}</div>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {hotelRooms.map((rm) => {
-                      const rStays = staysByRoom.get(rm.room_id) || [];
-                      return (
-                        <tr key={rm.room_id} className="hover:bg-[var(--bg-hover)]">
-                          <td className="sticky left-0 z-10 border-b border-r border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-medium tabular-nums whitespace-nowrap">
-                            <span>{rm.room_no || '—'}</span>
-                            <span className="ml-1.5 text-[10.5px] text-[var(--text-tertiary)]">{rm.room_type}</span>
-                          </td>
-                          {timelineDays.map((d) => {
-                            const hits = rStays.filter((st) => st.check_in <= d && d < st.check_out);
-                            return (
-                              <td
-                                key={d}
-                                onClick={() => {
-                                  setSelectedDay(d);
-                                  setViewMode('cards');
-                                }}
-                                className={cn(
-                                  'border-b border-r border-[var(--border-hairline)] px-1 py-1 align-top cursor-pointer',
-                                  d === effectiveDay && 'bg-[var(--bg-hover)]/50',
-                                )}
-                              >
-                                <div className="flex flex-wrap gap-0.5">
-                                  {hits.map((st) => {
-                                    const g = guestMap.get(st.guest_id);
-                                    const isM = g?.gender === '男';
-                                    return (
-                                      <span
-                                        key={st.stay_id || st.guest_id}
-                                        className={cn(
-                                          'rounded px-1 py-0.2 text-[10.5px] font-medium truncate max-w-[82px]',
-                                          isM ? 'bg-sky-500/20 text-sky-300' : 'bg-pink-500/20 text-pink-300',
-                                        )}
-                                      >
-                                        {g?.name || '未知'}
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              /* 真·酒店 PMS 交互式房态甘特图 */
+              <InteractiveGanttBoard
+                rooms={hotelRooms}
+                timelineDays={timelineDays}
+                effectiveDay={effectiveDay}
+                closedSet={closedSet}
+                dayStats={dayStats}
+                staysByRoom={staysByRoom}
+                guestMap={guestMap}
+                groupMembersMap={groupMembersMap}
+                matchedGuestIds={matchedSeatedGuestIds}
+                canEdit={canEdit}
+                onSelectDayCards={(d) => {
+                  setSelectedDay(d);
+                  setViewMode('cards');
+                }}
+                onOpenStayModal={openStayModal}
+                onResizeStay={(st, nextIn, nextOut) =>
+                  runAction(
+                    'update_stay_dates',
+                    { stay_id: st.stay_id, check_in: nextIn, check_out: nextOut },
+                    `已调整日期为 ${shortMd(nextIn)}–${shortMd(nextOut)}`,
+                  )
+                }
+              />
             )}
           </div>
-        </div>
+          </Panel>
+        </Group>
       </div>
 
       {/* 拖拽浮层 */}
@@ -1458,56 +2546,126 @@ export function RoomsView({
         )}
       </DragOverlay>
 
-      {/* 快速调入人员弹窗 */}
+      {/* 弹窗 1：cmdk 极速命令式选人排房（方向键 + 回车秒排） */}
       <Dialog open={Boolean(pickerRoom)} onOpenChange={(open) => !open && setPickerRoom(null)}>
-        <DialogContent title={`调入人员至 ${pickerRoom?.room_no || ''}`} className="w-[min(92vw,440px)]">
-          <div className="p-4 space-y-3">
-            <PillSearchInput value={pickerQuery} onChange={setPickerQuery} placeholder="搜索姓名 / 部门 / 手机号…" />
-            <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-              {activeGuests
-                .filter((g) => {
-                  const q = pickerQuery.trim().toLowerCase();
-                  return !q || `${g.name} ${g.dept || ''} ${g.mobile || ''}`.toLowerCase().includes(q);
-                })
-                .slice(0, 60)
-                .map((g) => (
-                  <button
-                    key={g.guest_id}
-                    type="button"
-                    onClick={() => {
-                      if (!pickerRoom) return;
-                      runAction(
-                        'place_guest_stay',
-                        { room_id: pickerRoom.room_id, guest_id: g.guest_id, from_day: effectiveDay, check_cap: true },
-                        `已安排「${g.name}」入住 ${pickerRoom.room_no}`,
+        <DialogContent
+          hideHeader
+          title={`调入人员至 ${pickerRoom?.room_no || ''}`}
+          className="w-[min(92vw,480px)] p-0 overflow-hidden"
+        >
+          {pickerRoom && (
+            <Command label="快速选人入房" className="bg-[var(--bg-elevated)]">
+              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <BedDouble className="h-4 w-4 shrink-0 text-indigo-400" />
+                  <Command.Input
+                    autoFocus
+                    value={pickerQuery}
+                    onValueChange={setPickerQuery}
+                    placeholder={`搜姓名 / 部门 / 手机，回车排入 ${pickerRoom.room_no || pickerRoom.room_type}…`}
+                  />
+                </div>
+                <span className="ml-2 shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-tertiary)] tabular-nums">
+                  {shortMd(effectiveDay)}
+                </span>
+              </div>
+
+              <Command.List className="max-h-[340px] overflow-y-auto p-1.5">
+                <Command.Empty className="py-10 text-center text-[12.5px] text-[var(--text-tertiary)]">
+                  未找到匹配人员
+                </Command.Empty>
+
+                {pools.hotel.length > 0 && (
+                  <Command.Group heading={`本店当日待排 (${pools.hotel.length})`}>
+                    {pools.hotel.map((g) => {
+                      const pr = resolveGuestPref(g, groupMembersMap);
+                      return (
+                        <Command.Item
+                          key={`h_${g.guest_id}`}
+                          value={`${g.name} ${g.dept || ''} ${g.mobile || ''} ${pr.roomTypePref} ${pr.mode === 'solo' ? '单住' : pr.mode === 'paired' ? '同住' : ''}`}
+                          onSelect={() => {
+                            runAction(
+                              'place_guest_stay',
+                              { room_id: pickerRoom.room_id, guest_id: g.guest_id, from_day: effectiveDay, check_cap: true },
+                              `已安排「${g.name}」入住 ${pickerRoom.room_no}`,
+                            );
+                            setPickerRoom(null);
+                          }}
+                          className="flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-[12.5px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className={cn('h-2 w-2 shrink-0 rounded-full', g.gender === '男' ? 'bg-sky-400' : 'bg-pink-400')} />
+                            {(g.is_staff === 1 || g.is_staff === true) && <StaffIcon />}
+                            {Boolean(g.vip_level && g.vip_level !== '普通' && g.vip_level !== '无') && (
+                              <Crown className="h-3 w-3 shrink-0 text-amber-400" />
+                            )}
+                            <span className="font-medium text-[var(--text-primary)]">{g.name}</span>
+                            {g.dept && <span className="truncate text-[11px] text-[var(--text-tertiary)]">{g.dept}</span>}
+                            <PrefPill pref={pr} actualRoomType={pickerRoom.room_type} canEdit={false} />
+                          </div>
+                          <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                            {tripWindows[g.guest_id]
+                              ? `${shortMd(tripWindows[g.guest_id].check_in)}–${shortMd(tripWindows[g.guest_id].check_out)}`
+                              : ''}
+                          </span>
+                        </Command.Item>
                       );
-                      setPickerRoom(null);
-                    }}
-                    className="flex w-full items-center justify-between py-2 px-1.5 text-left text-[12.5px] hover:bg-[var(--bg-hover)] rounded cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <span className={cn('h-2 w-2 rounded-full', g.gender === '男' ? 'bg-sky-400' : 'bg-pink-400')} />
-                      <span className="font-medium">{g.name}</span>
-                      <span className="text-[11.5px] text-[var(--text-tertiary)]">{g.dept || ''}</span>
-                    </span>
-                    <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
-                      {tripWindows[g.guest_id]
-                        ? `${shortMd(tripWindows[g.guest_id].check_in)}-${shortMd(tripWindows[g.guest_id].check_out)}`
-                        : ''}
-                    </span>
-                  </button>
-                ))}
-            </div>
-          </div>
+                    })}
+                  </Command.Group>
+                )}
+
+                <Command.Group heading="其他在册人员">
+                  {activeGuests
+                    .filter((g) => !pools.hotel.some((h) => h.guest_id === g.guest_id))
+                    .slice(0, 80)
+                    .map((g) => {
+                      const pr = resolveGuestPref(g, groupMembersMap);
+                      return (
+                        <Command.Item
+                          key={`o_${g.guest_id}`}
+                          value={`${g.name} ${g.dept || ''} ${g.mobile || ''} ${pr.roomTypePref}`}
+                          onSelect={() => {
+                            runAction(
+                              'place_guest_stay',
+                              { room_id: pickerRoom.room_id, guest_id: g.guest_id, from_day: effectiveDay, check_cap: true },
+                              `已安排「${g.name}」入住 ${pickerRoom.room_no}`,
+                            );
+                            setPickerRoom(null);
+                          }}
+                          className="flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className={cn('h-2 w-2 shrink-0 rounded-full', g.gender === '男' ? 'bg-sky-400' : 'bg-pink-400')} />
+                            {(g.is_staff === 1 || g.is_staff === true) && <StaffIcon />}
+                            <span className="font-medium text-[var(--text-primary)]">{g.name}</span>
+                            {g.dept && <span className="truncate text-[11px] text-[var(--text-tertiary)]">{g.dept}</span>}
+                            <PrefPill pref={pr} actualRoomType={pickerRoom.room_type} canEdit={false} />
+                          </div>
+                          <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                            {tripWindows[g.guest_id]
+                              ? `${shortMd(tripWindows[g.guest_id].check_in)}–${shortMd(tripWindows[g.guest_id].check_out)}`
+                              : ''}
+                          </span>
+                        </Command.Item>
+                      );
+                    })}
+                </Command.Group>
+              </Command.List>
+              <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 px-3 py-1.5 text-[11px] text-[var(--text-tertiary)]">
+                <span>↑↓ 选择 · Enter 立即入住 · Esc 关闭</span>
+                <span>{pickerRoom.room_no} · {pickerRoom.room_type}</span>
+              </div>
+            </Command>
+          )}
         </DialogContent>
       </Dialog>
 
-      {/* 住宿偏好 + 绑定同住人弹窗 */}
+      {/* 弹窗 2：住宿偏好 + 多人绑定同住 */}
       <Dialog open={Boolean(prefGuest)} onOpenChange={(open) => !open && setPrefGuest(null)}>
-        <DialogContent title={`住宿偏好 · ${prefGuest?.name || ''}`} className="w-[min(92vw,440px)]">
+        <DialogContent title={`住宿偏好 · ${prefGuest?.name || ''}`} className="w-[min(92vw,460px)]">
           <form onSubmit={savePref} className="p-5 space-y-4">
             <div className="space-y-1.5">
-              <div className="text-[12px] font-medium text-[var(--text-secondary)]">入住方式</div>
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">居住方式</div>
               <SegmentedPills
                 value={prefMode}
                 onChange={setPrefMode}
@@ -1520,27 +2678,67 @@ export function RoomsView({
             </div>
 
             {prefMode === 'paired' && (
-              <div className="space-y-1">
-                <label className="text-[12px] font-medium text-[var(--text-secondary)]">选择同住人</label>
-                <select
-                  value={prefPartnerId}
-                  onChange={(e) => setPrefPartnerId(e.target.value)}
-                  className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[13px] text-[var(--text-primary)]"
-                >
-                  <option value="">请选择同住嘉宾…</option>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1">
+                  {prefPartnerIds.map((pid) => {
+                    const pg = guestMap.get(pid);
+                    return (
+                      <span
+                        key={pid}
+                        className="inline-flex items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-0.5 text-[12px] text-violet-300"
+                      >
+                        <span>{pg?.name || pid}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPrefPartnerIds((prev) => prev.filter((x) => x !== pid))}
+                          className="cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                <PillSearchInput value={prefPartnerSearch} onChange={setPrefPartnerSearch} placeholder="搜索同住人姓名或部门…" />
+                <div className="max-h-40 overflow-y-auto divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-hairline)]">
                   {activeGuests
                     .filter((g) => g.guest_id !== prefGuest?.guest_id)
-                    .map((g) => (
-                      <option key={g.guest_id} value={g.guest_id}>
-                        {g.name} {g.dept ? `(${g.dept})` : ''}
-                      </option>
-                    ))}
-                </select>
+                    .filter((g) => {
+                      const q = prefPartnerSearch.trim().toLowerCase();
+                      return !q || `${g.name} ${g.dept || ''}`.toLowerCase().includes(q);
+                    })
+                    .slice(0, 50)
+                    .map((g) => {
+                      const sel = prefPartnerIds.includes(g.guest_id);
+                      return (
+                        <button
+                          key={g.guest_id}
+                          type="button"
+                          onClick={() =>
+                            setPrefPartnerIds((prev) =>
+                              prev.includes(g.guest_id) ? prev.filter((x) => x !== g.guest_id) : [...prev, g.guest_id],
+                            )
+                          }
+                          className={cn(
+                            'flex w-full items-center justify-between px-2.5 py-1.5 text-[12.5px] cursor-pointer',
+                            sel ? 'bg-violet-500/15 text-violet-200' : 'hover:bg-[var(--bg-hover)]',
+                          )}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span className={cn('h-2 w-2 rounded-full', g.gender === '男' ? 'bg-sky-400' : 'bg-pink-400')} />
+                            <span>{g.name}</span>
+                            <span className="text-[11px] text-[var(--text-tertiary)]">{g.dept || ''}</span>
+                          </span>
+                          {sel && <Check className="h-3.5 w-3.5 text-violet-400" />}
+                        </button>
+                      );
+                    })}
+                </div>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <div className="text-[12px] font-medium text-[var(--text-secondary)]">房型偏好</div>
+              <div className="text-[12px] font-medium text-[var(--text-secondary)]">指定房型</div>
               <div className="flex flex-wrap gap-1.5">
                 {['', ...hotelRoomTypeNames].map((rt) => (
                   <button
@@ -1559,19 +2757,386 @@ export function RoomsView({
                 ))}
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setPrefGuest(null)}>
-                取消
+
+            <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)]">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  if (!prefGuest) return;
+                  runAction(
+                    'set_room_pref',
+                    { guest_id: prefGuest.guest_id, mode: 'default', room_type_pref: '', unbind: true },
+                    '已恢复默认偏好',
+                  );
+                  setPrefGuest(null);
+                }}
+              >
+                恢复默认
               </Button>
-              <Button type="submit" variant="primary">
-                保存
-              </Button>
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={() => setPrefGuest(null)}>
+                  取消
+                </Button>
+                <Button type="submit" variant="primary">
+                  保存
+                </Button>
+              </div>
             </div>
           </form>
         </DialogContent>
       </Dialog>
 
-      {/* 新增 / 编辑酒店与房型配额弹窗 */}
+      {/* 弹窗 3：入住段日期调整 & 中途拆段换房 */}
+      <Dialog open={Boolean(stayModal)} onOpenChange={(open) => !open && setStayModal(null)}>
+        <DialogContent
+          title={`入住段设置 · ${stayModal ? guestMap.get(stayModal.stay.guest_id)?.name || '' : ''}`}
+          className="w-[min(92vw,460px)]"
+        >
+          {stayModal && (() => {
+            const st = stayModal.stay;
+            const splitDays = timelineDays.filter((d) => d > st.check_in && d < st.check_out && !closedSet.has(d));
+            const otherRooms = (board?.rooms || []).filter((r) => r.room_id !== st.room_id);
+            const g = guestMap.get(st.guest_id);
+            return (
+              <div className="p-5 space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[12px] text-[var(--text-secondary)]">入住首晚</label>
+                    <Input
+                      value={stayModal.checkIn}
+                      onChange={(e) => setStayModal({ ...stayModal, checkIn: e.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[12px] text-[var(--text-secondary)]">退房离店日</label>
+                    <Input
+                      value={stayModal.checkOut}
+                      onChange={(e) => setStayModal({ ...stayModal, checkOut: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                {canEdit && splitDays.length > 0 && otherRooms.length > 0 && (
+                  <div className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 space-y-2.5">
+                    <div className="text-[12px] font-semibold">中途换房 / 换酒店（拆段）</div>
+                    <div className="grid grid-cols-[120px_1fr] gap-2">
+                      <select
+                        value={stayModal.splitDay}
+                        onChange={(e) => setStayModal({ ...stayModal, splitDay: e.target.value })}
+                        className="h-8 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px]"
+                      >
+                        {splitDays.map((d) => (
+                          <option key={d} value={d}>
+                            {shortMd(d)} 起
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={stayModal.splitRoomId}
+                        onChange={(e) => setStayModal({ ...stayModal, splitRoomId: e.target.value })}
+                        className="h-8 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px]"
+                      >
+                        {otherRooms.map((r) => (
+                          <option key={r.room_id} value={r.room_id}>
+                            {r.hotel_name || ''} {r.room_no || r.room_id} · {r.room_type}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          runAction(
+                            'split_stay',
+                            { stay_id: st.stay_id, split_date: stayModal.splitDay, target_room_id: stayModal.splitRoomId },
+                            '已执行拆段换房',
+                          );
+                          setStayModal(null);
+                        }}
+                      >
+                        执行拆段换房
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)]">
+                  <div className="flex gap-1.5">
+                    {canEdit && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => {
+                          runAction('remove_stay', { stay_id: st.stay_id }, '已移回待分池');
+                          setStayModal(null);
+                        }}
+                      >
+                        移回待分
+                      </Button>
+                    )}
+                    {canEdit && g && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setStayModal(null);
+                          openPrefModal(g);
+                        }}
+                      >
+                        住宿偏好
+                      </Button>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button variant="ghost" onClick={() => setStayModal(null)}>
+                      关闭
+                    </Button>
+                    {canEdit && (
+                      <Button
+                        variant="primary"
+                        onClick={() => {
+                          runAction(
+                            'update_stay_dates',
+                            { stay_id: st.stay_id, check_in: stayModal.checkIn, check_out: stayModal.checkOut },
+                            '已保存入住日期',
+                          );
+                          setStayModal(null);
+                        }}
+                      >
+                        保存日期
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* 弹窗 4：冲突一键解决 */}
+      <Dialog open={Boolean(conflictModal)} onOpenChange={(open) => !open && setConflictModal(null)}>
+        <DialogContent
+          title={`冲突处理 · ${conflictModal?.conflict.room_no || ''} (${shortMd(conflictModal?.conflict.day)})`}
+          className="w-[min(92vw,480px)]"
+        >
+          {conflictModal && (() => {
+            const cf = conflictModal.conflict;
+            const cfStays = activeStays.filter((s) => (cf.stay_ids || []).includes(String(s.stay_id)));
+            const targetStay = cfStays[cfStays.length - 1];
+            const freeRoom = hotelRooms.find((r) => {
+              if (r.room_id === cf.room_id || r.locked) return false;
+              const cap = Number(r.capacity || 2) + Number(r.extra_cap || 0);
+              const occ = (staysByRoom.get(r.room_id) || []).filter((s) => s.check_in <= String(cf.day) && String(cf.day) < s.check_out);
+              return occ.length < cap;
+            });
+            return (
+              <div className="p-5 space-y-3">
+                <div className="rounded-[8px] bg-rose-500/10 border border-rose-500/30 p-3 text-[12.5px] text-rose-300">
+                  {cf.desc}
+                </div>
+                {canEdit && (
+                  <div className="space-y-2">
+                    {cf.kind === 'mixed_gender' && (
+                      <div className="space-y-2 rounded-[8px] border border-[var(--border-hairline)] p-3">
+                        <Input
+                          value={conflictModal.mixedNote}
+                          onChange={(e) => setConflictModal({ ...conflictModal, mixedNote: e.target.value })}
+                          placeholder="说明：夫妻/家属同住已确认"
+                        />
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          className="w-full"
+                          onClick={() => {
+                            runAction(
+                              'resolve_stay_conflict',
+                              {
+                                mode: 'approve_mixed_gender',
+                                room_id: cf.room_id,
+                                conflict_day: cf.day,
+                                guest_ids: cf.guest_ids || [],
+                                note: conflictModal.mixedNote,
+                              },
+                              '已确认合规同住并留档',
+                            );
+                            setConflictModal(null);
+                          }}
+                        >
+                          确认合规同住并留档
+                        </Button>
+                      </div>
+                    )}
+                    {freeRoom && targetStay && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="w-full justify-between"
+                        onClick={() => {
+                          runAction(
+                            'resolve_stay_conflict',
+                            { mode: 'move_whole', stay_id: targetStay.stay_id, target_room_id: freeRoom.room_id },
+                            `已改排至 ${freeRoom.room_no}`,
+                          );
+                          setConflictModal(null);
+                        }}
+                      >
+                        <span>将 {guestMap.get(targetStay.guest_id)?.name} 改排至空房 {freeRoom.room_no}</span>
+                        <span className="text-[11px] opacity-70">执行</span>
+                      </Button>
+                    )}
+                    {cf.kind === 'overcap' && cf.room_id && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="w-full justify-between"
+                        onClick={() => {
+                          runAction(
+                            'resolve_stay_conflict',
+                            { mode: 'extra_bed', room_id: cf.room_id },
+                            '已临时加床 (+1)',
+                          );
+                          setConflictModal(null);
+                        }}
+                      >
+                        <span>为 {cf.room_no} 临时加床 (+1)</span>
+                        <span className="text-[11px] opacity-70">加床</span>
+                      </Button>
+                    )}
+                    {cf.kind === 'trip_mismatch' && targetStay && cf.trip_check_in && cf.trip_check_out && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full"
+                        onClick={() => {
+                          runAction(
+                            'update_stay_dates',
+                            { stay_id: targetStay.stay_id, check_in: cf.trip_check_in, check_out: cf.trip_check_out },
+                            '已按行程对齐入住日期',
+                          );
+                          setConflictModal(null);
+                        }}
+                      >
+                        按行程对齐日期 ({shortMd(cf.trip_check_in)}–{shortMd(cf.trip_check_out)})
+                      </Button>
+                    )}
+                    {targetStay && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        className="w-full"
+                        onClick={() => {
+                          runAction('remove_stay', { stay_id: targetStay.stay_id }, '已移出当前房间');
+                          setConflictModal(null);
+                        }}
+                      >
+                        移出当前房间退回待分池
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* 弹窗 5：房费核算 */}
+      <Dialog open={Boolean(feeModal)} onOpenChange={(open) => !open && setFeeModal(null)}>
+        <DialogContent title={`房费核算 · ${activeHotel?.name || ''}`} className="w-[min(92vw,540px)]">
+          {feeModal && activeHotel && (
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-[1.6fr_1fr] gap-3">
+                <div className="space-y-1">
+                  <label className="text-[12px] text-[var(--text-secondary)]">计费口径</label>
+                  <select
+                    value={feeModal.mode}
+                    onChange={(e) => setFeeModal({ ...feeModal, mode: e.target.value as 'room_nights' | 'closed_nights' | 'booked' })}
+                    className="h-8 w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12.5px]"
+                  >
+                    <option value="room_nights">按实际排房/实住间夜数</option>
+                    <option value="closed_nights">仅按已封账实住间夜数</option>
+                    <option value="booked">按预定全房 × 周期（{feeBreakdown.cycleNights}晚）</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[12px] text-[var(--text-secondary)]">折扣 (0.1~1)</label>
+                  <Input
+                    type="number"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={feeModal.discount}
+                    onChange={(e) => setFeeModal({ ...feeModal, discount: Math.max(0.1, Math.min(1, Number(e.target.value) || 1)) })}
+                  />
+                </div>
+              </div>
+
+              <table className="w-full text-[12.5px] tabular-nums border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--border-hairline)] text-[var(--text-secondary)]">
+                    <th className="py-1.5 text-left font-medium">房型</th>
+                    <th className="py-1.5 text-right font-medium">单价</th>
+                    <th className="py-1.5 text-right font-medium">预定</th>
+                    <th className="py-1.5 text-right font-medium">间夜</th>
+                    <th className="py-1.5 text-right font-medium">小计</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)]">
+                  {feeBreakdown.rows.map((r) => (
+                    <tr key={r.name}>
+                      <td className="py-1.5">{r.name}</td>
+                      <td className="py-1.5 text-right">{r.price > 0 ? `¥${r.price}` : '未填'}</td>
+                      <td className="py-1.5 text-right">{r.bookedCnt}间</td>
+                      <td className="py-1.5 text-right font-medium">{r.billNights}</td>
+                      <td className="py-1.5 text-right font-semibold">¥{r.sub.toFixed(0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)]">
+                <div className="text-[13px] tabular-nums">
+                  预计总房费：<strong className="text-[16px]">¥{feeBreakdown.grandTotal.toFixed(0)}</strong>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="ghost" onClick={() => setFeeModal(null)}>
+                    关闭
+                  </Button>
+                  <Button
+                    variant="primary"
+                    onClick={async () => {
+                      const cfg = hotels.map((h) =>
+                        h.id === activeHotel.id
+                          ? { ...h, billing_mode: feeModal.mode, discount: feeModal.discount }
+                          : h,
+                      );
+                      try {
+                        await callAppTool('app_save_hotels_config', {
+                          task_id: projectId,
+                          hotels_config: cfg,
+                          sync_rooms: false,
+                        });
+                        toast('已保存房费核算口径', 'success');
+                        setFeeModal(null);
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : '保存失败', 'error');
+                      }
+                    }}
+                  >
+                    保存口径
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* 弹窗 6：新增 / 编辑酒店与房型配额 */}
       <Dialog open={Boolean(hotelModal)} onOpenChange={(open) => !open && setHotelModal(null)}>
         <DialogContent
           title={hotelModal?.mode === 'add' ? '添加酒店与房型配额' : '编辑酒店与房型配额'}
@@ -1608,7 +3173,9 @@ export function RoomsView({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium text-[var(--text-secondary)]">房型配额（名称 / 人数 / 房数 / 单价）</span>
+                  <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                    房型配额（名称 / 人数 / 房数 / 单价）
+                  </span>
                   <Button
                     size="sm"
                     variant="ghost"

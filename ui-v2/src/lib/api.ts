@@ -169,6 +169,9 @@ export interface GuestRecord {
   updated_at?: string;
   assigned_hotel_id?: string;
   assigned_hotel_from?: string;
+  room_pref_mode?: string;
+  room_type_pref?: string;
+  room_group_id?: string;
   room_pref?: { mode?: string; room_type_pref?: string; group_id?: string; partner_ids?: string[]; partner_names?: string[] };
 }
 
@@ -197,6 +200,8 @@ export interface RoomRecord {
   capacity?: number;
   extra_cap?: number;
   locked?: boolean;
+  checked_in?: boolean;
+  unit_price?: number;
   note?: string;
   slots?: Array<{ type?: string; guest_id?: string; name?: string; stay_id?: string; locked?: boolean }>;
 }
@@ -243,6 +248,28 @@ export interface MealTableRecord {
   slots?: Array<{ type?: string; guest_id?: string; name?: string; ext_id?: string; dept?: string; diet?: string }>;
 }
 
+export interface StayConflictRecord {
+  conflict_id?: string;
+  kind?: string;
+  day?: string;
+  room_id?: string;
+  room_no?: string;
+  hotel_id?: string;
+  hotel_name?: string;
+  expected_hotel_id?: string;
+  guest_id?: string;
+  guest_ids?: string[];
+  stay_ids?: string[];
+  cap?: number;
+  count?: number;
+  trip_check_in?: string;
+  trip_check_out?: string;
+  stay_check_in?: string;
+  stay_check_out?: string;
+  mismatch_days?: string[];
+  desc: string;
+}
+
 export interface LogisticsBoard {
   guests: GuestRecord[];
   trips: TripRecord[];
@@ -252,9 +279,10 @@ export interface LogisticsBoard {
   guest_trip_windows?: Record<string, { check_in: string; check_out: string; nights?: number }>;
   closed_days?: string[];
   closed_days_by_hotel?: Record<string, string[]>;
-  stay_conflicts?: Array<{ conflict_id?: string; day?: string; room_id?: string; guest_id?: string; desc: string }>;
+  stay_conflicts?: StayConflictRecord[];
   hotel_cap_conflicts?: Array<{ hotel_id: string; shortage: number; desc: string }>;
-  hotel_night_stats?: Record<string, { total_room_nights?: number }>;
+  hotel_night_stats?: Record<string, { closed_room_nights?: number; planned_room_nights?: number; total_room_nights?: number }>;
+  room_undo_depth?: number;
   all_hotel_names?: Record<string, string>;
   hotels_config?: HotelConfig[];
   hotels?: HotelConfig[];

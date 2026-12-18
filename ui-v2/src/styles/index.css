@@ -310,3 +310,55 @@ body,
 .animate-view-in {
   animation: dawn-view-in 190ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* CSS Container Query：排房卡片网格随分栏宽度自适应列数，绝不挤压变形 */
+.rooms-cq-wrap {
+  container-type: inline-size;
+}
+.rooms-cq-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+}
+@container (max-width: 520px) {
+  .rooms-cq-grid {
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  }
+}
+@container (min-width: 1120px) {
+  .rooms-cq-grid {
+    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+  }
+}
+
+/* cmdk 命令式快速选人面板样式 */
+[cmdk-root] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+}
+[cmdk-input] {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+[cmdk-input]::placeholder {
+  color: var(--text-tertiary);
+}
+[cmdk-item] {
+  user-select: none;
+  cursor: pointer;
+}
+[cmdk-item][data-selected="true"] {
+  background: var(--bg-hover);
+}
+[cmdk-group-heading] {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
