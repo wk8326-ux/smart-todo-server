@@ -445,6 +445,7 @@ def test_ephemeral_agent_general_office_tools():
         "run_data_script",
         "generate_chat_file",
         "lookup_transport_schedule",
+        "web_search",
     }
 
     with tempfile.TemporaryDirectory() as td:
@@ -779,9 +780,81 @@ def test_tool_schema_slimming_forbids_dead_and_deterministic_params():
     }
     main_tools = _WORKDESK_AGENT._function_toolset.tools
     eph_tools = _EPHEMERAL_AGENT._function_toolset.tools
-    assert len(main_tools) <= 18
+    assert len(main_tools) <= 19
+    assert "web_search" in main_tools and "web_search" in eph_tools
     for scope_name, tool_map in (("main", main_tools), ("ephemeral", eph_tools)):
         for tname, tdef in tool_map.items():
             params = set(inspect.signature(tdef.function).parameters.keys())
             leaked = params & banned
             assert not leaked, f"{scope_name}.{tname} leaked deterministic/dead params: {sorted(leaked)}"
+
+
+def test_web_search_dual_engine_fallback_and_url_sanitization(monkeypatch):
+    import asyncio
+    from domains import web_search as ws_mod
+    from agent.tools_files import _prep_web_search_tool, _web_search_tool_impl
+
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        cs = ChatStore(Path(td) / "data" / "chat.db")
+        deps = WorkdeskAgentDeps(
+            storage=st,
+            chat_store=cs,
+            account_id="admin1",
+            username="admin",
+            is_admin=True,
+            account={"id": "admin1", "role": "admin"},
+            project_id="",
+        )
+        ctx = SimpleNamespace(deps=deps)
+        dummy = SimpleNamespace(name="web_search")
+
+        # 1. Config persistence masks Tavily API key and toggles dynamic tool mount
+        pub = st.save_prompt_optimizer_config(
+            base_url="https://api.example.com/v1",
+            web_search_mode="auto",
+            tavily_api_key="tvly-secret-998877",
+            searxng_url="http://127.0.0.1:8888",
+        )
+        assert pub["web_search_mode"] == "auto"
+        assert pub["has_tavily_api_key"] is True
+        assert "tvly-secret-998877" not in pub["masked_tavily_api_key"]
+        assert asyncio.run(_prep_web_search_tool(ctx, dummy)) is dummy
+
+        # 2. URL cleaner strips broken relative redirect links while keeping valid https links
+        assert ws_mod._clean_public_url("http:///go/v1/broken") == ""
+        assert ws_mod._clean_public_url("javascript:alert(1)") == ""
+        assert ws_mod._clean_public_url("https://flights.ctrip.com/test") == "https://flights.ctrip.com/test"
+
+        # 3. Auto fallback: Tavily fails -> seamlessly falls back to SearXNG
+        ws_mod._SEARCH_CACHE.clear()
+        calls: list[str] = []
+
+        def fake_tavily(q, key, **kw):
+            calls.append("tavily")
+            raise RuntimeError("quota exceeded")
+
+        def fake_searxng(q, url, **kw):
+            calls.append("searxng")
+            return {
+                "ok": True,
+                "engine": "searxng",
+                "answer": "",
+                "results": [
+                    {"title": "黑河机票参考", "url": "https://flights.ctrip.com/hek-bjs", "source": "flights.ctrip.com", "snippet": "CZ8950 直飞约 840 元", "published_date": ""},
+                ],
+            }
+
+        monkeypatch.setattr(ws_mod, "_call_tavily", fake_tavily)
+        monkeypatch.setattr(ws_mod, "_call_searxng", fake_searxng)
+
+        out = _web_search_tool_impl(deps, query="黑河 北京 机票价格")
+        assert out["ok"] is True
+        assert out["engine"] == "searxng"
+        assert out["fallback_from"] == "tavily"
+        assert calls == ["tavily", "searxng"]
+        assert out["results"][0]["url"] == "https://flights.ctrip.com/hek-bjs"
+
+        # 4. Turning mode off hides web_search from Agent
+        st.save_prompt_optimizer_config(base_url="https://api.example.com/v1", web_search_mode="off")
+        assert asyncio.run(_prep_web_search_tool(ctx, dummy)) is None

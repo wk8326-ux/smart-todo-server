@@ -3606,12 +3606,18 @@ document.addEventListener('click', async (ev) => {
           clear_fallback_api_key: false,
           failover_cooldown_minutes: Number(state.promptOptimizer.failover_cooldown_minutes || 20),
           system_prompt: state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '',
+          web_search_mode: state.promptOptimizer.web_search_mode || 'auto',
+          tavily_api_key: '',
+          clear_tavily_api_key: false,
+          searxng_url: state.promptOptimizer.searxng_url ?? 'http://127.0.0.1:8888',
           show_sys_prompt: false,
           testing: false,
           testingFallback: false,
+          testingWebSearch: false,
           probing: false,
           testResult: null,
           fallbackTestResult: null,
+          webSearchTestResult: null,
         };
         callAppTool('app_get_state', {}).then(() => {
           if (state.modal !== 'settings') return;
@@ -7650,6 +7656,28 @@ document.addEventListener('click', async (ev) => {
       break;
     }
 
+    case 'test-web-search-conn': {
+      syncSettingsFormFromDom();
+      const sf = state.settingsForm;
+      sf.testingWebSearch = true;
+      sf.webSearchTestResult = null;
+      render();
+      try {
+        const res = await callAppTool('app_test_web_search', {
+          mode: String(sf.web_search_mode || 'auto').trim(),
+          tavily_api_key: String(sf.tavily_api_key || '').trim(),
+          searxng_url: String(sf.searxng_url ?? '').trim(),
+        });
+        sf.webSearchTestResult = res?.structuredContent || { ok: false, error: '未收到响应' };
+      } catch (err) {
+        sf.webSearchTestResult = { ok: false, error: err?.message || '连接异常' };
+      } finally {
+        sf.testingWebSearch = false;
+        render();
+      }
+      break;
+    }
+
     case 'save-optimizer-settings': {
       syncSettingsFormFromDom();
       const sf = state.settingsForm;
@@ -7672,6 +7700,10 @@ document.addEventListener('click', async (ev) => {
           clear_fallback_api_key: Boolean(sf.clear_fallback_api_key),
           failover_cooldown_minutes: Math.max(1, Math.min(1440, Number(sf.failover_cooldown_minutes || 20) || 20)),
           system_prompt: sysToSave,
+          web_search_mode: String(sf.web_search_mode || 'auto').trim(),
+          tavily_api_key: String(sf.tavily_api_key || '').trim(),
+          clear_tavily_api_key: Boolean(sf.clear_tavily_api_key),
+          searxng_url: String(sf.searxng_url ?? '').trim(),
         });
         syncChatConfigFromOptimizer();
         if (state.isStandaloneWeb) await loadChatThreads();
@@ -7679,6 +7711,8 @@ document.addEventListener('click', async (ev) => {
         sf.clear_api_key = false;
         sf.fallback_api_key = '';
         sf.clear_fallback_api_key = false;
+        sf.tavily_api_key = '';
+        sf.clear_tavily_api_key = false;
         sf.base_url = state.promptOptimizer.base_url || sf.base_url;
         sf.model = state.promptOptimizer.model || sf.model;
         sf.fast_model = state.promptOptimizer.fast_model || '';
@@ -7689,6 +7723,8 @@ document.addEventListener('click', async (ev) => {
         sf.fallback_fast_model = state.promptOptimizer.fallback_fast_model || '';
         sf.failover_cooldown_minutes = Number(state.promptOptimizer.failover_cooldown_minutes || 20);
         sf.system_prompt = state.promptOptimizer.system_prompt || state.promptOptimizer.default_system_prompt || '';
+        sf.web_search_mode = state.promptOptimizer.web_search_mode || 'auto';
+        sf.searxng_url = state.promptOptimizer.searxng_url ?? 'http://127.0.0.1:8888';
         if (state.promptOptimizer.base_url && !state.promptOptimizer.has_api_key) {
           showToast('接口地址已保存，但尚未保存 API Key，请粘贴密钥后再保存', 'alert');
         } else {
@@ -8168,6 +8204,9 @@ document.addEventListener('change', async (ev) => {
   const setField = el.getAttribute?.('data-set-field');
   if (setField && el.type === 'checkbox') {
     state.settingsForm[setField] = el.checked;
+  } else if (setField && el.tagName === 'SELECT') {
+    state.settingsForm[setField] = el.value;
+    render();
   }
 });
 

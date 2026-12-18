@@ -201,7 +201,8 @@ def test_tool_slimming_and_unified_module_summary():
     assert "get_accommodation_context" not in tool_names
     assert "get_module_summary" in tool_names
     assert "run_data_script" in tool_names
-    assert len(tool_names) <= 18, f"Expected <=18 tools, got {len(tool_names)}: {sorted(tool_names)}"
+    assert "web_search" in tool_names
+    assert len(tool_names) <= 19, f"Expected <=19 tools, got {len(tool_names)}: {sorted(tool_names)}"
 
     with tempfile.TemporaryDirectory() as td:
         st = WorkdeskStorage(Path(td) / "data")

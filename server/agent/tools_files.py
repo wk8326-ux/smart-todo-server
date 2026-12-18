@@ -25,6 +25,7 @@ from agent.shared import (
 )
 from agent.tools_read import _lookup_transport_schedule_impl, _search_transport_routes_impl
 from agent_sandbox import execute_sandbox_data_script
+from domains.web_search import execute_web_search
 
 try:
     from pydantic_ai import Agent, RunContext
@@ -239,6 +240,63 @@ def _generate_chat_file_impl(
         return {"ok": False, "as_of": _now_as_of(), "error": f"文件生成失败：{exc}"}
 
 
+def _web_search_enabled(deps: WorkdeskAgentDeps) -> bool:
+    try:
+        getter = getattr(deps.storage, "get_web_search_runtime_config", None)
+        if not callable(getter):
+            return False
+        cfg = getter() or {}
+        mode = str(cfg.get("mode") or "auto").strip().lower()
+        if mode == "off":
+            return False
+        has_tv = bool(str(cfg.get("tavily_api_key") or "").strip())
+        has_sx = bool(str(cfg.get("searxng_url") or "").strip())
+        if mode == "tavily":
+            return has_tv
+        if mode == "searxng":
+            return has_sx
+        return has_tv or has_sx
+    except Exception:
+        return False
+
+
+async def _prep_web_search_tool(
+    ctx: RunContext[WorkdeskAgentDeps], tool_def: Any
+) -> Any:
+    if not _web_search_enabled(ctx.deps):
+        return None
+    return tool_def
+
+
+def _web_search_tool_impl(
+    deps: WorkdeskAgentDeps,
+    *,
+    query: str,
+    time_range: str = "",
+    max_results: int = 6,
+) -> dict[str, Any]:
+    q = str(query or "").strip()
+    if not q:
+        return {"ok": False, "error": "请提供搜索关键词", "as_of": _now_as_of()}
+    tr = str(time_range or "").strip().lower()
+    cap = max(1, min(int(max_results or 6), 10))
+    dedup_hit = _check_read_dedup(deps, "web_search", {"query": q.lower(), "time_range": tr, "max_results": cap})
+    if dedup_hit is not None:
+        return dedup_hit
+    getter = getattr(deps.storage, "get_web_search_runtime_config", None)
+    cfg = getter() if callable(getter) else {}
+    res = execute_web_search(
+        query=q,
+        mode=str(cfg.get("mode") or "auto"),
+        tavily_api_key=str(cfg.get("tavily_api_key") or ""),
+        searxng_url=str(cfg.get("searxng_url") or ""),
+        time_range=tr,
+        max_results=cap,
+    )
+    res["as_of"] = _now_as_of()
+    return res
+
+
 def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     @agent.tool
     def generate_chat_file(
@@ -316,6 +374,25 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         if not out.get("ok") and out.get("error_type") == "syntax_error":
             return _raise_recoverable_retry(f"{out.get('error')}。请修正 Python 语法后重试。")
         return out
+
+    @agent.tool(prepare=_prep_web_search_tool)
+    def web_search(
+        ctx: RunContext[WorkdeskAgentDeps],
+        query: str,
+        time_range: str = "",
+        max_results: int = 6,
+    ) -> dict[str, Any]:
+        """全网实时联网搜索（后端自动按管理员配置走 Tavily 优先 + 自建 SearXNG 兜底，纯只读不改库）。
+        - 适用场景：查询机票参考票价/班期规律、黑河等城市天气、酒店位置/车程/评价、政务新闻、政策资料、发言稿背景素材等公开互联网信息。
+        - 与交通工具分工：查精准航班时刻/经停航段/12306 实时余票请先调 `lookup_transport_schedule`；查参考票价、中转口碑、天气与周边资讯再调本工具补充。
+        - 参数：`query`（简洁精准搜索词）；`time_range` 可选 `'' | 'day' | 'week' | 'month' | 'year'`（查近期动态/天气/价格可用 `'week'` 或 `'month'`）；`max_results` 默认 6（1–10）。
+        - 【引用链接规范】回复中引用搜到的外部网页信息时，务必附上真实可点击的 Markdown 链接 `[来源标题](url)`（仅使用本工具返回的真实 `url`，严禁编造链接），方便用户一键点击打开查看原文。"""
+        return _web_search_tool_impl(
+            ctx.deps,
+            query=query,
+            time_range=time_range,
+            max_results=max_results,
+        )
 
     @agent.tool(prepare=_prep_attachment_tool)
     def read_chat_attachment(
@@ -509,4 +586,21 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             board_type=board_type,
             include_codeshare=False,
             limit=limit,
+        )
+
+    @agent.tool(prepare=_prep_web_search_tool)
+    def web_search(
+        ctx: RunContext[WorkdeskAgentDeps],
+        query: str,
+        time_range: str = "",
+        max_results: int = 6,
+    ) -> dict[str, Any]:
+        """全网实时联网搜索（Tavily 优先 + 自建 SearXNG 自动兜底），用于查询参考票价、天气、酒店口碑、最新资讯与发言稿素材。
+        - 参数：`query`（搜索词）；`time_range` 可选 `'' | 'day' | 'week' | 'month' | 'year'`；`max_results` 默认 6（1–10）。
+        - 引用外部网页信息时务必附上本工具返回的真实 Markdown 链接 `[来源标题](url)`，方便用户一键点击打开核实，严禁编造链接。"""
+        return _web_search_tool_impl(
+            ctx.deps,
+            query=query,
+            time_range=time_range,
+            max_results=max_results,
         )

@@ -1746,6 +1746,18 @@ export function renderSettingsModal() {
   const pOpen = pCirc.state === 'open' && Number(pCirc.remaining_seconds || 0) > 0;
   const fOpen = fCirc.state === 'open' && Number(fCirc.remaining_seconds || 0) > 0;
   const fbTr = sf.fallbackTestResult;
+  const wsTr = sf.webSearchTestResult;
+  const wsMode = sf.web_search_mode || po.web_search_mode || 'auto';
+  const wsReady = wsMode !== 'off' && (
+    (wsMode === 'tavily' && po.has_tavily_api_key)
+    || (wsMode === 'searxng' && Boolean(String(po.searxng_url || '').trim()))
+    || (wsMode === 'auto' && (po.has_tavily_api_key || Boolean(String(po.searxng_url || '').trim())))
+  );
+  const wsBadge = wsMode === 'off'
+    ? '已关闭'
+    : (po.has_tavily_api_key && po.searxng_url
+      ? 'Tavily + SearXNG 双引擎就绪'
+      : (po.has_tavily_api_key ? 'Tavily 就绪' : (po.searxng_url ? 'SearXNG 就绪' : '未配置')));
   const pbCount = (state.playbooks || []).length;
   const tplCount = (state.templates || []).length;
 
@@ -1868,6 +1880,54 @@ export function renderSettingsModal() {
               <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn-secondary btn-xs" data-action="test-optimizer-conn" data-slot="fallback" ${sf.testingFallback ? 'disabled' : ''}>${sf.testingFallback ? icon('loader') : icon('radio')} <span>测试备用线路</span></button>
                 ${fbTr ? `<span class="meta-caption" style="color:${fbTr.ok ? 'var(--ok, #4ade80)' : 'var(--err, #f87171)'};">${fbTr.ok ? `连通成功 · ${fbTr.latency_ms} ms` : esc(fbTr.error)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details class="cfg-details" open>
+          <summary>
+            <span>联网搜索（Tavily 优先 + 自建 SearXNG 自动兜底）</span>
+            <span class="meta-caption">${esc(wsBadge)}</span>
+          </summary>
+          <div class="prop-list" style="margin-top:8px;">
+            <div class="prop-row">
+              <span class="prop-key">搜索模式</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select class="prop-ghost-input" style="max-width:280px;" data-set-field="web_search_mode">
+                  <option value="auto" ${wsMode === 'auto' ? 'selected' : ''}>自动（Tavily 优先，失败自动切 SearXNG）</option>
+                  <option value="tavily" ${wsMode === 'tavily' ? 'selected' : ''}>仅 Tavily</option>
+                  <option value="searxng" ${wsMode === 'searxng' ? 'selected' : ''}>仅自建 SearXNG</option>
+                  <option value="off" ${wsMode === 'off' ? 'selected' : ''}>关闭联网搜索</option>
+                </select>
+                <span class="api-status-pill ${wsReady ? 'is-ok' : 'is-warn'}">${esc(wsBadge)}</span>
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">Tavily Key</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <input type="password" class="prop-ghost-input mono" style="flex:1;min-width:180px;" data-set-field="tavily_api_key" autocomplete="new-password" placeholder="${po.has_tavily_api_key ? esc(`已保存 (${po.masked_tavily_api_key})`) : '可选：粘贴 tvly-... 密钥（免费 1000 次/月）'}" value="${esc(sf.tavily_api_key || '')}" />
+                <a class="btn-ghost-xs" href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">申请 Key ↗</a>
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">SearXNG 地址</span>
+              <div class="prop-val">
+                <input type="text" class="prop-ghost-input mono" data-set-field="searxng_url" autocomplete="off" placeholder="http://127.0.0.1:8888" value="${esc(sf.searxng_url ?? po.searxng_url ?? 'http://127.0.0.1:8888')}" />
+              </div>
+            </div>
+            <div class="prop-row">
+              <span class="prop-key">连通性</span>
+              <div class="prop-val" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-secondary btn-xs" data-action="test-web-search-conn" ${sf.testingWebSearch ? 'disabled' : ''}>${sf.testingWebSearch ? icon('loader') : icon('radio')} <span>测试联网搜索</span></button>
+                ${wsTr ? (() => {
+                  const d = wsTr.details || {};
+                  const parts = [];
+                  if (d.tavily) parts.push(d.tavily.ok ? `Tavily OK (${d.tavily.latency_ms}ms/${d.tavily.count}条)` : (d.tavily.skipped ? 'Tavily 未填 Key' : `Tavily 失败: ${d.tavily.error}`));
+                  if (d.searxng) parts.push(d.searxng.ok ? `SearXNG OK (${d.searxng.latency_ms}ms/${d.searxng.count}条)` : (d.searxng.skipped ? 'SearXNG 未配置' : `SearXNG 失败: ${d.searxng.error}`));
+                  const txt = parts.length ? parts.join(' ｜ ') : (wsTr.error || '测试完成');
+                  return `<span class="meta-caption" style="color:${wsTr.ok ? 'var(--ok, #4ade80)' : 'var(--err, #f87171)'};">${esc(txt)}</span>`;
+                })() : ''}
               </div>
             </div>
           </div>

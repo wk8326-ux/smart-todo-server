@@ -95,6 +95,10 @@ export const state = {
     circuit_status: null,
     system_prompt: '',
     default_system_prompt: '',
+    web_search_mode: 'auto',
+    has_tavily_api_key: false,
+    masked_tavily_api_key: '',
+    searxng_url: 'http://127.0.0.1:8888',
   },
   distillInstruction: '',
   quickRunnerOnline: false,
@@ -1020,7 +1024,8 @@ const _markedInstance = new Marked({
       if (!_isSafeMdHref(href)) return label;
       const safeHref = esc(String(href || '').trim());
       const isDl = safeHref.startsWith('/api/chat/download/');
-      return `<a class="md-link" href="${safeHref}"${isDl ? ' download' : ''} target="_blank" rel="noopener">${label}</a>`;
+      const isExt = !isDl && /^https?:\/\//i.test(safeHref);
+      return `<a class="md-link${isExt ? ' is-external' : ''}" href="${safeHref}"${isDl ? ' download' : ''} target="_blank" rel="noopener noreferrer">${label}</a>`;
     },
     table({ header, rows }) {
       const aligns = header.map((h) => h.align || '');

@@ -1328,6 +1328,10 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         fallback_fast_model: str | None = None,
         clear_fallback_api_key: bool = False,
         failover_cooldown_minutes: int | None = None,
+        web_search_mode: str | None = None,
+        tavily_api_key: str = "",
+        clear_tavily_api_key: bool = False,
+        searxng_url: str | None = None,
     ) -> types.CallToolResult:
         try:
             storage.save_prompt_optimizer_config(
@@ -1345,10 +1349,39 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
                 fallback_fast_model=fallback_fast_model,
                 clear_fallback_api_key=clear_fallback_api_key,
                 failover_cooldown_minutes=failover_cooldown_minutes,
+                web_search_mode=web_search_mode,
+                tavily_api_key=tavily_api_key,
+                clear_tavily_api_key=clear_tavily_api_key,
+                searxng_url=searxng_url,
             )
             return _ok_result("optimizer_saved", storage.get_snapshot())
         except Exception as exc:
             return _error_result(str(exc))
+
+    @mcp.tool(name="app_test_web_search", meta=APP_ONLY_META)
+    def app_test_web_search(
+        mode: str = "",
+        tavily_api_key: str = "",
+        searxng_url: str | None = None,
+        query: str = "黑河 机场",
+    ) -> types.CallToolResult:
+        try:
+            from domains.web_search import test_web_search_engines
+
+            saved = storage.get_web_search_runtime_config()
+            eff_mode = str(mode or saved.get("mode") or "auto").strip().lower()
+            clean_tk = str(tavily_api_key or "").strip()
+            eff_tk = saved.get("tavily_api_key", "") if (not clean_tk or clean_tk == "__KEEP__") else clean_tk
+            eff_sx = saved.get("searxng_url", "") if searxng_url is None else str(searxng_url or "").strip()
+            res = test_web_search_engines(
+                mode=eff_mode,
+                tavily_api_key=eff_tk,
+                searxng_url=eff_sx,
+                query=str(query or "黑河 机场").strip() or "黑河 机场",
+            )
+            return _ok_result("tested", res)
+        except Exception as exc:
+            return _ok_result("tested", {"ok": False, "error": str(exc)})
 
     @mcp.tool(name="app_test_optimizer_connection", meta=APP_ONLY_META)
     def app_test_optimizer_connection(

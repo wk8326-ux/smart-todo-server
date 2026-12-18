@@ -146,6 +146,14 @@ class PromptsMixin:
                 cfg = {}
             api_key = str(cfg.get("api_key") or "").strip()
             fb_key = str(cfg.get("fallback_api_key") or "").strip()
+            ws_cfg = self._load_settings().get("web_search") or {}
+            if not isinstance(ws_cfg, dict):
+                ws_cfg = {}
+            ws_mode = str(ws_cfg.get("mode") or "auto").strip().lower()
+            if ws_mode not in ("auto", "tavily", "searxng", "off"):
+                ws_mode = "auto"
+            ws_tavily_key = str(ws_cfg.get("tavily_api_key") or "").strip()
+            ws_searxng_url = str(ws_cfg.get("searxng_url") if "searxng_url" in ws_cfg else "http://127.0.0.1:8888").strip()
             try:
                 max_steps = max(1, min(100, int(cfg.get("max_tool_steps") or 30)))
             except (TypeError, ValueError):
@@ -171,6 +179,24 @@ class PromptsMixin:
                 "circuit_status": LLM_CIRCUIT_BREAKER.get_status(),
                 "system_prompt": str(cfg.get("system_prompt") or "").strip(),
                 "default_system_prompt": DEFAULT_OPTIMIZER_SYSTEM_PROMPT,
+                "web_search_mode": ws_mode,
+                "has_tavily_api_key": bool(ws_tavily_key),
+                "masked_tavily_api_key": self._mask_api_key(ws_tavily_key),
+                "searxng_url": ws_searxng_url,
+            }
+
+    def get_web_search_runtime_config(self) -> dict[str, Any]:
+        with self._tasks_lock():
+            ws_cfg = self._load_settings().get("web_search") or {}
+            if not isinstance(ws_cfg, dict):
+                ws_cfg = {}
+            ws_mode = str(ws_cfg.get("mode") or "auto").strip().lower()
+            if ws_mode not in ("auto", "tavily", "searxng", "off"):
+                ws_mode = "auto"
+            return {
+                "mode": ws_mode,
+                "tavily_api_key": str(ws_cfg.get("tavily_api_key") or "").strip(),
+                "searxng_url": str(ws_cfg.get("searxng_url") if "searxng_url" in ws_cfg else "http://127.0.0.1:8888").strip(),
             }
 
     def save_prompt_optimizer_config(
@@ -190,6 +216,10 @@ class PromptsMixin:
         fallback_fast_model: str | None = None,
         clear_fallback_api_key: bool = False,
         failover_cooldown_minutes: int | None = None,
+        web_search_mode: str | None = None,
+        tavily_api_key: str = "",
+        clear_tavily_api_key: bool = False,
+        searxng_url: str | None = None,
     ) -> dict[str, Any]:
         with self._tasks_lock():
             settings = self._load_settings()
@@ -270,6 +300,28 @@ class PromptsMixin:
                 "failover_cooldown_minutes": final_cd,
                 "system_prompt": final_sys,
             }
+            old_ws = settings.get("web_search") if isinstance(settings.get("web_search"), dict) else {}
+            if web_search_mode is not None or tavily_api_key or clear_tavily_api_key or searxng_url is not None:
+                ws_mode = str(old_ws.get("mode") or "auto").strip().lower() if web_search_mode is None else str(web_search_mode or "auto").strip().lower()
+                if ws_mode not in ("auto", "tavily", "searxng", "off"):
+                    ws_mode = "auto"
+                clean_tk = (tavily_api_key or "").strip()
+                if clear_tavily_api_key:
+                    final_tk = ""
+                elif clean_tk and clean_tk != "__KEEP__":
+                    final_tk = clean_tk
+                else:
+                    final_tk = str(old_ws.get("tavily_api_key") or "").strip()
+                final_sx = (
+                    str(old_ws.get("searxng_url") if "searxng_url" in old_ws else "http://127.0.0.1:8888").strip()
+                    if searxng_url is None
+                    else str(searxng_url or "").strip()
+                )
+                settings["web_search"] = {
+                    "mode": ws_mode,
+                    "tavily_api_key": final_tk,
+                    "searxng_url": final_sx,
+                }
             self._save_settings(settings)
             return self.get_prompt_optimizer_public_config()
 

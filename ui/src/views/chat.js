@@ -319,6 +319,7 @@ export function renderChatView() {
                             propose_change_request: '发布变更协同',
                             get_project_change_log: '项目变更审计日志',
                             lookup_transport_schedule: '航班/车次时刻查询',
+                            web_search: '联网搜索',
                             generate_chat_file: '生成导出文件',
                             run_data_script: '沙箱数据加工与制表',
                           };
