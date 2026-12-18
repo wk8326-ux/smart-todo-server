@@ -672,7 +672,8 @@ def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
                 "matched_weekday": "Thursday",
                 "is_estimated": True,
                 "flights": [
-                    {"code": "CA1527", "airline": "中国国航", "dep_station": "北京首都", "arr_station": "上海虹桥", "dep_time": "14:30", "arr_time": "16:45"},
+                    {"code": "CA1527", "airline": "中国国航", "dep_station": "北京首都", "arr_station": "上海虹桥", "dep_time": "14:30", "arr_time": "16:45", "is_stopover": False},
+                    {"code": "CZ6658", "airline": "南方航空", "dep_station": "黑河瑷珲", "arr_station": "北京大兴", "dep_time": "12:20", "arr_time": "16:50", "is_stopover": True, "stopover_stations": ["哈尔滨太平"]},
                 ],
             }
 
@@ -714,8 +715,9 @@ def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
         monkeypatch.setattr(lg_mod, "_call_train_worker_tickets", fake_tickets)
 
         r1 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date="2026-12-24", dep_after="14:00")
-        assert r1["ok"] is True and r1["is_estimated"] is True and r1["total_count"] == 1
+        assert r1["ok"] is True and r1["is_estimated"] is True and r1["total_count"] == 2
         assert r1["flights"][0]["code"] == "CA1527"
+        assert r1["flights"][1]["code"] == "CZ6658" and r1["flights"][1]["is_stopover"] is True and r1["flights"][1]["stopover_stations"] == ["哈尔滨太平"]
         assert "同星期几" in r1["note"]
 
         r2 = search_fn(ctx, mode="flight_airport", origin="黑河", board_type="arrivals", trip_date="2026-12-20")

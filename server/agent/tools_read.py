@@ -1159,7 +1159,7 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     ) -> dict[str, Any]:
         """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表；今/明两天航班自动穿透缓存拿实时数据，后天及以后自动复用缓存，12306 余票始终实时；代码共享航班已自动过滤）。支持 4 种场景：
         1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，也兼容 '12-24'/'24号' 自动按当月补全，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
-        2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
+        2. 【按起终点城市查全天航班（含直飞与同航班号经停）】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场，中小机场自动包含同航班号经停航班；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。若返回项 `is_stopover=True`，请明确标出 `stopover_stations`（经停地）与起终点全程时刻。
         3. 【按单机场查进/出港航班】传 `mode='flight_airport'` + `origin`（机场或城市名如 '黑河'/'PEK'）+ `board_type='arrivals'|'departures'` + `trip_date`。
         4. 【查 12306 站到站车次与实时余票】传 `mode='train_tickets'` + `origin` + `destination` + `trip_date`（支持中文城市或站名如 '北京'/'北京南'/'上海'；可选 `dep_after`/`dep_before`、`train_types='G,D'`、`only_available=True` 仅看有余票）。
         - 默认最多返回 80 班（京沪等大干线一次调用即可拿全，无需重复翻页或并发重复查同一路线）。
