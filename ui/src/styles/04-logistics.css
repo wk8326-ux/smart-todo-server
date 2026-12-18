@@ -4832,6 +4832,16 @@
 .rm2-pref-seg-4 {
   grid-template-columns: repeat(4, 1fr);
 }
+.rm2-pref-seg-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rm2-pref-seg-wrap .rm2-pref-seg-btn {
+  flex: 1 0 auto;
+  min-width: 68px;
+  padding: 0 10px;
+}
 .rm2-pref-seg-btn {
   height: 30px;
   padding: 0 6px;

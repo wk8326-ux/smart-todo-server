@@ -1340,6 +1340,16 @@ function renderRoomsV2(project, board, guestMap) {
           return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
         });
       const hasAnyExisting = Boolean(targetG.room_pref_mode || targetG.room_group_id || targetG.room_type_pref);
+      const prefHotelObj = hotels.find((h) => h.id === targetHid) || activeHotel || hotels[0] || null;
+      const hotelRtNames = Array.isArray(prefHotelObj?.roomTypes)
+        ? prefHotelObj.roomTypes.map((rt) => String(rt?.name || '').trim()).filter(Boolean)
+        : [];
+      const baseRtOpts = hotelRtNames.length > 0 ? hotelRtNames : ['大床', '标间', '套房'];
+      const rtOptions = [''];
+      for (const nm of baseRtOpts) {
+        if (!rtOptions.includes(nm)) rtOptions.push(nm);
+      }
+      if (curRt && !rtOptions.includes(curRt)) rtOptions.push(curRt);
       modalsHtml += `
         <div class="rm2-modal-backdrop" data-rm2-backdrop-close="pref">
           <div class="rm2-modal rm2-modal-sm rm2-pref-modal" data-stop-prop="1">
@@ -1395,13 +1405,12 @@ function renderRoomsV2(project, board, guestMap) {
               ` : ''}
             </div>
             <div class="rm2-pref-sec">
-              <div class="rm2-pref-sec-lbl">指定房型 <span class="meta-caption">（软偏好）</span></div>
-              <div class="rm2-pref-seg rm2-pref-seg-4">
-                ${['', '大床', '标间', '套房'].map((rtOpt) => `
-                  <button type="button" class="rm2-pref-seg-btn ${curRt === rtOpt ? 'is-active' : ''}" data-action="rm2-pref-set-type" data-rt="${esc(rtOpt)}">${rtOpt || '不限'}</button>
+              <div class="rm2-pref-sec-lbl">指定房型</div>
+              <div class="rm2-pref-seg-wrap">
+                ${rtOptions.map((rtOpt) => `
+                  <button type="button" class="rm2-pref-seg-btn ${curRt === rtOpt ? 'is-active' : ''}" data-action="rm2-pref-set-type" data-rt="${esc(rtOpt)}">${esc(rtOpt || '不限')}</button>
                 `).join('')}
               </div>
-              <div class="meta-caption rm2-pref-hint">一键粗排优先匹配指定房型；手动拖入其他房型仅轻提醒，不拦截。</div>
             </div>
             <div class="rm2-modal-foot">
               ${hasAnyExisting ? `<button type="button" class="btn-ghost-danger btn-xs" data-action="rm2-reset-pref-modal" data-id="${esc(project.id)}" data-gid="${esc(targetG.guest_id)}">恢复默认</button>` : '<span></span>'}
@@ -2090,8 +2099,9 @@ function renderRoomsV2(project, board, guestMap) {
                   const lead = members[0];
                   const grpRt = members.find((m) => m.room_type_pref)?.room_type_pref || '';
                   const grpNames = members.map((m) => m.name).join(' + ');
+                  const grpGidsAttr = members.map((m) => m.guest_id).filter(Boolean).join(',');
                   return `
-                    <div class="rm2-group-card" draggable="${(isSelectedDayClosed || !canEditRooms) ? 'false' : 'true'}" data-rm2-drag-guest="${esc(lead.guest_id)}" data-task-id="${esc(project.id)}" title="同住绑定组（整体拖动排房）">
+                    <div class="rm2-group-card" draggable="${(isSelectedDayClosed || !canEditRooms) ? 'false' : 'true'}" data-rm2-drag-guest="${esc(lead.guest_id)}" data-rm2-group-guests="${esc(grpGidsAttr)}" data-task-id="${esc(project.id)}" title="同住绑定组（整体拖动排房）">
                       <div class="rm2-group-head">
                         <span class="rm2-group-badge">⛓ 同住${grpRt ? ` · ${esc(grpRt)}` : ''}</span>
                         <span class="rm2-chip-actions">

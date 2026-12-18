@@ -6810,9 +6810,17 @@ document.addEventListener('click', async (ev) => {
         showToast(`${selDay.slice(5)} 已封账锁定，不可粗排`, 'alert');
         return;
       }
-      const guestIds = Array.from(document.querySelectorAll('.rm2-pool-list [data-rm2-drag-guest]'))
-        .map((el) => el.getAttribute('data-rm2-drag-guest'))
-        .filter(Boolean);
+      const guestIdSet = new Set();
+      document.querySelectorAll('.rm2-pool-list [data-rm2-drag-guest]').forEach((el) => {
+        const grpRaw = el.getAttribute('data-rm2-group-guests') || '';
+        if (grpRaw) {
+          grpRaw.split(',').map((s) => s.trim()).filter(Boolean).forEach((id) => guestIdSet.add(id));
+        } else {
+          const gid = (el.getAttribute('data-rm2-drag-guest') || '').trim();
+          if (gid) guestIdSet.add(gid);
+        }
+      });
+      const guestIds = Array.from(guestIdSet);
       if (guestIds.length === 0) {
         showToast('本店当前待分池中暂无可排人员', 'alert');
         return;

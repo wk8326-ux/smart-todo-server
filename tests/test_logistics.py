@@ -1730,5 +1730,153 @@ class LogisticsEngineTests(unittest.TestCase):
         self.assertEqual(g["inviter"], "张对接")
         self.assertEqual(g["inviter_phone"], "13800009999")
 
+    def test_rough_assign_and_repack_never_split_bound_pairs(self) -> None:
+        master_p = self.ws / "绑定同住粗排测试.xlsx"
+        _write_minimal_xlsx(
+            master_p,
+            [
+                ["姓名", "部门", "性别", "去程日期", "返程日期"],
+                ["张搭档A", "一部", "男", "2026-12-20", "2026-12-23"],
+                ["李搭档B", "一部", "男", "2026-12-20", "2026-12-23"],
+                ["王错峰A", "二部", "女", "2026-12-20", "2026-12-23"],
+                ["赵错峰B", "二部", "女", "2026-12-21", "2026-12-23"],
+                ["路人甲", "一部", "男", "2026-12-20", "2026-12-23"],
+                ["路人乙", "二部", "女", "2026-12-20", "2026-12-23"],
+            ],
+        )
+        t_p = self.storage.create_task(title="绑定同住粗排测试", workspace_dir=str(self.ws))
+        tid = t_p["id"]
+        self.storage.update_task_meta(tid, master_file=str(master_p))
+        self.storage.sync_logistics_guests(tid)
+        self.storage.save_logistics_hotels_config(
+            tid,
+            [
+                {
+                    "id": "h1",
+                    "name": "测试大酒店",
+                    "nights": 3,
+                    "roomTypes": [
+                        {"id": "rt_king", "name": "大床房", "cap": 2, "count": 2, "unit_price": 500, "order": 1},
+                        {"id": "rt_twin", "name": "标间", "cap": 2, "count": 4, "unit_price": 450, "order": 2},
+                    ],
+                }
+            ],
+        )
+
+        # Bind 张搭档A + 李搭档B to 标间, and 王错峰A + 赵错峰B (staggered arrival) to 标间
+        self.storage.logistics_room_action(
+            tid,
+            "set_room_pref",
+            {"mode": "paired", "guest_ids": ["一部::张搭档A", "一部::李搭档B"], "room_type_pref": "标间"},
+        )
+        self.storage.logistics_room_action(
+            tid,
+            "set_room_pref",
+            {"mode": "paired", "guest_ids": ["二部::王错峰A", "二部::赵错峰B"], "room_type_pref": "标间"},
+        )
+
+        # 1. Simulate legacy frontend passing ONLY lead guest ID of bound pair on day 12-20 + strangers
+        self.storage.logistics_room_action(
+            tid,
+            "rough_assign",
+            {
+                "hotel_id": "h1",
+                "day": "2026-12-20",
+                "guest_ids": ["一部::张搭档A", "二部::王错峰A", "一部::路人甲", "二部::路人乙"],
+            },
+        )
+        b1 = self.storage.get_logistics_board(tid)
+        room_by_id = {r["room_id"]: r for r in b1["rooms"]}
+        stays_by_gid = {st["guest_id"]: st["room_id"] for st in b1["room_stays"]}
+
+        # 张搭档A & 李搭档B must BOTH be placed together in the SAME 标间
+        self.assertIn("一部::张搭档A", stays_by_gid)
+        self.assertIn("一部::李搭档B", stays_by_gid)
+        self.assertEqual(stays_by_gid["一部::张搭档A"], stays_by_gid["一部::李搭档B"])
+        self.assertEqual(room_by_id[stays_by_gid["一部::张搭档A"]]["room_type"], "标间")
+
+        # 王错峰A arrived 12-20 alone; 路人乙 must NOT be mixed into 王错峰A's room
+        self.assertIn("二部::王错峰A", stays_by_gid)
+        self.assertIn("二部::路人乙", stays_by_gid)
+        self.assertNotEqual(stays_by_gid["二部::王错峰A"], stays_by_gid["二部::路人乙"])
+        self.assertEqual(room_by_id[stays_by_gid["二部::王错峰A"]]["room_type"], "标间")
+
+        # 2. On 12-21, 赵错峰B arrives -> rough_assign must merge 赵错峰B into 王错峰A's exact room
+        self.storage.logistics_room_action(
+            tid,
+            "rough_assign",
+            {"hotel_id": "h1", "day": "2026-12-21", "guest_ids": ["二部::赵错峰B"]},
+        )
+        b2 = self.storage.get_logistics_board(tid)
+        stays_by_gid2 = {st["guest_id"]: st["room_id"] for st in b2["room_stays"]}
+        self.assertEqual(stays_by_gid2["二部::王错峰A"], stays_by_gid2["二部::赵错峰B"])
+
+        # 3. Running repack_room_type on 标间 must NEVER split bound pairs or mix strangers into them
+        self.storage.logistics_room_action(
+            tid,
+            "repack_room_type",
+            {"hotel_id": "h1", "room_type_id": "rt_twin", "room_type": "标间"},
+        )
+        b3 = self.storage.get_logistics_board(tid)
+        stays_by_gid3 = {st["guest_id"]: st["room_id"] for st in b3["room_stays"]}
+        self.assertEqual(stays_by_gid3["一部::张搭档A"], stays_by_gid3["一部::李搭档B"])
+        self.assertEqual(stays_by_gid3["二部::王错峰A"], stays_by_gid3["二部::赵错峰B"])
+        self.assertNotEqual(stays_by_gid3["二部::王错峰A"], stays_by_gid3["二部::路人乙"])
+
+    def test_rough_assign_enforces_room_type_pref_strictly_and_supports_custom_types(self) -> None:
+        master_rt = self.ws / "房型硬约束粗排测试.xlsx"
+        _write_minimal_xlsx(
+            master_rt,
+            [
+                ["姓名", "部门", "性别", "去程日期", "返程日期"],
+                ["偏好大床1", "一部", "女", "2026-12-20", "2026-12-23"],
+                ["偏好大床2", "一部", "女", "2026-12-20", "2026-12-23"],
+                ["偏好自建房", "一部", "男", "2026-12-20", "2026-12-23"],
+                ["普通不限", "一部", "女", "2026-12-20", "2026-12-23"],
+            ],
+        )
+        t_rt = self.storage.create_task(title="房型硬约束粗排测试", workspace_dir=str(self.ws))
+        tid = t_rt["id"]
+        self.storage.update_task_meta(tid, master_file=str(master_rt))
+        self.storage.sync_logistics_guests(tid)
+        self.storage.save_logistics_hotels_config(
+            tid,
+            [
+                {
+                    "id": "h1",
+                    "name": "江景酒店",
+                    "nights": 3,
+                    "roomTypes": [
+                        {"id": "rt_king", "name": "豪华大床房", "cap": 1, "count": 1, "unit_price": 600, "order": 1},
+                        {"id": "rt_custom", "name": "江景行政阁", "cap": 1, "count": 1, "unit_price": 900, "order": 2},
+                        {"id": "rt_twin", "name": "标间", "cap": 2, "count": 3, "unit_price": 420, "order": 3},
+                    ],
+                }
+            ],
+        )
+
+        # Two guests request 大床 (only 1 大床房 exists), one requests custom room type 江景行政阁
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好大床1", "room_type_pref": "大床"})
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好大床2", "room_type_pref": "大床"})
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好自建房", "room_type_pref": "江景行政阁"})
+
+        self.storage.logistics_room_action(tid, "rough_assign", {"hotel_id": "h1", "day": "2026-12-20"})
+        board = self.storage.get_logistics_board(tid)
+        room_by_id = {r["room_id"]: r for r in board["rooms"]}
+        stays_by_gid = {st["guest_id"]: st["room_id"] for st in board["room_stays"]}
+
+        # Exactly one 大床 guest placed in 豪华大床房; the second stays unplaced (NEVER overflowed into 标间)
+        king_placed = [gid for gid in ("一部::偏好大床1", "一部::偏好大床2") if gid in stays_by_gid]
+        self.assertEqual(len(king_placed), 1)
+        self.assertEqual(room_by_id[stays_by_gid[king_placed[0]]]["room_type"], "豪华大床房")
+
+        # Custom room type guest lands precisely in 江景行政阁
+        self.assertIn("一部::偏好自建房", stays_by_gid)
+        self.assertEqual(room_by_id[stays_by_gid["一部::偏好自建房"]]["room_type"], "江景行政阁")
+
+        # Guest with no room_type_pref is placed normally in 标间
+        self.assertIn("一部::普通不限", stays_by_gid)
+        self.assertEqual(room_by_id[stays_by_gid["一部::普通不限"]]["room_type"], "标间")
+
 if __name__ == "__main__":
     unittest.main()

@@ -6814,10 +6814,12 @@ class LogisticsStore:
                     return True
                 rt = str(rt_name or "").strip().lower()
                 pl = p.lower()
-                if pl in rt:
+                if not rt:
+                    return False
+                if pl == rt or pl in rt or rt in pl:
                     return True
                 if p == "大床":
-                    return any(k in rt for k in ("大床", "king", "queen", "单间"))
+                    return any(k in rt for k in ("大床", "king", "queen", "单间", "单人"))
                 if p == "标间":
                     return any(k in rt for k in ("标", "双床", "twin", "标准"))
                 if p == "套房":
@@ -7575,6 +7577,22 @@ class LogisticsStore:
                 windows, _ = self._compute_guest_trip_windows(guests, trips_all, stays_all)
                 g_map = {g["guest_id"]: g for g in guests}
 
+                # Expand scope_gids with all active teammates sharing the same room_group_id so bound pairs are never split
+                all_group_members: dict[str, list[dict[str, Any]]] = defaultdict(list)
+                for g in guests:
+                    rg_all = str(g.get("room_group_id") or "").strip()
+                    if rg_all:
+                        all_group_members[rg_all].append(g)
+                if scope_gids:
+                    scope_rgs = {
+                        str((g_map.get(gid_s) or {}).get("room_group_id") or "").strip()
+                        for gid_s in scope_gids
+                    }
+                    scope_rgs.discard("")
+                    for rg_s in scope_rgs:
+                        for mate in all_group_members.get(rg_s, []):
+                            scope_gids.add(mate["guest_id"])
+
                 stays_by_guest: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 for st in stays_all:
                     stays_by_guest[st["guest_id"]].append(st)
@@ -7635,8 +7653,8 @@ class LogisticsStore:
                     return hid == f"legacy_{rm.get('hotel_name') or '主酒店'}"
 
                 target_rooms: list[dict[str, Any]] = []
-                # Track per-room intervals: list of (check_in, check_out, gender, dept, is_staff, exclusive_lock)
-                room_occ: dict[str, list[tuple[str, str, str, str, int, bool]]] = {}
+                # Track per-room intervals: list of (check_in, check_out, gender, dept, is_staff, exclusive_lock, room_group_id)
+                room_occ: dict[str, list[tuple[str, str, str, str, int, bool, str]]] = {}
                 stays_by_room: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 for st in stays_all:
                     stays_by_room[st["room_id"]].append(st)
@@ -7648,10 +7666,11 @@ class LogisticsStore:
                     if any(sl["type"] == "placeholder" for sl in sls):
                         continue
                     target_rooms.append(rm)
-                    occ_list: list[tuple[str, str, str, str, int, bool]] = []
+                    occ_list: list[tuple[str, str, str, str, int, bool, str]] = []
                     for st in stays_by_room.get(rm["room_id"], []):
                         og = g_map.get(st["guest_id"]) or {}
-                        excl = str(og.get("room_pref_mode") or "").strip() == "solo" or bool(str(og.get("room_group_id") or "").strip())
+                        og_rg = str(og.get("room_group_id") or "").strip()
+                        excl = str(og.get("room_pref_mode") or "").strip() == "solo" or bool(og_rg)
                         occ_list.append((
                             st["check_in"],
                             st["check_out"],
@@ -7659,10 +7678,20 @@ class LogisticsStore:
                             str(og.get("dept") or ""),
                             int(og.get("is_staff") or 0),
                             excl,
+                            og_rg,
                         ))
                     room_occ[rm["room_id"]] = occ_list
 
-                def _can_fit_interval(rm: dict[str, Any], ci: str, co: str, sex: str, *, allow_any_gender: bool = False, require_empty: bool = False) -> tuple[bool, int, set[str], set[int]]:
+                def _can_fit_interval(
+                    rm: dict[str, Any],
+                    ci: str,
+                    co: str,
+                    sex: str,
+                    *,
+                    allow_any_gender: bool = False,
+                    require_empty: bool = False,
+                    allow_group_id: str = "",
+                ) -> tuple[bool, int, set[str], set[int]]:
                     max_cap = int(rm["capacity"] or 2) + int(rm.get("extra_cap") or 0)
                     occs = room_occ[rm["room_id"]]
                     max_overlap = 0
@@ -7672,8 +7701,12 @@ class LogisticsStore:
                         day_hits = [o for o in occs if o[0] <= d < o[1]]
                         if require_empty and day_hits:
                             return (False, 0, set(), set())
-                        if any(o[5] for o in day_hits):
-                            return (False, 0, set(), set())
+                        if allow_group_id:
+                            if any(o[6] != allow_group_id for o in day_hits):
+                                return (False, 0, set(), set())
+                        else:
+                            if any(o[5] for o in day_hits):
+                                return (False, 0, set(), set())
                         if len(day_hits) >= max_cap:
                             return (False, 0, set(), set())
                         if not allow_any_gender and any(o[2] != sex for o in day_hits):
@@ -7698,14 +7731,23 @@ class LogisticsStore:
                         "INSERT INTO room_stays(stay_id, guest_id, room_id, check_in, check_out, checked_in_days_json, status, switched_from, switched_to, note, updated_at) VALUES (?, ?, ?, ?, ?, '[]', 'planned', '', '', '', ?)",
                         (sid_x, gid_x, rid_x, ci_x, co_x, now),
                     )
-                    excl_x = str(g_obj.get("room_pref_mode") or "").strip() == "solo" or bool(str(g_obj.get("room_group_id") or "").strip())
+                    rg_x = str(g_obj.get("room_group_id") or "").strip()
+                    excl_x = str(g_obj.get("room_pref_mode") or "").strip() == "solo" or bool(rg_x)
                     room_occ[rid_x].append((
                         ci_x, co_x,
                         _norm_gender_bucket(g_obj.get("gender")),
                         str(g_obj.get("dept") or ""),
                         int(g_obj.get("is_staff") or 0),
                         excl_x,
+                        rg_x,
                     ))
+                    stays_by_guest[gid_x].append({
+                        "stay_id": sid_x,
+                        "guest_id": gid_x,
+                        "room_id": rid_x,
+                        "check_in": ci_x,
+                        "check_out": co_x,
+                    })
                     if hid and not str(g_obj.get("assigned_hotel_id") or "").strip():
                         conn.execute("UPDATE guests SET assigned_hotel_id = ?, updated_at = ? WHERE guest_id = ?", (hid, now, gid_x))
                         g_obj["assigned_hotel_id"] = hid
@@ -7721,6 +7763,7 @@ class LogisticsStore:
                     gid_c = g["guest_id"]
                     ci_c, co_c = cand_intervals[gid_c]
                     g_sex = _norm_gender_bucket(g.get("gender"))
+                    g_rg = str(g.get("room_group_id") or "").strip()
                     g_st_list = stays_by_guest.get(gid_c) or []
                     adj_rids: list[str] = []
                     for st_adj in g_st_list:
@@ -7731,7 +7774,11 @@ class LogisticsStore:
                             adj_rids.append(st_adj["room_id"])
                     for adj_rid in adj_rids:
                         rm_adj = target_rm_by_id[adj_rid]
-                        ok_adj, _, _, _ = _can_fit_interval(rm_adj, ci_c, co_c, g_sex)
+                        ok_adj, _, _, _ = _can_fit_interval(
+                            rm_adj, ci_c, co_c, g_sex,
+                            allow_any_gender=bool(g_rg),
+                            allow_group_id=g_rg,
+                        )
                         if ok_adj:
                             _assign_guest_to_room(g, rm_adj)
                             self._merge_adjacent_stays(conn, gid_c, now)
@@ -7739,25 +7786,75 @@ class LogisticsStore:
                             continued += 1
                             break
 
-                # Step 0.5: Pre-bound paired groups (同住) — highest priority, ignore gender, match room_type_pref first
+                # Step 0.5: Pre-bound paired groups (同住) — highest priority, ignore gender, match room_type_pref first.
+                # Works whether all members are pending together, a teammate is already seated, or arrival days are staggered.
                 bound_groups_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 for g in list(remaining):
                     rg = str(g.get("room_group_id") or "").strip()
                     if rg:
                         bound_groups_map[rg].append(g)
-                for rg, grp_members in sorted(bound_groups_map.items(), key=lambda kv: (0 if str(kv[1][0].get("room_type_pref") or "").strip() else 1, kv[0])):
-                    if len(grp_members) < 2:
+
+                def _group_pref(rg_key: str, fallback_members: list[dict[str, Any]]) -> str:
+                    for m in (all_group_members.get(rg_key) or fallback_members):
+                        pf = str(m.get("room_type_pref") or "").strip()
+                        if pf:
+                            return pf
+                    return ""
+
+                for rg, grp_members in sorted(
+                    bound_groups_map.items(),
+                    key=lambda kv: (0 if _group_pref(kv[0], kv[1]) else 1, kv[0]),
+                ):
+                    full_members = all_group_members.get(rg) or grp_members
+                    full_size = max(len(full_members), len(grp_members))
+                    pref_g = _group_pref(rg, grp_members)
+
+                    # 0.5a: Prefer joining an existing room already occupied by any bound teammate in this group
+                    mate_rids: list[str] = []
+                    for fm in full_members:
+                        for st_m in stays_by_guest.get(fm["guest_id"], []):
+                            rid_m = st_m["room_id"]
+                            if rid_m in target_rm_by_id and rid_m not in mate_rids:
+                                mate_rids.append(rid_m)
+                    joined_rm = None
+                    for m_rid in mate_rids:
+                        rm_m = target_rm_by_id[m_rid]
+                        max_cap_m = int(rm_m["capacity"] or 2) + int(rm_m.get("extra_cap") or 0)
+                        if max_cap_m < full_size:
+                            continue
+                        # Verify all pending members can fit into rm_m together without exceeding capacity or mixing strangers
+                        sim_ok = True
+                        temp_added: list[tuple[str, str, str, str, int, bool, str]] = []
+                        for m in grp_members:
+                            ci_m, co_m = cand_intervals[m["guest_id"]]
+                            ok_m, _, _, _ = _can_fit_interval(rm_m, ci_m, co_m, "", allow_any_gender=True, allow_group_id=rg)
+                            if not ok_m:
+                                sim_ok = False
+                                break
+                            ent = (ci_m, co_m, _norm_gender_bucket(m.get("gender")), str(m.get("dept") or ""), int(m.get("is_staff") or 0), True, rg)
+                            room_occ[m_rid].append(ent)
+                            temp_added.append(ent)
+                        for ent in temp_added:
+                            room_occ[m_rid].remove(ent)
+                        if sim_ok:
+                            joined_rm = rm_m
+                            break
+                    if joined_rm is not None:
+                        for m in grp_members:
+                            _assign_guest_to_room(m, joined_rm)
+                            if m in remaining:
+                                remaining.remove(m)
                         continue
+
+                    # 0.5b: Otherwise allocate a dedicated empty room sized for the full bound group (strictly matching pref_g if set)
                     ci_all = min(cand_intervals[m["guest_id"]][0] for m in grp_members)
                     co_all = max(cand_intervals[m["guest_id"]][1] for m in grp_members)
-                    pref_g = str(grp_members[0].get("room_type_pref") or "").strip()
-                    # Sort candidate rooms: exact room_type_pref match first, enough capacity
                     cand_rms = [
                         rm for rm in target_rooms
-                        if (int(rm["capacity"] or 2) + int(rm.get("extra_cap") or 0)) >= len(grp_members)
+                        if (int(rm["capacity"] or 2) + int(rm.get("extra_cap") or 0)) >= full_size
+                        and (not pref_g or _room_matches_pref(str(rm.get("room_type") or ""), pref_g))
                     ]
-                    if pref_g:
-                        cand_rms.sort(key=lambda rm: (0 if _room_matches_pref(str(rm.get("room_type") or ""), pref_g) else 1, str(rm.get("room_no") or "")))
+                    cand_rms.sort(key=lambda rm: str(rm.get("room_no") or ""))
                     hit_rm = None
                     for rm in cand_rms:
                         ok_g, ov_g, _, _ = _can_fit_interval(rm, ci_all, co_all, "", allow_any_gender=True, require_empty=True)
@@ -7770,15 +7867,17 @@ class LogisticsStore:
                             if m in remaining:
                                 remaining.remove(m)
 
-                # Step 0.6: Pre-bound solo guests (必须单住) — empty room only, match room_type_pref first
+                # Step 0.6: Pre-bound solo guests (必须单住) — empty room only, strictly matching room_type_pref if set
                 solo_cands = [g for g in list(remaining) if str(g.get("room_pref_mode") or "").strip() == "solo"]
                 solo_cands.sort(key=lambda g: (0 if str(g.get("room_type_pref") or "").strip() else 1, cand_intervals[g["guest_id"]][0], g.get("name") or ""))
                 for g_solo in solo_cands:
                     ci_s, co_s = cand_intervals[g_solo["guest_id"]]
                     pref_s = str(g_solo.get("room_type_pref") or "").strip()
-                    cand_rms = list(target_rooms)
+                    cand_rms = [
+                        rm for rm in target_rooms
+                        if not pref_s or _room_matches_pref(str(rm.get("room_type") or ""), pref_s)
+                    ]
                     cand_rms.sort(key=lambda rm: (
-                        0 if (pref_s and _room_matches_pref(str(rm.get("room_type") or ""), pref_s)) else (1 if pref_s else 0),
                         0 if int(rm["capacity"] or 2) == 1 else 1,
                         str(rm.get("room_no") or ""),
                     ))
@@ -7790,11 +7889,64 @@ class LogisticsStore:
                                 remaining.remove(g_solo)
                             break
 
-                # Remove any unplaced solo/paired guests from normal gender-pooling so they are NEVER mixed with strangers
+                # Step 0.7: Guests with explicit room_type_pref (e.g. 大床 / 套房 / 标间 / custom room type) without solo/paired
+                # Strictly match their requested room type; never overflow them into a mismatched room type (e.g. 大床 -> 标间).
+                typed_cands = [
+                    g for g in list(remaining)
+                    if str(g.get("room_pref_mode") or "").strip() != "solo"
+                    and not str(g.get("room_group_id") or "").strip()
+                    and str(g.get("room_type_pref") or "").strip()
+                ]
+                typed_cands.sort(key=lambda g: (cand_intervals[g["guest_id"]][0], g.get("dept") or "", g.get("name") or ""))
+                for g_typed in typed_cands:
+                    if g_typed not in remaining:
+                        continue
+                    pref_t = str(g_typed.get("room_type_pref") or "").strip()
+                    ci_t, co_t = cand_intervals[g_typed["guest_id"]]
+                    sex_t = _norm_gender_bucket(g_typed.get("gender"))
+                    matched_rms = [
+                        rm for rm in target_rooms
+                        if _room_matches_pref(str(rm.get("room_type") or ""), pref_t)
+                    ]
+                    if not matched_rms:
+                        continue
+                    is_single_bed_pref = pref_t in ("大床", "套房") or any(k in pref_t.lower() for k in ("大床", "king", "queen", "单间", "单人", "套", "suite"))
+                    chosen_rm = None
+                    if not is_single_bed_pref:
+                        # Twin/shared room-type preference: try topping up same-gender partially occupied matching room first
+                        for rm in matched_rms:
+                            max_cap_t = int(rm["capacity"] or 2) + int(rm.get("extra_cap") or 0)
+                            if max_cap_t < 2 or not room_occ[rm["room_id"]]:
+                                continue
+                            ok_t, ov_t, _, _ = _can_fit_interval(rm, ci_t, co_t, sex_t)
+                            if ok_t and ov_t > 0:
+                                chosen_rm = rm
+                                break
+                    if chosen_rm is None:
+                        ordered_rms = sorted(
+                            matched_rms,
+                            key=lambda rm: (
+                                0 if (is_single_bed_pref and int(rm["capacity"] or 2) == 1) else 1,
+                                str(rm.get("room_no") or ""),
+                            ),
+                        )
+                        for rm in ordered_rms:
+                            ok_t, ov_t, _, _ = _can_fit_interval(rm, ci_t, co_t, sex_t, require_empty=True)
+                            if ok_t and ov_t == 0:
+                                chosen_rm = rm
+                                break
+                    if chosen_rm is not None:
+                        _assign_guest_to_room(g_typed, chosen_rm)
+                        if g_typed in remaining:
+                            remaining.remove(g_typed)
+
+                # Remove any unplaced solo/paired/explicit-room-type guests from normal gender-pooling
+                # so they are NEVER mixed with strangers or overflowed into a mismatched room type.
                 remaining = [
                     g for g in remaining
                     if str(g.get("room_pref_mode") or "").strip() != "solo"
-                    and not (str(g.get("room_group_id") or "").strip() and len(bound_groups_map.get(str(g.get("room_group_id") or "").strip(), [])) >= 2)
+                    and not str(g.get("room_group_id") or "").strip()
+                    and not str(g.get("room_type_pref") or "").strip()
                 ]
 
                 # Step 1: Top up partially-occupied rooms (overlapping interval, same gender)
@@ -8024,8 +8176,10 @@ class LogisticsStore:
                 pinned_by_room: dict[str, list[dict[str, Any]]] = defaultdict(list)
                 movable_stays: list[dict[str, Any]] = []
                 for st in stays_in_band:
+                    og = g_map.get(st["guest_id"]) or {}
+                    is_protected_pref = str(og.get("room_pref_mode") or "").strip() == "solo" or bool(str(og.get("room_group_id") or "").strip())
                     st_days = _iter_iso_dates(st["check_in"], st["check_out"])
-                    if any(d in closed_set for d in st_days):
+                    if is_protected_pref or any(d in closed_set for d in st_days):
                         pinned_by_room[st["room_id"]].append(st)
                     else:
                         movable_stays.append(st)
@@ -8033,17 +8187,19 @@ class LogisticsStore:
                 if not movable_stays:
                     return {"status": "ok", "repacked_stays": 0, "freed_rooms": 0}
 
-                # Track room occupancy tuples: (check_in, check_out, sex, dept, is_staff)
-                room_occ: dict[str, list[tuple[str, str, str, str, int]]] = {}
+                # Track room occupancy tuples: (check_in, check_out, sex, dept, is_staff, exclusive_lock)
+                room_occ: dict[str, list[tuple[str, str, str, str, int, bool]]] = {}
                 for rm in eligible_rooms:
                     occ_l = []
                     for st in pinned_by_room.get(rm["room_id"], []):
                         og = g_map.get(st["guest_id"]) or {}
+                        excl_p = str(og.get("room_pref_mode") or "").strip() == "solo" or bool(str(og.get("room_group_id") or "").strip())
                         occ_l.append((
                             st["check_in"], st["check_out"],
                             _norm_gender_bucket(og.get("gender")),
                             str(og.get("dept") or ""),
                             int(og.get("is_staff") or 0),
+                            excl_p,
                         ))
                     room_occ[rm["room_id"]] = occ_l
 
@@ -8055,6 +8211,8 @@ class LogisticsStore:
                     ov_staffs: set[int] = set()
                     for d in _iter_iso_dates(ci, co):
                         hits = [o for o in occs if o[0] <= d < o[1]]
+                        if any(o[5] for o in hits):
+                            return (False, 0, set(), set())
                         if len(hits) >= max_cap:
                             return (False, 0, set(), set())
                         if any(o[2] != sex for o in hits):
@@ -8117,7 +8275,7 @@ class LogisticsStore:
                     if best_rm is None:
                         best_rm = next((r for r in eligible_rooms if r["room_id"] == st["room_id"]), eligible_rooms[0])
                     new_assignment[st["stay_id"]] = best_rm["room_id"]
-                    room_occ[best_rm["room_id"]].append((st["check_in"], st["check_out"], g_sex, g_dept, g_staff))
+                    room_occ[best_rm["room_id"]].append((st["check_in"], st["check_out"], g_sex, g_dept, g_staff, False))
 
                 moved_cnt = 0
                 moved_guests: set[str] = set()
