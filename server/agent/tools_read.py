@@ -59,6 +59,17 @@ def _normalize_transport_date(raw: str) -> tuple[str, str]:
     return dt_obj.strftime("%Y-%m-%d"), ""
 
 
+def _is_imminent_trip_date(dt_iso: str) -> bool:
+    """Deterministic cache bypass rule: CST today (D+0) and tomorrow (D+1) always fetch live flight data."""
+    try:
+        target_d = datetime.strptime(dt_iso, "%Y-%m-%d").date()
+        today_d = datetime.now(timezone(timedelta(hours=8))).date()
+        diff = (target_d - today_d).days
+        return diff in (0, 1)
+    except Exception:
+        return False
+
+
 def _lookup_transport_schedule_impl(
     deps: WorkdeskAgentDeps,
     transport_no: str,
@@ -72,8 +83,11 @@ def _lookup_transport_schedule_impl(
     if dt_err:
         return {"error": dt_err}
 
+    imminent = _is_imminent_trip_date(dt)
+    eff_nocache = bool(nocache) or imminent
+
     dedup_hit = _check_read_dedup(deps, "lookup_transport_schedule", {
-        "transport_no": code, "trip_date": dt, "nocache": bool(nocache),
+        "transport_no": code, "trip_date": dt, "nocache": eff_nocache,
     })
     if dedup_hit is not None:
         return dedup_hit
@@ -89,7 +103,7 @@ def _lookup_transport_schedule_impl(
         return {"error": f"行程查询模块暂不可用：{exc}", "as_of": _now_as_of()}
 
     lg_store = getattr(deps.storage, "logistics", None)
-    if not nocache and lg_store is not None and hasattr(lg_store, "_get_schedule_cache_map"):
+    if not eff_nocache and lg_store is not None and hasattr(lg_store, "_get_schedule_cache_map"):
         try:
             cmap = lg_store._get_schedule_cache_map({(dt, code)})
             cached = cmap.get((dt, code))
@@ -189,7 +203,7 @@ def _lookup_transport_schedule_impl(
                 str(cfg.get("worker_token") or ""),
                 [{"date": dt, "code": code}],
                 proxy_url=str(cfg.get("proxy_url") or ""),
-                nocache=bool(nocache),
+                nocache=eff_nocache,
                 insecure_ssl=bool(cfg.get("insecure_ssl", True)),
             )
             r = next((x for x in (batch_res or []) if isinstance(x, dict) and x.get("ok")), None)
@@ -288,6 +302,8 @@ def _search_transport_routes_impl(
     orig = str(origin or "").strip()
     dest = str(destination or "").strip()
     cap = max(1, min(int(limit or 80), 120))
+    imminent = _is_imminent_trip_date(dt)
+    eff_nocache = bool(nocache) or imminent
 
     dedup_hit = _check_read_dedup(deps, "search_transport_routes", {
         "mode": m_key,
@@ -301,7 +317,7 @@ def _search_transport_routes_impl(
         "only_available": bool(only_available),
         "board_type": str(board_type or "").strip().lower(),
         "include_codeshare": bool(include_codeshare),
-        "nocache": bool(nocache),
+        "nocache": eff_nocache,
     })
     if dedup_hit is not None:
         return dedup_hit
@@ -340,7 +356,7 @@ def _search_transport_routes_impl(
             dep_before=dep_before,
             carrier=carrier,
             include_codeshare=include_codeshare,
-            nocache=nocache,
+            nocache=eff_nocache,
             proxy_url=proxy_url,
             insecure_ssl=insecure_ssl,
         )
@@ -352,6 +368,7 @@ def _search_transport_routes_impl(
             "ok": True,
             "as_of": _now_as_of(),
             "mode": "flight_route",
+            "cache_policy": "live_imminent" if imminent else "cached_schedule",
             "origin": orig,
             "destination": dest,
             "date": str(raw.get("date") or dt),
@@ -386,7 +403,7 @@ def _search_transport_routes_impl(
             dep_before=dep_before,
             carrier=carrier,
             include_codeshare=include_codeshare,
-            nocache=nocache,
+            nocache=eff_nocache,
             proxy_url=proxy_url,
             insecure_ssl=insecure_ssl,
         )
@@ -398,6 +415,7 @@ def _search_transport_routes_impl(
             "ok": True,
             "as_of": _now_as_of(),
             "mode": "flight_airport",
+            "cache_policy": "live_imminent" if imminent else "cached_schedule",
             "airport": ap,
             "board_type": str(raw.get("type") or board_type),
             "date": str(raw.get("date") or dt),
@@ -1141,9 +1159,8 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         board_type: str = "departures",
         include_codeshare: bool = False,
         limit: int = 80,
-        nocache: bool = False,
     ) -> dict[str, Any]:
-        """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表）。支持 4 种场景：
+        """一站式只读查询航班与 12306 高铁/火车时刻及实时余票（绝不修改任何业务表；今/明两天航班自动穿透缓存拿实时数据，后天及以后自动复用缓存，12306 余票始终实时）。支持 4 种场景：
         1. 【已知具体航班号/车次号】传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（'YYYY-MM-DD'，也兼容 '12-24'/'24号' 自动按当月补全，留空默认今天），查精准起降/发到时刻、航站楼与经停站。
         2. 【按起终点城市查全天直飞航班】传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文如 '北京'/'上海'/'黑河'，自动展开首都/大兴、虹桥/浦东多机场并过滤代码共享；可选 `dep_after`/`dep_before` 如 '14:00'/'20:00'、`carrier` 如 'CA'）。
         3. 【按单机场查进/出港航班】传 `mode='flight_airport'` + `origin`（机场或城市名如 '黑河'/'PEK'）+ `board_type='arrivals'|'departures'` + `trip_date`。
@@ -1155,7 +1172,6 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 ctx.deps,
                 transport_no=transport_no,
                 trip_date=trip_date,
-                nocache=nocache,
             )
         eff_mode = str(mode or "").strip().lower()
         if not eff_mode:
@@ -1182,5 +1198,4 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             board_type=board_type,
             include_codeshare=include_codeshare,
             limit=limit,
-            nocache=nocache,
         )

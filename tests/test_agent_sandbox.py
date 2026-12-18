@@ -730,3 +730,20 @@ def test_search_transport_routes_flight_airport_and_train_tickets(monkeypatch):
         r4 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date="24号", dep_after="14:00")
         assert r4["ok"] is True and r4["date"].endswith("-24")
         assert len(captured) == 4
+
+        # Deterministic cache bypass rule: nocache is not exposed to Agent; today/tomorrow force nocache=True, D+5 uses cache
+        import inspect as _inspect
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        assert "nocache" not in _inspect.signature(search_fn).parameters
+        assert "nocache" not in _inspect.signature(_WORKDESK_AGENT._function_toolset.tools["lookup_transport_schedule"].function).parameters
+        today_cst = _dt.now(_tz(_td(hours=8))).date()
+        d_today = today_cst.strftime("%Y-%m-%d")
+        d_tmrw = (today_cst + _td(days=1)).strftime("%Y-%m-%d")
+        d_later = (today_cst + _td(days=5)).strftime("%Y-%m-%d")
+        captured.clear()
+        rt0 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date=d_today)
+        rt1 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date=d_tmrw)
+        rt5 = search_fn(ctx, mode="flight_route", origin="北京", destination="上海", trip_date=d_later)
+        assert rt0["cache_policy"] == "live_imminent" and captured[0][1]["nocache"] is True
+        assert rt1["cache_policy"] == "live_imminent" and captured[1][1]["nocache"] is True
+        assert rt5["cache_policy"] == "cached_schedule" and captured[2][1]["nocache"] is False

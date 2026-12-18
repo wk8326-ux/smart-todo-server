@@ -474,9 +474,8 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         board_type: str = "departures",
         include_codeshare: bool = False,
         limit: int = 80,
-        nocache: bool = False,
     ) -> dict[str, Any]:
-        """一站式查询航班与 12306 高铁/火车时刻及实时余票（默认最多返回 80 班，京沪等大干线一次调用即可拿全，勿重复并发查同一路线）：
+        """一站式查询航班与 12306 高铁/火车时刻及实时余票（今/明两天航班自动实时穿透缓存，后天及以后自动复用缓存；12306 余票始终实时；默认最多返回 80 班）：
         - 已知航班号/车次号：传 `transport_no`（如 'CZ6257'、'G123'）+ `trip_date`（支持 'YYYY-MM-DD' 或 '12-24'/'24号'）；
         - 按起终点查全天航班：传 `mode='flight_route'` + `origin` + `destination` + `trip_date`（支持中文城市如 '北京'/'上海'，可选 `dep_after`/`dep_before`/`carrier`）；
         - 按单机场查进出港：传 `mode='flight_airport'` + `origin` + `board_type='arrivals'|'departures'` + `trip_date`；
@@ -486,7 +485,6 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 ctx.deps,
                 transport_no=transport_no,
                 trip_date=trip_date,
-                nocache=nocache,
             )
         eff_mode = str(mode or "").strip().lower()
         if not eff_mode:
@@ -513,5 +511,4 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             board_type=board_type,
             include_codeshare=include_codeshare,
             limit=limit,
-            nocache=nocache,
         )
