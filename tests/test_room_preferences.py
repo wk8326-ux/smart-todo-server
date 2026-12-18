@@ -242,9 +242,13 @@ def test_prep_attachment_sees_history_and_room_demand_nightly_preset():
         dummy_def = SimpleNamespace(name="read_chat_attachment")
         assert asyncio.run(_prep_attachment_tool(ctx, dummy_def)) is dummy_def
 
-        # 2. Deterministic preset="room_demand_nightly" export
+        # 2. Agent tool no longer exposes hardcoded preset (flexible sandbox handles custom headers);
+        #    internal _generate_chat_file_impl helper still supports preset="room_demand_nightly"
+        import inspect
+        from agent.tools_files import _generate_chat_file_impl
         gen_fn = _WORKDESK_AGENT._function_toolset.tools["generate_chat_file"].function
-        res = gen_fn(ctx, filename="黑河活动_每日在住统计与住宿需求(按夜).xlsx", preset="room_demand_nightly")
+        assert "preset" not in inspect.signature(gen_fn).parameters
+        res = _generate_chat_file_impl(deps, filename="黑河活动_每日在住统计与住宿需求(按夜).xlsx", preset="room_demand_nightly")
         assert res["ok"] is True, res
         assert res["preset"] == "room_demand_nightly"
         assert res["row_count"] == 6  # 6 active non-cancelled guests

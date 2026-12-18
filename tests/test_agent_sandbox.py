@@ -775,6 +775,7 @@ def test_tool_schema_slimming_forbids_dead_and_deterministic_params():
         "notify_modules",
         "change_summary",
         "nocache",
+        "preset",
     }
     main_tools = _WORKDESK_AGENT._function_toolset.tools
     eph_tools = _EPHEMERAL_AGENT._function_toolset.tools

@@ -250,14 +250,12 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         sheets: list[dict[str, Any]] | None = None,
         content: str = "",
         title: str = "",
-        preset: Literal["", "room_demand_nightly"] = "",
     ) -> dict[str, Any]:
-        """生成结构化文件并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
-        - filename: 文件名（如 '黑河活动_每日在住与房型需求.xlsx' 或 '通知话术.md'）
-        - preset: 可选后端直算模板！
-          * 'room_demand_nightly': 直接读取当前项目总表、行程窗与住宿偏好（同住/单住/套房/大床/标间），由后端瞬时精准生成双 Sheet Excel（Sheet1 每日在住汇总：套房/大床房/标间按夜统计与峰值；Sheet2 住宿需求明细：带 套房1/大床房1/标间1 虚拟房号，同住人自动合并单元格）。凡用户要求按夜统计房型需求或导出含同住合并单元格的住宿需求表，必须优先用此 preset，无需传 headers/rows/sheets！
-        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'（preset 非空时强制 xlsx）
-        - 常规表格导出（xlsx/csv）：传 headers 与 rows，或 xlsx 多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
+        """生成短文本或 ≤20 行简单小表并返回可供用户一键下载的链接（纯导出，不修改任何业务数据库）。
+        - 凡按用户上传表格模板填数、按夜在住统计、多维汇总或自定义样式/合并单元格 Excel 导出，一律改用 `run_data_script`（沙箱内先 `read_attachment_table` 读取附件原表头与工作表结构，再严格按原表头填数并调 `save_excel` 导出）。
+        - filename: 文件名（如 '通知话术.md' 或 '简表.xlsx'）
+        - fmt: 格式，仅支持 'xlsx'、'csv'、'md'、'txt'
+        - 常规小表导出（xlsx/csv）：传 headers 与 rows，或 xlsx 多工作表 sheets=[{"name":"Sheet1","headers":[...],"rows":[[...]]}]
         - 文本导出（md/txt）：传 content
         - 工具返回的 `download_url` 字段为真实路径（如 `/api/chat/download/xxxx`）；前端会自动渲染底部下载卡片，若在正文附上链接请务必使用返回的真实路径，切勿写字面量占位符。"""
         return _generate_chat_file_impl(
@@ -269,7 +267,7 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             sheets=sheets,
             content=content,
             title=title,
-            preset=preset,
+            preset="",
             project_id="",
         )
 

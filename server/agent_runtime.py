@@ -81,7 +81,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
-    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房）直接用 set_guest_room_preferences；导出「按夜在住统计+套房/大床房/标间房型拆分+同住合并单元格明细表」直接调用 generate_chat_file(filename='...', preset='room_demand_nightly')；**遇到任何其他复杂统计、多表交叉分析、附件数据加工或自定义样式/合并单元格 Excel 导出，必须使用 run_data_script 在 Monty 安全沙箱内写 Python 一次算完并调用 save_excel/save_text 导出（严禁手算上百人或手拼上百行 JSON rows）**；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房或酒店自建房型）直接用 set_guest_room_preferences；**凡按用户上传模板填表（须先在沙箱读原表头并严格保留用户的表头与列结构）、按夜在住统计、复杂多维统计、多表交叉分析或自定义样式/合并单元格 Excel 导出，必须使用 run_data_script 在 Monty 安全沙箱内写 Python 一次算完并调用 save_excel/save_text 导出（严禁手算上百人或手拼上百行 JSON rows）**；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
     "  - 示例1（当日两段联程）：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00', arr_route='北京首都-哈尔滨 / 哈尔滨-黑河'\n"
     "  - 示例2（隔夜中转，首程 12-19 飞中转地、次程 12-20 抵活动地）：arr_date='2026-12-20', arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:25 / 12-20 08:00-10:25', arr_route='北京大兴-哈尔滨太平 / 哈尔滨太平-黑河'（按实际短日期写，不要写 (-1)）\n"
@@ -92,7 +92,7 @@ _STATIC_SYSTEM_PROMPT = (
     "1. 附件对账打标：reconcile_table_with_master -> 无冲突 -> apply_reconcile_job(reconcile_job_id, set_extra_fields={'出票状态':'已出票'}) -> 若返回 pending_review 则提示用户点卡片确认。\n"
     "2. 核对出票/行程差异：直接调 reconcile_table_with_master(source='attachment', sheet=...) -> 直接读取 ticket_and_trip_audit 中的四类差异清单呈现给用户，无需手动翻页拼接。\n"
     "3. 断点续传：若上一轮有【已保留本轮中断前进度】，用户回复「继续」时直接承接未完成步骤，不重复已落库批次。\n"
-    "4. 统计与导出分工：按夜住宿房型需求统计及同住合并单元格明细 → 直接调 generate_chat_file(filename=..., preset='room_demand_nightly')；短文本或 ≤20 行简单小表 → generate_chat_file；其他任意多维交叉统计、附件加工或自定义样式/合并单元格 Excel → 一步直调 run_data_script（沙箱内直接调 get_guests / read_attachment_table / save_excel 完成）。\n"
+    "4. 统计与导出分工：短文本或 ≤20 行简单小表 → generate_chat_file；按用户上传表格模板填表（严格保留附件原表头与工作表结构）、按夜住宿统计、多维交叉统计或自定义样式/合并单元格 Excel → 一步直调 run_data_script（沙箱内直接调 get_guests / get_rooms_data / read_attachment_table / save_excel 完成）。\n"
     "5. 航班与 12306 查询：统一调用 lookup_transport_schedule（已知编号传 transport_no；查起终点全天航班传 mode='flight_route'；查单机场进出港传 mode='flight_airport'；查 12306 车次与实时余票传 mode='train_tickets'）。"
 )
 
