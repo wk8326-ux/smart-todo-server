@@ -32,6 +32,11 @@
   --accent-soft: rgba(35, 131, 226, 0.1);
   --accent-text: #1b6ec2;
 
+  /* ChatGPT / DawnUI 黑白反转主按钮（克制高级，不发廉价浅蓝） */
+  --btn-primary-bg: #18181b;
+  --btn-primary-hover: #27272a;
+  --btn-primary-text: #ffffff;
+
   --status-green: #0f7b6c;
   --status-green-soft: rgba(15, 123, 108, 0.1);
   --status-amber: #b4690e;
@@ -72,10 +77,15 @@
   --border-default: rgba(255, 255, 255, 0.14);
   --border-strong: rgba(255, 255, 255, 0.26);
 
-  --accent: #3b82f6;
-  --accent-hover: #60a5fa;
-  --accent-soft: rgba(59, 130, 246, 0.18);
-  --accent-text: #7cb3ff;
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(148, 163, 184, 0.14);
+  --accent-text: #e4e4e7;
+
+  /* ChatGPT 正黑极简主按钮：纯白底 + 墨黑字 */
+  --btn-primary-bg: #f4f4f5;
+  --btn-primary-hover: #ffffff;
+  --btn-primary-text: #09090b;
 
   --status-green: #34d399;
   --status-green-soft: rgba(52, 211, 153, 0.15);
@@ -284,6 +294,10 @@ body,
   from { opacity: 0; transform: translateY(-3px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+@keyframes dawn-view-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .animate-overlay-in {
   animation: notion-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -292,4 +306,7 @@ body,
 }
 .animate-pop-in {
   animation: notion-pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.animate-view-in {
+  animation: dawn-view-in 190ms cubic-bezier(0.22, 1, 0.36, 1);
 }

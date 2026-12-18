@@ -37,6 +37,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Input,
+  PillSearchInput,
+  SegmentedPills,
   useToast,
 } from './ui/primitives';
 
@@ -558,7 +560,7 @@ export function MasterTableView({
       if (activeFilters.length > 0) parts.push(`列筛选：${activeFilters.join('；')}`);
       const names = visibleRows.slice(0, 35).map((r) => r.name).filter(Boolean);
       parts.push(
-        `当前屏幕可见 ${visibleRows.length} 人（总在册 ${allRows.length} 人）${
+        `当前视图结果 ${visibleRows.length} 人（总在册 ${allRows.length} 人）${
           names.length > 0 ? `：${names.join('、')}${visibleRows.length > 35 ? ' 等' : ''}` : ''
         }`,
       );
@@ -569,51 +571,34 @@ export function MasterTableView({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      {/* 顶部 Notion Database 工具栏 */}
+    <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* 顶部 GPT 极简工具栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* 快捷视角切片 */}
-          <div className="inline-flex rounded-[7px] bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
-            {filterChips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setQuickFilter(chip.id)}
-                className={cn(
-                  'rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer whitespace-nowrap',
-                  quickFilter === chip.id
-                    ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-                )}
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedPills value={quickFilter} onChange={setQuickFilter} items={filterChips} />
 
           {/* 列分组显隐胶囊 */}
-          <div className="hidden lg:flex items-center gap-1">
+          <div className="hidden lg:flex items-center gap-1 pl-1 border-l border-[var(--border-hairline)]">
             {groupMeta.map((g) => (
               <button
                 key={g.id}
                 type="button"
                 onClick={() => toggleGroup(g.id)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-[6px] border px-2 py-1 text-[12px] transition-colors cursor-pointer',
+                  'inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] transition-all duration-150 active:scale-[0.97] cursor-pointer',
                   activeGroups[g.id]
-                    ? 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                    : 'border-transparent bg-transparent text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)]',
+                    ? 'bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]',
                 )}
               >
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    activeGroups[g.id] ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]',
+                    activeGroups[g.id] ? 'bg-[var(--text-primary)]' : 'bg-[var(--border-strong)]',
                   )}
                 />
                 <span>{g.label}</span>
-                {g.count ? <span className="tabular-nums text-[11px] opacity-70">{g.count}</span> : null}
+                {g.count ? <span className="tabular-nums text-[11px] opacity-65">{g.count}</span> : null}
               </button>
             ))}
           </div>
@@ -621,33 +606,16 @@ export function MasterTableView({
 
         {/* 右侧搜索与操作 */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜姓名 / 部门 / 手机…"
-              className="h-7 w-[170px] rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-input)] pl-7 pr-6 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus:border-[var(--accent)]"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
+          <PillSearchInput value={search} onChange={setSearch} placeholder="搜姓名 / 部门 / 手机…" className="w-[175px]" />
 
-          <Button size="sm" variant="ghost" onClick={() => setArchiveOpen(true)} title="查看归档/回收站名单">
+          <Button size="sm" variant="ghost" onClick={() => setArchiveOpen(true)} title="回收站">
             <Archive className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">回收站</span>
           </Button>
 
           <a
             href={exportMasterExcelUrl(projectId)}
-            className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
             <Download className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">导出</span>
@@ -660,7 +628,7 @@ export function MasterTableView({
           {canEdit && (
             <Button size="sm" variant="primary" onClick={openCreateModal}>
               <Plus className="h-3.5 w-3.5" />
-              <span>新增人员</span>
+              <span>新增</span>
             </Button>
           )}
         </div>

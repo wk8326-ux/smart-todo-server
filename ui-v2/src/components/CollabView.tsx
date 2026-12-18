@@ -20,7 +20,7 @@ import {
   type CollabRequestItem,
 } from '../lib/api';
 import { cn, formatShortTime } from '../lib/utils';
-import { Badge, Button, Dialog, DialogContent, Input, useToast } from './ui/primitives';
+import { Badge, Button, Dialog, DialogContent, Input, SegmentedPills, useToast } from './ui/primitives';
 
 const MOD_LABELS: Record<string, string> = {
   master: '汇总表',
@@ -300,34 +300,16 @@ export function CollabView({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
-        <div className="inline-flex rounded-[7px] bg-[var(--bg-subtle)] p-0.5 border border-[var(--border-hairline)]">
-          <button
-            type="button"
-            onClick={() => setTab('todo')}
-            className={cn(
-              'rounded-[5px] px-3 py-1 text-[12.5px] transition-colors cursor-pointer tabular-nums',
-              tab === 'todo'
-                ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-            )}
-          >
-            待处理 ({todoReqs.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('done')}
-            className={cn(
-              'rounded-[5px] px-3 py-1 text-[12.5px] transition-colors cursor-pointer tabular-nums',
-              tab === 'done'
-                ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-            )}
-          >
-            已完结 ({doneReqs.length})
-          </button>
-        </div>
+        <SegmentedPills
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: 'todo', label: '待处理', count: todoReqs.length },
+            { id: 'done', label: '已完结', count: doneReqs.length },
+          ]}
+        />
 
         <div className="flex items-center gap-1.5">
           <Button size="sm" variant="ghost" onClick={() => reqQuery.refetch()} disabled={reqQuery.isFetching}>
@@ -336,12 +318,12 @@ export function CollabView({
           {session.is_admin && todoReqs.length > 0 && (
             <Button size="sm" variant="secondary" disabled={approvingAll} onClick={handleApproveAll}>
               {approvingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCheck className="h-3.5 w-3.5" />}
-              <span>一键全审</span>
+              <span>全审</span>
             </Button>
           )}
           <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
-            <span>发起协同</span>
+            <span>发起</span>
           </Button>
         </div>
       </div>

@@ -2,6 +2,8 @@ import * as React from 'react';
 import {
   Archive,
   ArrowUpRight,
+  BedDouble,
+  Bus,
   ChevronDown,
   ChevronRight,
   Download,
@@ -21,6 +23,7 @@ import {
   Sun,
   Table2,
   Trash2,
+  Utensils,
 } from 'lucide-react';
 import type { AuthSession, ChatThread, ProjectItem } from '../lib/api';
 import type { ProjectSubPage } from './DashboardView';
@@ -72,7 +75,10 @@ const PROJECT_PAGES: Array<{ id: ProjectSubPage; label: string; icon: React.Reac
   { id: 'dashboard', label: '态势总览', icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
   { id: 'master', label: '人员总表', icon: <Table2 className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
   { id: 'trips', label: '行程航班', icon: <Plane className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
-  { id: 'collab', label: '协同变更流', icon: <GitPullRequest className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'rooms', label: '住宿排房', icon: <BedDouble className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'transfers', label: '接送排车', icon: <Bus className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'meals', label: '餐食排桌', icon: <Utensils className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
+  { id: 'collab', label: '协同变更', icon: <GitPullRequest className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
 ];
 
 function loadExpandedProjects(): Record<string, boolean> {
@@ -320,9 +326,9 @@ export function Sidebar({
             <a
               href="/"
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-              title="排房/接送/餐食暂可在老版打开"
+              title="切换回老版界面"
             >
-              <span>老版排房/餐食</span>
+              <span>老版</span>
               <ArrowUpRight className="h-3 w-3" />
             </a>
           </div>

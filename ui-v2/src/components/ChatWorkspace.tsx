@@ -1179,7 +1179,7 @@ export function ChatWorkspace({
                     disabled={!input.trim() && attachments.length === 0}
                     onClick={() => handleSend()}
                     aria-label="发送消息"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] bg-[var(--accent)] text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-all duration-150 active:scale-95 hover:bg-[var(--btn-primary-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
                   >
                     <ArrowUp className="h-4 w-4" />
                   </button>

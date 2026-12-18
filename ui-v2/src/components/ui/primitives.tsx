@@ -4,7 +4,7 @@ import * as DropdownPrimitive from '@radix-ui/react-dropdown-menu';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
-import { Check, ChevronDown, X } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 /* ========== Button ========== */
@@ -20,14 +20,14 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type={type}
         className={cn(
-          'inline-flex items-center justify-center gap-1.5 rounded-[6px] font-medium whitespace-nowrap select-none transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40',
-          size === 'sm' && 'h-7 px-2.5 text-[12.5px]',
-          size === 'md' && 'h-8 px-3 text-[13px]',
+          'inline-flex items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap select-none transition-all duration-150 active:scale-[0.97] cursor-pointer disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)]',
+          size === 'sm' && 'h-7 px-3 text-[12.5px]',
+          size === 'md' && 'h-8 px-3.5 text-[13px]',
           size === 'icon' && 'h-7 w-7 p-0',
           variant === 'primary' &&
-            'bg-[var(--accent)] text-[var(--text-inverse)] hover:bg-[var(--accent-hover)] shadow-[var(--shadow-sm)]',
+            'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] shadow-[var(--shadow-sm)]',
           variant === 'secondary' &&
-            'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] shadow-[var(--shadow-sm)]',
+            'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)]',
           variant === 'ghost' &&
             'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
           variant === 'danger' &&
@@ -347,6 +347,80 @@ export function Tooltip({
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPrimitive.Root>
+  );
+}
+
+/* ========== GPT 风格无框药丸分段切换 ========== */
+export function SegmentedPills<T extends string>({
+  value,
+  onChange,
+  items,
+  className,
+}: {
+  value: T;
+  onChange: (val: T) => void;
+  items: Array<{ id: T; label: string; count?: number }>;
+  className?: string;
+}) {
+  return (
+    <div className={cn('inline-flex items-center gap-0.5', className)}>
+      {items.map((item) => {
+        const active = item.id === value;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onChange(item.id)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-all duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap',
+              active
+                ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            <span>{item.label}</span>
+            {item.count !== undefined && (
+              <span className="text-[11px] opacity-65 tabular-nums">{item.count}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ========== GPT 风格胶囊搜索框 ========== */
+export function PillSearchInput({
+  value,
+  onChange,
+  placeholder = '搜索…',
+  className,
+}: {
+  value: string;
+  onChange: (val: string) => void;
+  placeholder?: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn('relative', className)}>
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-tertiary)]" />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="h-7 w-full rounded-full border border-[var(--border-default)] bg-[var(--bg-input)] pl-8 pr-7 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] transition-colors focus:outline-none focus:border-[var(--border-strong)]"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="清空搜索"
+          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
   );
 }
 

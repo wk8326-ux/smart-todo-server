@@ -24,8 +24,11 @@ import { CollabView } from './components/CollabView';
 import { DashboardView, type ProjectSubPage } from './components/DashboardView';
 import { LoginView } from './components/LoginView';
 import { MasterTableView } from './components/MasterTableView';
+import { MealsView } from './components/MealsView';
+import { RoomsView } from './components/RoomsView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type ActiveViewState } from './components/Sidebar';
+import { TransfersView } from './components/TransfersView';
 import { TripsView } from './components/TripsView';
 import { ToastProvider, Tooltip, TooltipProvider, useToast } from './components/ui/primitives';
 
@@ -39,7 +42,10 @@ const PAGE_LABELS: Record<ProjectSubPage, string> = {
   dashboard: '态势总览',
   master: '人员总表',
   trips: '行程航班',
-  collab: '协同变更流',
+  rooms: '住宿排房',
+  transfers: '接送排车',
+  meals: '餐食排桌',
+  collab: '协同变更',
 };
 
 function getInitialTheme(): 'light' | 'dark' {
@@ -447,14 +453,14 @@ function WorkbenchApp() {
                   type="button"
                   onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
                   className={cn(
-                    'inline-flex h-7 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer',
+                    'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
                     aiDrawerOpen
-                      ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
                       : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
                   )}
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>AI 同屏助手</span>
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>AI 助手</span>
                 </button>
               </div>
             </header>
@@ -475,6 +481,27 @@ function WorkbenchApp() {
             )}
             {activeView.page === 'trips' && (
               <TripsView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
+            )}
+            {activeView.page === 'rooms' && (
+              <RoomsView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
+            )}
+            {activeView.page === 'transfers' && (
+              <TransfersView
+                projectId={activeView.projectId}
+                session={authQuery.data}
+                onUiContextChange={setActiveUiContext}
+              />
+            )}
+            {activeView.page === 'meals' && (
+              <MealsView
                 projectId={activeView.projectId}
                 session={authQuery.data}
                 onUiContextChange={setActiveUiContext}

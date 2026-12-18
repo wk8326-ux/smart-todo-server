@@ -190,7 +190,12 @@ export interface RoomRecord {
   hotel_name?: string;
   room_no?: string;
   room_type?: string;
-  slots?: Array<{ type?: string; guest_id?: string }>;
+  room_type_id?: string;
+  capacity?: number;
+  extra_cap?: number;
+  locked?: boolean;
+  note?: string;
+  slots?: Array<{ type?: string; guest_id?: string; name?: string; stay_id?: string; locked?: boolean }>;
 }
 
 export interface RoomStayRecord {
@@ -200,6 +205,35 @@ export interface RoomStayRecord {
   check_in?: string;
   check_out?: string;
   status?: string;
+  locked?: boolean;
+}
+
+export interface HotelConfig {
+  id?: string;
+  hotel_id?: string;
+  name?: string;
+  hotel_name?: string;
+  room_types?: Array<{ id?: string; name?: string; capacity?: number; count?: number; bed_category?: string }>;
+}
+
+export interface TransferVehicle {
+  id: string;
+  name: string;
+  seats?: number;
+  driver?: string;
+  phone?: string;
+  plate?: string;
+}
+
+export interface MealTableRecord {
+  meal_id: string;
+  meal_date?: string;
+  meal_slot?: string;
+  table_no?: string;
+  capacity?: number;
+  is_main?: boolean;
+  locked?: boolean;
+  slots?: Array<{ type?: string; guest_id?: string; name?: string; ext_id?: string; dept?: string; diet?: string }>;
 }
 
 export interface LogisticsBoard {
@@ -207,10 +241,23 @@ export interface LogisticsBoard {
   trips: TripRecord[];
   rooms: RoomRecord[];
   room_stays?: RoomStayRecord[];
-  hotels_config?: Array<{ id?: string; hotel_id?: string; name?: string; hotel_name?: string }>;
+  hotels_config?: HotelConfig[];
+  hotel_assignments?: Record<string, string>;
+  room_prefs?: Record<string, { mode?: string; room_type_pref?: string; group_id?: string; partner_names?: string[] }>;
   transfers?: Array<Record<string, unknown>>;
+  transfer_fleet?: TransferVehicle[];
+  transfer_plans?: Record<string, {
+    mode?: string;
+    bus_ids?: string[];
+    custom_vehicle?: string;
+    depart_time?: string;
+    leader?: string;
+    note?: string;
+  }>;
+  transfer_guest_overrides?: Record<string, Record<string, { mode?: string; note?: string }>>;
   transfer_assigned_gids?: { arrival?: string[]; departure?: string[] };
-  meals?: Array<Record<string, unknown>>;
+  meals?: MealTableRecord[];
+  meal_calendar?: Record<string, Record<string, { enabled?: boolean; config?: Record<string, unknown> }>>;
   conflicts?: Array<{ target_id?: string; desc?: string; severity?: string; kind?: string }>;
   counts?: Record<string, number>;
   extra_columns?: Array<{ key?: string; label?: string }>;
@@ -477,6 +524,30 @@ export async function updateTripCell(
 
 export async function syncTripsFromMaster(projectId: string): Promise<Record<string, unknown>> {
   return callAppTool('app_sync_trips_from_master', { task_id: projectId });
+}
+
+export async function logisticsRoomAction(
+  projectId: string,
+  action: string,
+  payload: Record<string, unknown> = {},
+): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
+  return callAppTool('app_logistics_room_action', { task_id: projectId, action, payload });
+}
+
+export async function logisticsTransferAction(
+  projectId: string,
+  action: string,
+  payload: Record<string, unknown> = {},
+): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
+  return callAppTool('app_logistics_transfer_action', { task_id: projectId, action, payload });
+}
+
+export async function logisticsMealAction(
+  projectId: string,
+  action: string,
+  payload: Record<string, unknown> = {},
+): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
+  return callAppTool('app_logistics_meal_action', { task_id: projectId, action, payload });
 }
 
 export async function listCollabRequests(projectId: string): Promise<{ ok: boolean; requests: CollabRequestItem[] }> {
