@@ -26,7 +26,6 @@ import {
   Loader2,
   Palette,
   Plane,
-  RefreshCw,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
@@ -181,7 +180,7 @@ function KpiCard({
   onClick?: () => void;
 }) {
   const ratio = Math.max(0, Math.min(100, Number(pct) || 0));
-  const r = 21;
+  const r = 28;
   const circ = 2 * Math.PI * r;
   const dashOffset = circ * (1 - ratio / 100);
 
@@ -207,22 +206,22 @@ function KpiCard({
         </div>
 
         {styleMode === 'ring' && (
-          <div className="relative h-12 w-12 shrink-0">
-            <svg viewBox="0 0 52 52" className="h-full w-full -rotate-90">
-              <circle cx="26" cy="26" r={r} fill="none" stroke="var(--border-hairline)" strokeWidth="4" />
+          <div className="relative h-16 w-16 shrink-0">
+            <svg viewBox="0 0 68 68" className="h-full w-full -rotate-90">
+              <circle cx="34" cy="34" r={r} fill="none" stroke="var(--border-hairline)" strokeWidth="5" />
               <circle
-                cx="26"
-                cy="26"
+                cx="34"
+                cy="34"
                 r={r}
                 fill="none"
                 stroke={accentColor}
-                strokeWidth="4"
+                strokeWidth="5"
                 strokeLinecap="round"
                 strokeDasharray={circ.toFixed(1)}
                 strokeDashoffset={dashOffset.toFixed(1)}
               />
             </svg>
-            <span className="absolute inset-0 flex items-center justify-center text-[10.5px] font-semibold text-[var(--text-primary)] tabular-nums">
+            <span className="absolute inset-0 flex items-center justify-center text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
               {Math.round(ratio)}%
             </span>
           </div>
@@ -360,6 +359,7 @@ export function DashboardView({
   onUiContextChange,
 }: DashboardViewProps) {
   const [flightDir, setFlightDir] = React.useState<'all' | 'arrival' | 'departure'>('all');
+  const [showAllConflicts, setShowAllConflicts] = React.useState(false);
   const [layout, setLayout] = React.useState<WidgetPref[]>(loadLayout);
   const [kpiStyle, setKpiStyle] = React.useState<'ring' | 'bar'>(() => {
     try {
@@ -509,14 +509,14 @@ export function DashboardView({
         <div key={w.id} className="lg:col-span-2 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">就绪总览</span>
-            <SegmentedPills
-              value={kpiStyle}
-              onChange={toggleKpiStyle}
-              items={[
-                { id: 'ring', label: '环形' },
-                { id: 'bar', label: '进度' },
-              ]}
-            />
+            <button
+              type="button"
+              onClick={() => toggleKpiStyle(kpiStyle === 'ring' ? 'bar' : 'ring')}
+              title={kpiStyle === 'ring' ? '切换为进度条视图' : '切换为环形视图'}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <span>{kpiStyle === 'ring' ? '环形视图' : '进度视图'}</span>
+            </button>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <KpiCard
@@ -589,19 +589,26 @@ export function DashboardView({
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {[
               { label: '待审协同', count: kpi.pending_collab_count, onClick: () => onNavigatePage('collab') },
-              { label: '数据冲突', count: kpi.conflicts_count },
+              {
+                label: '数据冲突',
+                count: kpi.conflicts_count,
+                onClick: () => {
+                  const list = d.conflict_details || [];
+                  if (list.length > 0) {
+                    setShowAllConflicts((v) => !v);
+                  } else {
+                    onNavigatePage('rooms');
+                  }
+                },
+              },
               { label: '缺手机号', count: kpi.missing_phone_count ?? 0, onClick: () => onNavigatePage('master') },
               { label: '多航段待核', count: kpi.multileg_review_count ?? 0, onClick: () => onNavigatePage('trips') },
             ].map((item) => (
               <button
                 key={item.label}
                 type="button"
-                disabled={!item.onClick}
                 onClick={item.onClick}
-                className={cn(
-                  'flex items-center justify-between rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.98]',
-                  item.onClick ? 'cursor-pointer hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]' : 'cursor-default',
-                )}
+                className="flex items-center justify-between rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-left transition-all duration-150 active:scale-[0.98] cursor-pointer hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]" 
               >
                 <span className="text-[12.5px] text-[var(--text-secondary)]">{item.label}</span>
                 <span
@@ -617,12 +624,51 @@ export function DashboardView({
           </div>
           {(d.conflict_details || []).length > 0 && (
             <div className="mt-3 space-y-1 border-t border-[var(--border-hairline)] pt-2.5">
-              {(d.conflict_details || []).slice(0, 4).map((c, i) => (
-                <div key={i} className="flex items-start gap-2 text-[12px] text-[var(--status-red)]">
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-red)]" />
-                  <span>{c.desc}</span>
-                </div>
-              ))}
+              {(showAllConflicts ? d.conflict_details || [] : (d.conflict_details || []).slice(0, 4)).map((c, i) => {
+                const mod = String((c as unknown as Record<string, string>).module || '');
+                const targetPage: ProjectSubPage =
+                  mod === 'transfers'
+                    ? 'transfers'
+                    : mod === 'meals'
+                      ? 'meals'
+                      : mod === 'master'
+                        ? 'master'
+                        : 'rooms';
+                const modLabel =
+                  targetPage === 'transfers'
+                    ? '接送排车'
+                    : targetPage === 'meals'
+                      ? '餐食排桌'
+                      : targetPage === 'master'
+                        ? '人员总表'
+                        : '住宿排房';
+                const cleanDesc = String(c.desc || '').replace(/([：:])\s*\/\s*/g, '$1 ');
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => onNavigatePage(targetPage)}
+                    className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] text-[var(--status-red)] hover:bg-[var(--status-red-soft)]/50 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-start gap-2 min-w-0">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-red)]" />
+                      <span className="truncate">{cleanDesc}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] group-hover:text-[var(--status-red)]">
+                      前往{modLabel} →
+                    </span>
+                  </button>
+                );
+              })}
+              {(d.conflict_details || []).length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllConflicts((v) => !v)}
+                  className="px-2 pt-0.5 text-[11.5px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {showAllConflicts ? '收起冲突列表' : `展开全部 ${(d.conflict_details || []).length} 条冲突`}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -644,26 +690,47 @@ export function DashboardView({
               <Plane className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>航班波峰</span>
             </div>
-            <div className="flex items-center gap-2">
-              <SegmentedPills
-                value={flightDir}
-                onChange={setFlightDir}
-                items={[
-                  { id: 'all', label: '双向' },
-                  { id: 'arrival', label: '去程' },
-                  { id: 'departure', label: '返程' },
-                ]}
-              />
-              <SegmentedPills
-                value={kind}
-                onChange={(c) => updateWidget('flights', { chart: c })}
-                items={[
-                  { id: 'area', label: '面积' },
-                  { id: 'bar', label: '柱状' },
-                  { id: 'line', label: '折线' },
-                ]}
-              />
-            </div>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  title="切换方向与图表样式"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                >
+                  <span>
+                    {flightDir === 'all' ? '双向' : flightDir === 'arrival' ? '去程' : '返程'} ·{' '}
+                    {kind === 'area' ? '面积' : kind === 'bar' ? '柱状' : '折线'}
+                  </span>
+                  <SlidersHorizontal className="h-3 w-3 opacity-70" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-[210px] p-2.5 space-y-2.5">
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[var(--text-tertiary)]">航段方向</div>
+                  <SegmentedPills
+                    value={flightDir}
+                    onChange={setFlightDir}
+                    items={[
+                      { id: 'all', label: '双向' },
+                      { id: 'arrival', label: '去程' },
+                      { id: 'departure', label: '返程' },
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[var(--text-tertiary)]">图表形态</div>
+                  <SegmentedPills
+                    value={kind}
+                    onChange={(c) => updateWidget('flights', { chart: c })}
+                    items={[
+                      { id: 'area', label: '面积' },
+                      { id: 'bar', label: '柱状' },
+                      { id: 'line', label: '折线' },
+                    ]}
+                  />
+                </div>
+              </PopoverContent>
+            </Popover>
           </div>
 
           {flightData.length === 0 ? (
@@ -733,15 +800,30 @@ export function DashboardView({
               <Building2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>住宿水位</span>
             </div>
-            <div className="flex items-center gap-2">
-              <SegmentedPills
-                value={kind}
-                onChange={(c) => updateWidget('rooms', { chart: c })}
-                items={[
-                  { id: 'donut', label: '结构' },
-                  { id: 'bar', label: '逐晚' },
-                ]}
-              />
+            <div className="flex items-center gap-1">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    title="切换住宿水位视图"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  >
+                    <span>{kind === 'bar' ? '逐晚' : '结构'}</span>
+                    <SlidersHorizontal className="h-3 w-3 opacity-70" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-[170px] p-2.5 space-y-1.5">
+                  <div className="text-[11px] text-[var(--text-tertiary)]">视图模式</div>
+                  <SegmentedPills
+                    value={kind}
+                    onChange={(c) => updateWidget('rooms', { chart: c })}
+                    items={[
+                      { id: 'donut', label: '结构' },
+                      { id: 'bar', label: '逐晚' },
+                    ]}
+                  />
+                </PopoverContent>
+              </Popover>
               <Button size="sm" variant="ghost" onClick={() => onNavigatePage('rooms')}>
                 排房
               </Button>
@@ -834,15 +916,30 @@ export function DashboardView({
               <Bus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
               <span>接送运力</span>
             </div>
-            <div className="flex items-center gap-2">
-              <SegmentedPills
-                value={kind}
-                onChange={(c) => updateWidget('transfers', { chart: c })}
-                items={[
-                  { id: 'bar', label: '柱状' },
-                  { id: 'area', label: '曲线' },
-                ]}
-              />
+            <div className="flex items-center gap-1">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    title="切换接送运力图表样式"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                  >
+                    <span>{kind === 'area' ? '曲线' : '柱状'}</span>
+                    <SlidersHorizontal className="h-3 w-3 opacity-70" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-[170px] p-2.5 space-y-1.5">
+                  <div className="text-[11px] text-[var(--text-tertiary)]">图表形态</div>
+                  <SegmentedPills
+                    value={kind}
+                    onChange={(c) => updateWidget('transfers', { chart: c })}
+                    items={[
+                      { id: 'bar', label: '柱状' },
+                      { id: 'area', label: '曲线' },
+                    ]}
+                  />
+                </PopoverContent>
+              </Popover>
               <Button size="sm" variant="ghost" onClick={() => onNavigatePage('transfers')}>
                 排车
               </Button>
@@ -974,9 +1071,8 @@ export function DashboardView({
             {/* 自定义取色盘 + 预设方案 */}
             <Popover>
               <PopoverTrigger asChild>
-                <Button size="sm" variant="secondary">
-                  <Palette className="h-3.5 w-3.5" />
-                  <span>调色盘</span>
+                <Button size="icon" variant="ghost" title="自定义配色">
+                  <Palette className="h-4 w-4" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-[276px] p-3 space-y-3">
@@ -1049,9 +1145,8 @@ export function DashboardView({
 
             <Popover>
               <PopoverTrigger asChild>
-                <Button size="sm" variant="secondary">
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>布局</span>
+                <Button size="icon" variant="ghost" title="自定义布局">
+                  <SlidersHorizontal className="h-4 w-4" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-[290px] p-3 space-y-2.5">
@@ -1122,9 +1217,7 @@ export function DashboardView({
               </PopoverContent>
             </Popover>
 
-            <Button size="sm" variant="ghost" onClick={() => query.refetch()} disabled={query.isFetching}>
-              <RefreshCw className={cn('h-3.5 w-3.5', query.isFetching && 'animate-spin')} />
-            </Button>
+
           </div>
         </div>
 

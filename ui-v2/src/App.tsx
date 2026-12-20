@@ -28,6 +28,7 @@ import { MealsView } from './components/MealsView';
 import { RoomsView } from './components/RoomsView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type ActiveViewState } from './components/Sidebar';
+import { TodoView } from './components/TodoView';
 import { TransfersView } from './components/TransfersView';
 import { TripsView } from './components/TripsView';
 import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
@@ -64,6 +65,7 @@ function getInitialView(): ActiveViewState {
     const raw = localStorage.getItem(ACTIVE_VIEW_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      if (parsed?.kind === 'todo') return { kind: 'todo' };
       if (parsed?.kind === 'project_page' && parsed.projectId && parsed.page) {
         return parsed;
       }
@@ -378,6 +380,11 @@ function WorkbenchApp({
         onToggleCollapse={toggleSidebarCollapse}
         onCloseMobile={() => setMobileSidebarOpen(false)}
         onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+        todoCount={(snapshotQuery.data?.tasks || []).filter((t) => {
+          const m = String(t.task_mode || t.mode || '').toLowerCase();
+          return m !== 'dedicated' && m !== 'project' && t.status !== 'done';
+        }).length}
+        onSelectTodo={() => setActiveView({ kind: 'todo' })}
         onSelectProjectPage={(projectId, page) => setActiveView({ kind: 'project_page', projectId, page })}
         onSelectThread={handleSelectThread}
         onStartNewChat={handleStartNewChat}
@@ -391,7 +398,15 @@ function WorkbenchApp({
         onLogout={handleLogout}
       />
 
-      {activeView.kind === 'chat' ? (
+      {activeView.kind === 'todo' ? (
+        <TodoView
+          tasks={snapshotQuery.data?.tasks || []}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={toggleSidebarCollapse}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onMutated={() => qc.invalidateQueries({ queryKey: ['app-snapshot'] })}
+        />
+      ) : activeView.kind === 'chat' ? (
         <ChatWorkspace
           session={authQuery.data}
           projects={projects}
@@ -421,6 +436,7 @@ function WorkbenchApp({
             qc.invalidateQueries({ queryKey: ['chat-threads'] });
           }}
           onProjectDataMutated={handleProjectDataMutated}
+          onOpenCollab={(pid) => setActiveView({ kind: 'project_page', projectId: pid, page: 'collab' })}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       ) : (
@@ -584,6 +600,7 @@ function WorkbenchApp({
                       qc.invalidateQueries({ queryKey: ['chat-threads'] });
                     }}
                     onProjectDataMutated={handleProjectDataMutated}
+                    onOpenCollab={(pid) => setActiveView({ kind: 'project_page', projectId: pid, page: 'collab' })}
                     onOpenSettings={() => setSettingsOpen(true)}
                   />
                 </div>
@@ -734,6 +751,7 @@ function WorkbenchApp({
                         qc.invalidateQueries({ queryKey: ['chat-threads'] });
                       }}
                       onProjectDataMutated={handleProjectDataMutated}
+                      onOpenCollab={(pid) => setActiveView({ kind: 'project_page', projectId: pid, page: 'collab' })}
                       onOpenSettings={() => setSettingsOpen(true)}
                     />
                   </div>
@@ -749,6 +767,10 @@ function WorkbenchApp({
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
           config={snapshotQuery.data?.prompt_optimizer}
+          snapshot={snapshotQuery.data}
+          projects={projects}
+          activeProjectId={currentProjectId || projects[0]?.id || ''}
+          isServerMode={Boolean(authQuery.data.server_mode)}
           theme={theme}
           onSetTheme={setTheme}
           onSaved={() => {

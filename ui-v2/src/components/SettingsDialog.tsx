@@ -1,28 +1,41 @@
 import * as React from 'react';
 import {
+  Activity,
   CheckCircle2,
   Cpu,
   ExternalLink,
+  FolderKanban,
   Globe,
   Loader2,
   Moon,
   Palette,
+  Plane,
   Radio,
+  RotateCcw,
   Sun,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
-import type { OptimizerConfig } from '../lib/api';
-import { callAppTool } from '../lib/api';
+import type { AppSnapshot, OptimizerConfig, ProjectItem } from '../lib/api';
+import { callAppTool, probeLlmFailover } from '../lib/api';
 import { cn } from '../lib/utils';
+import { AccountsSettingsTab } from './settings/AccountsSettingsTab';
+import { OpsAuditSettingsTab } from './settings/OpsAuditSettingsTab';
+import { ProjectsSettingsTab } from './settings/ProjectsSettingsTab';
+import { TripsConfigSettingsTab } from './settings/TripsConfigSettingsTab';
 import { Badge, Button, Dialog, DialogContent, Input, NotionSelect, useToast } from './ui/primitives';
 
-type SettingsTab = 'models' | 'web_search' | 'appearance';
+type SettingsTab = 'models' | 'web_search' | 'projects' | 'trips' | 'accounts' | 'ops' | 'appearance';
 
 interface SettingsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   config?: OptimizerConfig;
+  snapshot?: AppSnapshot;
+  projects?: ProjectItem[];
+  activeProjectId?: string;
+  isServerMode?: boolean;
   theme: 'light' | 'dark';
   onSetTheme: (theme: 'light' | 'dark') => void;
   onSaved: () => void;
@@ -75,12 +88,20 @@ export function SettingsDialog({
   open,
   onOpenChange,
   config,
+  snapshot,
+  projects = [],
+  activeProjectId = '',
+  isServerMode = true,
   theme,
   onSetTheme,
   onSaved,
 }: SettingsDialogProps) {
   const { toast } = useToast();
   const [tab, setTab] = React.useState<SettingsTab>('models');
+  const contentScrollRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
+  }, [tab, open]);
 
   // 模型表单状态
   const [baseUrl, setBaseUrl] = React.useState('');
@@ -111,6 +132,25 @@ export function SettingsDialog({
   const [primaryTestRes, setPrimaryTestRes] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [fallbackTestRes, setFallbackTestRes] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [wsTestRes, setWsTestRes] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [probingSlot, setProbingSlot] = React.useState<'' | 'primary' | 'fallback'>('');
+
+  const handleProbeFailover = async (slot: 'primary' | 'fallback') => {
+    setProbingSlot(slot);
+    try {
+      const res = await probeLlmFailover(slot);
+      const pr = res?.probe || {};
+      if (pr.ok) {
+        toast(`${slot === 'primary' ? '主线路' : '备用线路'}探测通过，已恢复正常`, 'success');
+      } else {
+        toast(`探测仍未通过：${pr.error || '上游异常'}，继续沿用备用线路`, 'error');
+      }
+      onSaved();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '探测失败', 'error');
+    } finally {
+      setProbingSlot('');
+    }
+  };
 
   React.useEffect(() => {
     if (!open || !config) return;
@@ -261,19 +301,30 @@ export function SettingsDialog({
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'models', label: '模型线路', icon: <Cpu className="h-3.5 w-3.5" /> },
     { id: 'web_search', label: '联网搜索', icon: <Globe className="h-3.5 w-3.5" /> },
+    { id: 'projects', label: '项目管理', icon: <FolderKanban className="h-3.5 w-3.5" /> },
+    { id: 'trips', label: '行程接口', icon: <Plane className="h-3.5 w-3.5" /> },
+    { id: 'accounts', label: '账号与权限', icon: <Users className="h-3.5 w-3.5" /> },
+    { id: 'ops', label: '运行与审计', icon: <Activity className="h-3.5 w-3.5" /> },
     { id: 'appearance', label: '外观偏好', icon: <Palette className="h-3.5 w-3.5" /> },
   ];
+
+  const primaryCircuit = ((config?.circuit_status as Record<string, Record<string, unknown>> | undefined)?.primary || {}) as {
+    state?: string;
+    remaining_seconds?: number;
+    remaining_minutes?: number;
+  };
+  const primaryCircuitOpen = primaryCircuit.state === 'open' && Number(primaryCircuit.remaining_seconds || 0) > 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="工作台设置"
         hideHeader
-        className="w-[min(94vw,800px)] h-[min(84vh,600px)] flex flex-col"
+        className="w-[min(96vw,920px)] h-[min(86vh,680px)] flex flex-col"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           {/* Notion 风格左侧设置导航栏 */}
-          <nav className="flex shrink-0 flex-row gap-1 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-2.5 sm:w-[192px] sm:flex-col sm:border-b-0 sm:border-r">
+          <nav className="flex shrink-0 flex-row gap-1 overflow-x-auto border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-2.5 sm:w-[186px] sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r">
             <div className="hidden sm:block px-2.5 pt-1 pb-2 text-[11.5px] font-medium text-[var(--text-tertiary)]">
               工作台设置
             </div>
@@ -316,15 +367,36 @@ export function SettingsDialog({
             </div>
 
             {/* 表单滚动区 */}
-            <div className="flex-1 overflow-y-auto px-5 py-3">
+            <div ref={contentScrollRef} className="flex-1 overflow-y-auto px-5 py-3">
               {tab === 'models' && (
                 <div className="space-y-5">
                   <section>
-                    <div className="mb-1 flex items-center justify-between">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[12px] font-semibold text-[var(--text-secondary)]">主模型线路</span>
-                      {config?.has_api_key && !clearApiKey && (
-                        <Badge tone="green">已配置密钥</Badge>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {primaryCircuitOpen ? (
+                          <>
+                            <Badge tone="amber">
+                              熔断中 · 剩余 {primaryCircuit.remaining_minutes || 1} 分钟（已切备用）
+                            </Badge>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={probingSlot !== ''}
+                              onClick={() => handleProbeFailover('primary')}
+                            >
+                              {probingSlot === 'primary' ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" />
+                              )}
+                              <span>立即探测恢复</span>
+                            </Button>
+                          </>
+                        ) : (
+                          config?.has_api_key && !clearApiKey && <Badge tone="green">已配置密钥</Badge>
+                        )}
+                      </div>
                     </div>
 
                     <SettingRow label="Base URL" hint="OpenAI 兼容接口根地址">
@@ -619,6 +691,34 @@ export function SettingsDialog({
                 </div>
               )}
 
+              {tab === 'projects' && (
+                <ProjectsSettingsTab
+                  tasks={snapshot?.tasks || []}
+                  isServerMode={isServerMode}
+                  onMutated={onSaved}
+                />
+              )}
+
+              {tab === 'trips' && (
+                <TripsConfigSettingsTab
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  isServerMode={isServerMode}
+                />
+              )}
+
+              {tab === 'accounts' && (
+                <AccountsSettingsTab
+                  accounts={snapshot?.lan_access?.accounts || []}
+                  projects={projects}
+                  projectHotels={snapshot?.project_hotels || {}}
+                  isServerMode={isServerMode}
+                  onSaved={onSaved}
+                />
+              )}
+
+              {tab === 'ops' && <OpsAuditSettingsTab />}
+
               {tab === 'appearance' && (
                 <div className="py-2">
                   <div className="mb-3 text-[13px] font-medium text-[var(--text-primary)]">主题外观</div>
@@ -678,7 +778,7 @@ export function SettingsDialog({
               <Button variant="ghost" onClick={() => onOpenChange(false)}>
                 关闭
               </Button>
-              {tab !== 'appearance' && (
+              {(tab === 'models' || tab === 'web_search') && (
                 <Button variant="primary" disabled={saving} onClick={handleSave}>
                   {saving ? (
                     <>

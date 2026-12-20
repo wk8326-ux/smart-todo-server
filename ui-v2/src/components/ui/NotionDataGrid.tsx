@@ -111,15 +111,38 @@ function ColumnFilterPopover({
     }
   };
 
-  const selectAllVisible = () => {
-    if (!search.trim()) {
-      onSetFilter(undefined);
-      return;
+  const isOptionChecked = (val: string) => {
+    if (currentFilter?.mode === 'non_empty') return val.length > 0;
+    if (currentFilter?.mode === 'empty') return val.length === 0;
+    return selectedSet ? selectedSet.has(val) : true;
+  };
+
+  const checkedVisibleCount = React.useMemo(
+    () => filteredOptions.reduce((n, o) => n + (isOptionChecked(o.value) ? 1 : 0), 0),
+    [filteredOptions, currentFilter, selectedSet],
+  );
+  const allVisibleChecked = filteredOptions.length > 0 && checkedVisibleCount === filteredOptions.length;
+  const someVisibleChecked = checkedVisibleCount > 0 && checkedVisibleCount < filteredOptions.length;
+
+  const toggleAllVisible = () => {
+    if (allVisibleChecked) {
+      if (!search.trim()) {
+        onSetFilter({ mode: 'values', values: [] });
+        return;
+      }
+      const base = selectedSet ? new Set(selectedSet) : new Set(allValues.map((a) => a.value));
+      for (const o of filteredOptions) base.delete(o.value);
+      onSetFilter({ mode: 'values', values: Array.from(base) });
+    } else {
+      if (!search.trim()) {
+        onSetFilter(undefined);
+        return;
+      }
+      const base = selectedSet ? new Set(selectedSet) : new Set<string>();
+      for (const o of filteredOptions) base.add(o.value);
+      if (base.size === allValues.length) onSetFilter(undefined);
+      else onSetFilter({ mode: 'values', values: Array.from(base) });
     }
-    const base = selectedSet ? new Set(selectedSet) : new Set<string>();
-    for (const o of filteredOptions) base.add(o.value);
-    if (base.size === allValues.length) onSetFilter(undefined);
-    else onSetFilter({ mode: 'values', values: Array.from(base) });
   };
 
   return (
@@ -217,69 +240,75 @@ function ColumnFilterPopover({
             )}
           </div>
 
-          <div className="flex flex-wrap gap-1">
+          {/* WPS 风格：三态全选/清空复选框 + 仅非空/仅空白 */}
+          <div className="flex items-center justify-between gap-1.5 border-b border-[var(--border-hairline)] pb-1.5">
             <button
               type="button"
-              onClick={selectAllVisible}
-              className="rounded-[4px] border border-[var(--border-hairline)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              onClick={toggleAllVisible}
+              className="flex items-center gap-2 rounded-[5px] px-1.5 py-1 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              全选
+              <span
+                className={cn(
+                  'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors',
+                  allVisibleChecked || someVisibleChecked
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                    : 'border-[var(--border-strong)] bg-transparent',
+                )}
+              >
+                {allVisibleChecked ? (
+                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                ) : someVisibleChecked ? (
+                  <span className="h-0.5 w-2 rounded-full bg-white" />
+                ) : null}
+              </span>
+              <span>全选</span>
+              <span className="text-[11px] font-normal text-[var(--text-tertiary)] tabular-nums">
+                ({filteredOptions.length})
+              </span>
             </button>
-            <button
-              type="button"
-              onClick={() => onSetFilter({ mode: 'values', values: [] })}
-              className="rounded-[4px] border border-[var(--border-hairline)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              清空
-            </button>
-            <button
-              type="button"
-              onClick={() => onSetFilter(currentFilter?.mode === 'non_empty' ? undefined : { mode: 'non_empty' })}
-              className={cn(
-                'rounded-[4px] border px-1.5 py-0.5 text-[11px] cursor-pointer',
-                currentFilter?.mode === 'non_empty'
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
-              )}
-            >
-              仅非空
-            </button>
-            <button
-              type="button"
-              onClick={() => onSetFilter(currentFilter?.mode === 'empty' ? undefined : { mode: 'empty' })}
-              className={cn(
-                'rounded-[4px] border px-1.5 py-0.5 text-[11px] cursor-pointer',
-                currentFilter?.mode === 'empty'
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                  : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
-              )}
-            >
-              仅空白
-            </button>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onSetFilter(currentFilter?.mode === 'non_empty' ? undefined : { mode: 'non_empty' })}
+                className={cn(
+                  'rounded-[4px] border px-1.5 py-0.5 text-[10.5px] cursor-pointer transition-colors',
+                  currentFilter?.mode === 'non_empty'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                    : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                )}
+              >
+                非空
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetFilter(currentFilter?.mode === 'empty' ? undefined : { mode: 'empty' })}
+                className={cn(
+                  'rounded-[4px] border px-1.5 py-0.5 text-[10.5px] cursor-pointer transition-colors',
+                  currentFilter?.mode === 'empty'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)] font-medium'
+                    : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                )}
+              >
+                空白
+              </button>
+            </div>
           </div>
 
-          {/* 复选列表 */}
+          {/* 复选列表（悬停显示「仅筛选此项」） */}
           <div className="max-h-52 overflow-y-auto space-y-0.5 pr-0.5">
             {filteredOptions.length === 0 ? (
               <div className="py-4 text-center text-[12px] text-[var(--text-tertiary)]">无匹配项</div>
             ) : (
               filteredOptions.map((opt) => {
-                const checked =
-                  currentFilter?.mode === 'non_empty'
-                    ? opt.value.length > 0
-                    : currentFilter?.mode === 'empty'
-                      ? opt.value.length === 0
-                      : selectedSet
-                        ? selectedSet.has(opt.value)
-                        : true;
+                const checked = isOptionChecked(opt.value);
                 return (
-                  <button
+                  <div
                     key={opt.value || '__empty__'}
-                    type="button"
                     onClick={() => toggleValue(opt.value)}
-                    className="flex w-full items-center justify-between gap-2 rounded-[5px] px-1.5 py-1 text-left text-[12.5px] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    className="group/opt flex w-full items-center justify-between gap-1.5 rounded-[5px] px-1.5 py-1 text-left text-[12.5px] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
+                    <span className="flex min-w-0 flex-1 items-center gap-2">
                       <span
                         className={cn(
                           'flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors',
@@ -299,8 +328,20 @@ function ColumnFilterPopover({
                         {opt.value || '(空白)'}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">{opt.count}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetFilter({ mode: 'values', values: [opt.value] });
+                      }}
+                      className="hidden group-hover/opt:inline-flex shrink-0 rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-medium text-white hover:brightness-110 cursor-pointer"
+                    >
+                      仅看
+                    </button>
+                    <span className="group-hover/opt:hidden shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                      {opt.count}
+                    </span>
+                  </div>
                 );
               })
             )}

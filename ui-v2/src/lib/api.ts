@@ -28,9 +28,46 @@ export interface ProjectItem {
   title: string;
   status?: string;
   mode?: string;
+  task_mode?: string;
+  item_type?: string;
+  body?: string;
   note?: string;
+  start_at?: string;
+  due_at?: string;
+  remind_at?: string;
+  workspace_dir?: string;
+  master_file?: string;
+  linked_tables?: Array<{ name?: string; path?: string; note?: string } | string>;
+  playbook_id?: string;
+  auto_rename_enabled?: boolean;
+  rename_template?: string;
+  rename_field_regex?: string;
+  session_label?: string;
+  stage_columns?: unknown;
   updated_at?: string;
   created_at?: string;
+}
+
+export interface LanAccountRecord {
+  id: string;
+  role: 'admin' | 'member' | string;
+  username: string;
+  display_name?: string;
+  password?: string;
+  enabled?: boolean;
+  system_only?: boolean;
+  allowed_projects?: string[];
+  allowed_hotels?: string[];
+  permissions?: Record<string, string>;
+  action_permissions?: Record<string, boolean | null | undefined>;
+  ai_access?: 'none' | 'read' | 'propose' | string;
+  daily_token_warn?: number;
+  daily_token_limit?: number;
+}
+
+export interface LanAccessConfig {
+  enabled?: boolean;
+  accounts: LanAccountRecord[];
 }
 
 export interface OptimizerConfig {
@@ -59,6 +96,10 @@ export interface OptimizerConfig {
 export interface AppSnapshot {
   tasks: ProjectItem[];
   prompt_optimizer?: OptimizerConfig;
+  lan_access?: LanAccessConfig;
+  project_hotels?: Record<string, Array<{ id: string; name: string }>>;
+  playbooks?: Array<{ id: string; name?: string; title?: string }>;
+  templates?: Array<{ id: string; name?: string; title?: string }>;
 }
 
 export interface ChatModelOption {
@@ -98,6 +139,16 @@ export interface ChatToolCallCard {
   duration_ms?: number;
   job_id?: string;
   status?: string;
+  plan_id?: string;
+  plan_kind?: string;
+  project_id?: string;
+  target_entity?: string;
+  created?: boolean;
+  autofilled_fields?: string[];
+  impact_level?: string;
+  summary?: string | string[];
+  row_count?: number;
+  updated_count?: number;
   total_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
@@ -628,6 +679,7 @@ export async function reviewBusinessPlan(payload: {
   project_id: string;
   plan_id: string;
   decision: 'approve' | 'reject';
+  thread_id?: string;
 }): Promise<{ ok: boolean; plan: Record<string, unknown> }> {
   return fetchJson('/api/business/review', {
     method: 'POST',
@@ -874,4 +926,358 @@ export function downloadTraceUrl(params: { threadId?: string; msgId?: string }):
   if (params.threadId) qs.set('thread_id', params.threadId);
   if (params.msgId) qs.set('msg_id', params.msgId);
   return `/api/ops/agent-traces?${qs.toString()}`;
+}
+
+/* ========== Phase 1 扩展类型与接口（与 v1 交互 100% 对齐） ========== */
+
+export interface ServerMetrics {
+  version?: string;
+  uptime_sec?: number;
+  active_requests?: number;
+  max_requests?: number;
+  disk_free_mb?: number;
+  uploads_mb?: number;
+  ai_today_tokens?: number;
+  ai_today_calls?: number;
+  [key: string]: unknown;
+}
+
+export interface AuditEvent {
+  ts?: number;
+  actor_id?: string;
+  actor_name?: string;
+  action?: string;
+  status?: string;
+  duration_ms?: number;
+  detail?: string;
+}
+
+export interface AiUsageAccountRow {
+  account_id: string;
+  username: string;
+  display_name?: string;
+  ai_access?: string;
+  today_tokens?: number;
+  today_calls?: number;
+  week_tokens?: number;
+  total_tokens?: number;
+  daily_token_warn?: number;
+  daily_token_limit?: number;
+  warn_exceeded?: boolean;
+  limit_exceeded?: boolean;
+}
+
+export interface AiUsageResponse {
+  ok?: boolean;
+  totals?: {
+    today_tokens?: number;
+    today_calls?: number;
+    today_cached?: number;
+    week_tokens?: number;
+    total_tokens?: number;
+  };
+  by_account?: AiUsageAccountRow[];
+}
+
+export interface PlanPreviewDiffChange {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+  is_overwrite?: boolean;
+}
+
+export interface PlanPreviewItem {
+  name?: string;
+  is_new?: boolean;
+  has_overwrite?: boolean;
+  changes?: PlanPreviewDiffChange[];
+}
+
+export interface BusinessPlanPreview {
+  total?: number;
+  overwrite_count?: number;
+  truncated?: boolean;
+  items?: PlanPreviewItem[];
+}
+
+export interface ModuleImportPreview {
+  ok: boolean;
+  can_commit?: boolean;
+  error?: string;
+  filename?: string;
+  total_rows?: number;
+  added_count?: number;
+  updated_count?: number;
+  unchanged_count?: number;
+  errors?: string[];
+  warnings?: string[];
+  preview_rows?: Array<Record<string, unknown>>;
+  normalized_rows?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export async function probeLlmFailover(slot: 'primary' | 'fallback'): Promise<{
+  prompt_optimizer?: OptimizerConfig;
+  probe?: { ok?: boolean; error?: string };
+}> {
+  return callAppTool('app_probe_llm_failover', { slot });
+}
+
+export async function createProjectTask(payload: {
+  title: string;
+  start_at?: string;
+  due_at?: string;
+  workspace_dir?: string;
+  playbook_id?: string;
+  auto_rename_enabled?: boolean;
+  rename_template?: string;
+  rename_field_regex?: string;
+  session_label?: string;
+  force_dedicated?: boolean;
+  body?: string;
+  item_type?: string;
+  remind_at?: string;
+}): Promise<Record<string, unknown>> {
+  return callAppTool('app_create_task', payload);
+}
+
+export async function updateProjectMeta(payload: {
+  task_id: string;
+  title: string;
+  start_at?: string;
+  due_at?: string;
+  workspace_dir?: string;
+  linked_tables?: unknown;
+  playbook_id?: string;
+  auto_rename_enabled?: boolean;
+  rename_template?: string;
+  rename_field_regex?: string;
+  session_label?: string;
+  stage_columns?: unknown;
+  body?: string;
+  item_type?: string;
+  remind_at?: string;
+}): Promise<Record<string, unknown>> {
+  return callAppTool('app_update_task_meta', payload);
+}
+
+export async function setTaskStatus(taskId: string, status: 'todo' | 'done' | string): Promise<Record<string, unknown>> {
+  return callAppTool('app_set_task_status', { task_id: taskId, status });
+}
+
+export async function deleteTask(taskId: string): Promise<Record<string, unknown>> {
+  return callAppTool('app_delete_task', { task_id: taskId });
+}
+
+export async function saveLanAccess(accounts: LanAccountRecord[]): Promise<Record<string, unknown>> {
+  return callAppTool('app_save_lan_access', { accounts_json: JSON.stringify(accounts) });
+}
+
+export async function previewLanAccount(accountId: string): Promise<{ ok: boolean; error?: string }> {
+  return fetchJson('/api/auth/preview', {
+    method: 'POST',
+    body: JSON.stringify({ account_id: accountId }),
+  });
+}
+
+export async function saveFlightWorkerConfig(payload: {
+  task_id: string;
+  worker_url: string;
+  worker_token: string;
+  train_worker_url: string;
+  train_worker_token: string;
+  proxy_url: string;
+  enable_12306?: boolean;
+  insecure_ssl?: boolean;
+}): Promise<{ logistics_board?: LogisticsBoard }> {
+  return callAppTool('app_save_flight_worker_config', {
+    ...payload,
+    enable_12306: Boolean(payload.enable_12306),
+    insecure_ssl: Boolean(payload.insecure_ssl),
+  });
+}
+
+export async function testFlightWorker(payload: {
+  worker_url: string;
+  worker_token: string;
+  proxy_url: string;
+  insecure_ssl?: boolean;
+  kind: 'flight' | 'train';
+}): Promise<{ health?: Record<string, unknown> }> {
+  return callAppTool('app_test_flight_worker', {
+    ...payload,
+    insecure_ssl: Boolean(payload.insecure_ssl),
+  });
+}
+
+export async function syncTripsAllSteps(
+  projectId: string,
+  columnMap: Record<string, string>,
+): Promise<{
+  summary: string;
+  workerError?: string;
+  logistics_board?: LogisticsBoard;
+}> {
+  const resG = await callAppTool<{ sync_result?: Record<string, number>; logistics_board?: LogisticsBoard }>(
+    'app_sync_logistics_guests',
+    { task_id: projectId },
+  );
+  const sr = resG.sync_result || {};
+
+  const resT = await callAppTool<{ sync_trips_result?: Record<string, number>; logistics_board?: LogisticsBoard }>(
+    'app_sync_trips_from_master',
+    { task_id: projectId, column_map: columnMap },
+  );
+  const tr = resT.sync_trips_result || {};
+
+  const resF = await callAppTool<{
+    template_result?: { updated_count?: number; worker_error?: string };
+    logistics_board?: LogisticsBoard;
+  }>('app_apply_flight_templates', { task_id: projectId, fetch_remote: true });
+  const fr = resF.template_result || {};
+
+  const effGuestCnt = sr.confirmed_guests ?? sr.master_count ?? sr.total_guests ?? 0;
+  const parts = [
+    `有效名单 ${effGuestCnt} 人${sr.added ? `(+${sr.added})` : ''}`,
+    `识别 ${tr.cleaned || 0} 条`,
+    fr.updated_count ? `补齐时刻 ${fr.updated_count} 条` : '',
+    tr.dirty ? `待清洗 ${tr.dirty}` : '',
+  ].filter(Boolean);
+
+  return {
+    summary: parts.join(' · '),
+    workerError: fr.worker_error,
+    logistics_board: resF.logistics_board || resT.logistics_board || resG.logistics_board,
+  };
+}
+
+export async function getServerMetrics(): Promise<ServerMetrics> {
+  return fetchJson<ServerMetrics>('/api/metrics');
+}
+
+export async function getAuditLogs(limit = 40): Promise<{ ok?: boolean; events?: AuditEvent[]; total?: number }> {
+  return fetchJson(`/api/audit?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export async function getAiUsage(): Promise<AiUsageResponse> {
+  return fetchJson<AiUsageResponse>('/api/ai/usage');
+}
+
+export async function cleanupUploads(): Promise<{ ok?: boolean; removed?: number; freed_mb?: number; message?: string }> {
+  return fetchJson('/api/admin/cleanup_uploads', { method: 'POST', body: JSON.stringify({}) });
+}
+
+export async function previewBusinessPlan(
+  projectId: string,
+  planId: string,
+): Promise<{ ok?: boolean; preview?: BusinessPlanPreview; error?: string }> {
+  const qs = new URLSearchParams({ project_id: projectId, plan_id: planId });
+  return fetchJson(`/api/business/plan/preview?${qs.toString()}`);
+}
+
+export async function rollbackBusinessPlan(payload: {
+  project_id: string;
+  plan_id: string;
+  thread_id?: string;
+}): Promise<{
+  ok?: boolean;
+  error?: string;
+  rollback_summary?: { restored_count?: number; skipped_dirty_count?: number };
+  logistics_board?: LogisticsBoard;
+}> {
+  return fetchJson('/api/business/rollback', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function forceCloseBusinessPlan(payload: {
+  project_id: string;
+  plan_id: string;
+  reason?: string;
+}): Promise<{ ok?: boolean; error?: string }> {
+  return fetchJson('/api/business/force_close', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function optimizeChatPrompt(
+  text: string,
+  contextHint = '',
+): Promise<{ ok?: boolean; optimized?: string; error?: string }> {
+  return fetchJson('/api/chat/optimize_prompt', {
+    method: 'POST',
+    body: JSON.stringify({ text, context_hint: contextHint }),
+  });
+}
+
+export async function uploadProjectFile(
+  file: File,
+  purpose: 'master' | 'table' | 'template',
+  params: Record<string, string> = {},
+): Promise<Record<string, unknown>> {
+  if (!file.size || file.size > 15 * 1024 * 1024) {
+    throw new Error('文件为空或超过 15MB 限制');
+  }
+  const qs = new URLSearchParams({ ...params, filename: file.name });
+  const resp = await fetch(`/api/upload/${purpose}?${qs.toString()}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!resp.ok || data.ok === false) {
+    throw new Error(String(data.error || `上传失败 (${resp.status})`));
+  }
+  return data;
+}
+
+export async function previewModuleImport(payload: {
+  project_id: string;
+  module: 'master' | 'trips' | 'rooms' | 'transfers' | 'meals';
+  file: File;
+}): Promise<ModuleImportPreview> {
+  const dataB64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || '');
+      const idx = s.indexOf(',');
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    reader.onerror = () => reject(new Error('读取本地文件失败'));
+    reader.readAsDataURL(payload.file);
+  });
+  return fetchJson<ModuleImportPreview>('/api/module/sheet/import_preview', {
+    method: 'POST',
+    body: JSON.stringify({
+      project_id: payload.project_id,
+      module: payload.module,
+      filename: payload.file.name,
+      data_b64: dataB64,
+    }),
+  });
+}
+
+export async function commitModuleImport(payload: {
+  project_id: string;
+  module: 'master' | 'trips' | 'rooms' | 'transfers' | 'meals';
+  rows: Array<Record<string, unknown>>;
+}): Promise<{
+  ok?: boolean;
+  added?: number;
+  updated?: number;
+  needs_review?: boolean;
+  logistics_board?: LogisticsBoard;
+  error?: string;
+}> {
+  return fetchJson('/api/module/sheet/import_commit', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function downloadProjectZipUrl(projectId: string): string {
+  return `/api/download/project?task_id=${encodeURIComponent(projectId)}`;
 }

@@ -4,13 +4,14 @@ import {
   Archive,
   Download,
   Loader2,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ import {
   type LogisticsBoard,
 } from '../lib/api';
 import { cn } from '../lib/utils';
+import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
 import {
   Badge,
@@ -194,6 +196,7 @@ export function MasterTableView({
   const [editGuest, setEditGuest] = React.useState<MasterRow | null>(null);
   const [creatingNew, setCreatingNew] = React.useState(false);
   const [archiveOpen, setArchiveOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
 
   // 编辑/新增表单草稿
   const [formState, setFormState] = React.useState<Record<string, string>>({});
@@ -548,7 +551,6 @@ export function MasterTableView({
     { id: 'missing_trip', label: '缺去程' },
     { id: 'unassigned_room', label: '待分房' },
     { id: 'vip', label: 'VIP' },
-    { id: 'cancelled', label: '已退会' },
   ];
 
   const handleGridVisibleChange = React.useCallback(
@@ -604,26 +606,9 @@ export function MasterTableView({
           </div>
         </div>
 
-        {/* 右侧搜索与操作 */}
+        {/* 右侧操作：搜索 + 新增 + ···（回收站 / 导入 / 导出） */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <PillSearchInput value={search} onChange={setSearch} placeholder="搜姓名 / 部门 / 手机…" className="w-[175px]" />
-
-          <Button size="sm" variant="ghost" onClick={() => setArchiveOpen(true)} title="回收站">
-            <Archive className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">回收站</span>
-          </Button>
-
-          <a
-            href={exportMasterExcelUrl(projectId)}
-            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">导出</span>
-          </a>
-
-          <Button size="sm" variant="ghost" onClick={() => boardQuery.refetch()} disabled={boardQuery.isFetching}>
-            <RefreshCw className={cn('h-3.5 w-3.5', boardQuery.isFetching && 'animate-spin')} />
-          </Button>
+          <PillSearchInput value={search} onChange={setSearch} placeholder="搜姓名 / 部门 / 手机…" className="w-[180px]" />
 
           {canEdit && (
             <Button size="sm" variant="primary" onClick={openCreateModal}>
@@ -631,6 +616,31 @@ export function MasterTableView({
               <span>新增</span>
             </Button>
           )}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon" variant="ghost" title="更多操作（导入、导出、回收站）">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[168px]">
+              {canEdit && (
+                <DropdownMenuItem onSelect={() => setImportOpen(true)}>
+                  <Upload className="h-3.5 w-3.5 opacity-75" />
+                  <span>导入</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => { window.location.href = exportMasterExcelUrl(projectId); }}>
+                  <Download className="h-3.5 w-3.5 opacity-75" />
+                  <span>导出</span>
+                </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
+                <Archive className="h-3.5 w-3.5 opacity-75" />
+                <span>回收站</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
@@ -743,6 +753,19 @@ export function MasterTableView({
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* 导入表格弹窗 */}
+      <ImportSheetDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        projectId={projectId}
+        module="master"
+        onImported={() => {
+          qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+          qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+          qc.invalidateQueries({ queryKey: ['collab-requests', projectId] });
+        }}
+      />
 
       {/* 回收站（归档名单）弹窗 */}
       <Dialog open={archiveOpen} onOpenChange={setArchiveOpen}>

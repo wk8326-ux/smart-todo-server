@@ -1,14 +1,16 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Bus,
   Check,
   Copy,
   Download,
   Loader2,
   Plus,
-  RefreshCw,
   Trash2,
+  Upload,
+  MoreHorizontal,
 } from 'lucide-react';
 import {
   exportLogisticsExcelUrl,
@@ -19,6 +21,8 @@ import {
   type LogisticsBoard,
 } from '../lib/api';
 import { cn, copyToClipboard } from '../lib/utils';
+import { ImportSheetDialog } from './ImportSheetDialog';
+import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
 import {
   Badge,
   Button,
@@ -26,9 +30,25 @@ import {
   DialogContent,
   Input,
   PillSearchInput,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   SegmentedPills,
+  UnderlineTabs,
   useToast,
 } from './ui/primitives';
+
+interface TransferPlan {
+  block_id?: string;
+  mode?: string;
+  bus_ids?: string[];
+  depart_time?: string;
+  driver?: string;
+  leader?: string;
+  note?: string;
+}
 
 interface TransferBlock {
   blockId: string;
@@ -38,65 +58,135 @@ interface TransferBlock {
   time: string;
   station: string;
   guests: GuestRecord[];
-  plan?: NonNullable<LogisticsBoard['transfer_plans']>[string];
+  plan?: TransferPlan;
 }
 
-function buildTransferBlocks(board: LogisticsBoard | undefined, dir: 'arrival' | 'departure'): TransferBlock[] {
-  if (!board) return [];
-  const guestMap = new Map<string, GuestRecord>();
-  for (const g of board.guests || []) {
-    if (g.guest_id && (!g.status || g.status === 'active') && g.attendance_status !== 'cancelled') {
-      guestMap.set(g.guest_id, g);
-    }
-  }
+interface DaySummary {
+  day: string;
+  short: string;
+  weekday: string;
+  arrBlocks: TransferBlock[];
+  depBlocks: TransferBlock[];
+  arrTotal: number;
+  depTotal: number;
+}
 
-  const tripByGuest = new Map<string, LogisticsBoard['trips'][number]>();
-  for (const tr of board.trips || []) {
+const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const DIR_COLORS = {
+  arrival: { solid: '#0ea5e9', soft: 'rgba(14, 165, 233, 0.16)', border: 'rgba(56, 189, 248, 0.65)' },
+  departure: { solid: '#f59e0b', soft: 'rgba(245, 158, 11, 0.16)', border: 'rgba(251, 191, 36, 0.65)' },
+} as const;
+
+function fmtShortDay(ymd: string): string {
+  if (!ymd || ymd.length < 10) return ymd || '';
+  return `${Number(ymd.slice(5, 7))}/${Number(ymd.slice(8, 10))}`;
+}
+
+function fmtWeekday(ymd: string): string {
+  if (!ymd || ymd.length < 10) return '';
+  const d = new Date(`${ymd.slice(0, 10)}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? '' : WEEKDAYS[d.getDay()];
+}
+
+function isSelfTravelText(raw: string): boolean {
+  return /^(自理|自驾|自行|本地|无需接送|不需接送|打车|地铁)/.test(raw.trim());
+}
+
+function buildAllBlocks(board: LogisticsBoard | undefined): {
+  days: DaySummary[];
+  allBlocks: TransferBlock[];
+  rankedStations: string[];
+  missingArr: GuestRecord[];
+  missingDep: GuestRecord[];
+} {
+  if (!board) return { days: [], allBlocks: [], rankedStations: [], missingArr: [], missingDep: [] };
+  const guests = (board.guests || []).filter(
+    (g) => g.guest_id && (!g.status || g.status === 'active') && g.attendance_status !== 'cancelled',
+  );
+  const trips = board.trips || [];
+  const plans = (board.transfer_plans || {}) as Record<string, TransferPlan>;
+
+  const arrTripMap = new Map<string, (typeof trips)[number]>();
+  const depTripMap = new Map<string, (typeof trips)[number]>();
+  for (const tr of trips) {
     if (!tr.guest_id) continue;
-    if (dir === 'departure' && tr.direction === 'departure') tripByGuest.set(tr.guest_id, tr);
-    if (dir === 'arrival' && tr.direction !== 'departure') tripByGuest.set(tr.guest_id, tr);
+    if (tr.direction === 'departure') depTripMap.set(tr.guest_id, tr);
+    else arrTripMap.set(tr.guest_id, tr);
   }
 
-  const grouped = new Map<string, TransferBlock>();
-  for (const g of guestMap.values()) {
-    const tr = tripByGuest.get(g.guest_id);
-    const date = String(tr?.trip_date || (dir === 'departure' ? g.dep_date : g.arr_date) || '待定日期').trim();
-    const code = String(tr?.transport_no || (dir === 'departure' ? g.dep_flight : g.arr_flight) || '').trim().toUpperCase();
-    if (!code) continue;
-    const time = String(tr?.trip_time || (dir === 'departure' ? g.dep_time : g.arr_time) || '').trim();
-    const station = String(tr?.terminal || tr?.route || (dir === 'departure' ? g.dep_route : g.arr_route) || '').trim();
-    const blockId = `${date}|${dir}|${station || '默认'}|${code}`;
-    // 兼容按 (date, dir, code) 匹配已保存的 transfer_plans
-    let matchedPlan = board.transfer_plans?.[blockId];
-    if (!matchedPlan && board.transfer_plans) {
-      for (const [k, v] of Object.entries(board.transfer_plans)) {
-        const parts = k.split('|');
-        if (parts.length >= 4 && parts[0] === date && parts[1] === dir && parts[3] === code) {
-          matchedPlan = v;
-          break;
-        }
+  const blockMap = new Map<string, TransferBlock>();
+  const stationCount = new Map<string, number>();
+  const missingArr: GuestRecord[] = [];
+  const missingDep: GuestRecord[] = [];
+
+  for (const dir of ['arrival', 'departure'] as const) {
+    const tMap = dir === 'departure' ? depTripMap : arrTripMap;
+    for (const g of guests) {
+      const tr = tMap.get(g.guest_id);
+      const date = String(tr?.trip_date || (dir === 'departure' ? g.dep_date : g.arr_date) || '').trim().slice(0, 10);
+      const code = String(tr?.transport_no || (dir === 'departure' ? g.dep_flight : g.arr_flight) || '').trim();
+      const time = String(tr?.trip_time || tr?.eta || (dir === 'departure' ? g.dep_time : g.arr_time) || '').trim();
+      const station = String(tr?.terminal || tr?.route || '').trim() || '主站点';
+
+      if (isSelfTravelText(code) || isSelfTravelText(String(tr?.remark || ''))) continue;
+      if (!date || !code) {
+        if (dir === 'arrival') missingArr.push(g);
+        else missingDep.push(g);
+        continue;
       }
-    }
-    const existing = grouped.get(blockId);
-    if (existing) {
-      existing.guests.push(g);
-    } else {
-      grouped.set(blockId, {
-        blockId,
-        date,
-        direction: dir,
-        code,
-        time,
-        station,
-        guests: [g],
-        plan: matchedPlan,
-      });
+
+      const blockId = `${dir}_${date}_${code}`;
+      stationCount.set(station, (stationCount.get(station) || 0) + 1);
+      if (!blockMap.has(blockId)) {
+        blockMap.set(blockId, {
+          blockId,
+          date,
+          direction: dir,
+          code,
+          time,
+          station,
+          guests: [],
+          plan: plans[blockId],
+        });
+      }
+      blockMap.get(blockId)!.guests.push(g);
     }
   }
 
-  return Array.from(grouped.values()).sort((a, b) =>
+  const allBlocks = Array.from(blockMap.values()).sort((a, b) =>
     `${a.date}_${a.time}_${a.code}`.localeCompare(`${b.date}_${b.time}_${b.code}`),
   );
+
+  const dayMap = new Map<string, DaySummary>();
+  for (const b of allBlocks) {
+    if (!dayMap.has(b.date)) {
+      dayMap.set(b.date, {
+        day: b.date,
+        short: fmtShortDay(b.date),
+        weekday: fmtWeekday(b.date),
+        arrBlocks: [],
+        depBlocks: [],
+        arrTotal: 0,
+        depTotal: 0,
+      });
+    }
+    const d = dayMap.get(b.date)!;
+    if (b.direction === 'arrival') {
+      d.arrBlocks.push(b);
+      d.arrTotal += b.guests.length;
+    } else {
+      d.depBlocks.push(b);
+      d.depTotal += b.guests.length;
+    }
+  }
+
+  const days = Array.from(dayMap.values()).sort((a, b) => a.day.localeCompare(b.day));
+  const rankedStations = Array.from(stationCount.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([s]) => s);
+
+  return { days, allBlocks, rankedStations, missingArr, missingDep };
 }
 
 export function TransfersView({
@@ -110,29 +200,39 @@ export function TransfersView({
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const [dir, setDir] = React.useState<'arrival' | 'departure'>('arrival');
-  const [search, setSearch] = React.useState('');
-  const [editingBlock, setEditingBlock] = React.useState<TransferBlock | null>(null);
-  const [fleetOpen, setFleetOpen] = React.useState(false);
 
-  // 派车编辑草稿
-  const [planMode, setPlanMode] = React.useState<'bus' | 'car' | 'self' | 'host'>('bus');
+  const [viewMode, setViewMode] = React.useState<'overview' | 'dispatch'>('overview');
+  const [selectedDay, setSelectedDay] = React.useState('');
+  const [dayFilter, setDayFilter] = React.useState('');
+  const [dirFilter, setDirFilter] = React.useState<'all' | 'arrival' | 'departure'>('all');
+  const [statusFilter, setStatusFilter] = React.useState<'all' | 'unplanned' | 'planned'>('all');
+  const [selectedBlockId, setSelectedBlockId] = React.useState('');
+  const [search, setSearch] = React.useState('');
+  const [scatterOpen, setScatterOpen] = React.useState(false);
+
+  const [fleetOpen, setFleetOpen] = React.useState(false);
+  const [missingOpen, setMissingOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
+
+  // Inspector / 派车编辑草稿
+  const [planMode, setPlanMode] = React.useState<'bus' | 'car' | 'self'>('bus');
   const [planBusIds, setPlanBusIds] = React.useState<string[]>([]);
   const [planDepartTime, setPlanDepartTime] = React.useState('');
   const [planLeader, setPlanLeader] = React.useState('');
+  const [planDriver, setPlanDriver] = React.useState('');
   const [planNote, setPlanNote] = React.useState('');
   const [saving, setSaving] = React.useState(false);
 
-  // 新增车辆表单
+  // 车队表单
   const [vehName, setVehName] = React.useState('');
   const [vehSeats, setVehSeats] = React.useState('45');
+  const [vehPlate, setVehPlate] = React.useState('');
   const [vehDriver, setVehDriver] = React.useState('');
-  const [vehPhone, setVehPhone] = React.useState('');
 
   const canEdit = React.useMemo(() => {
-    if (session.is_admin) return true;
-    const acts = session.capabilities?.actions || [];
-    return acts.includes('transfers.edit') || session.account?.permissions?.transfers === 'edit';
+    if (session.is_admin && !session.account?.allowed_hotels?.length) return true;
+    const actions = session.capabilities?.actions || [];
+    return actions.includes('transfers.edit') || session.account?.permissions?.transfers === 'edit';
   }, [session]);
 
   const boardQuery = useQuery({
@@ -141,58 +241,153 @@ export function TransfersView({
     staleTime: 15_000,
   });
 
-  const board = boardQuery.data;
-  const fleet = board?.transfer_fleet || [];
+  const fleet = React.useMemo(() => boardQuery.data?.transfer_fleet || [], [boardQuery.data]);
   const fleetMap = React.useMemo(() => new Map(fleet.map((v) => [v.id, v])), [fleet]);
 
-  const allBlocks = React.useMemo(() => buildTransferBlocks(board, dir), [board, dir]);
-  const visibleBlocks = React.useMemo(() => {
+  const model = React.useMemo(() => buildAllBlocks(boardQuery.data), [boardQuery.data]);
+
+  React.useEffect(() => {
+    if (!selectedDay && model.days.length > 0) {
+      setSelectedDay(model.days[0].day);
+    }
+  }, [model.days, selectedDay]);
+
+  React.useEffect(() => {
+    if (model.allBlocks.length > 0 && (!selectedBlockId || !model.allBlocks.some((b) => b.blockId === selectedBlockId))) {
+      setSelectedBlockId(model.allBlocks[0].blockId);
+      setSelectedDay(model.allBlocks[0].date);
+    }
+  }, [model.allBlocks, selectedBlockId]);
+
+  const selectedBlock = React.useMemo(
+    () => model.allBlocks.find((b) => b.blockId === selectedBlockId) || null,
+    [model.allBlocks, selectedBlockId],
+  );
+
+  // Sync inspector draft when selectedBlock changes
+  React.useEffect(() => {
+    if (!selectedBlock) return;
+    setPlanMode((selectedBlock.plan?.mode as 'bus' | 'car' | 'self') || 'bus');
+    setPlanBusIds(selectedBlock.plan?.bus_ids || []);
+    setPlanDepartTime(selectedBlock.plan?.depart_time || '');
+    setPlanLeader(selectedBlock.plan?.leader || '');
+    setPlanDriver(selectedBlock.plan?.driver || '');
+    setPlanNote(selectedBlock.plan?.note || '');
+  }, [selectedBlock]);
+
+  const isBlockPlanned = React.useCallback(
+    (b: TransferBlock) =>
+      Boolean(b.plan && ((b.plan.bus_ids && b.plan.bus_ids.length > 0) || b.plan.mode === 'self' || b.plan.mode === 'car' || b.plan.leader)),
+    [],
+  );
+
+  const stats = React.useMemo(() => {
+    const totalArr = model.days.reduce((s, d) => s + d.arrTotal, 0);
+    const totalDep = model.days.reduce((s, d) => s + d.depTotal, 0);
+    const totalBlocks = model.allBlocks.length;
+    let assignedBlocks = 0;
+    let overcapBlocks = 0;
+    for (const b of model.allBlocks) {
+      if (isBlockPlanned(b)) assignedBlocks += 1;
+      if (b.plan?.bus_ids?.length) {
+        const cap = b.plan.bus_ids.reduce((s, id) => s + Number(fleetMap.get(id)?.seats || 0), 0);
+        if (cap > 0 && b.guests.length > cap) overcapBlocks += 1;
+      }
+    }
+    return { totalArr, totalDep, totalBlocks, assignedBlocks, overcapBlocks };
+  }, [model, isBlockPlanned, fleetMap]);
+
+  const filteredDispatchBlocks = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return allBlocks;
-    return allBlocks.filter(
+    if (!q) return model.allBlocks;
+    return model.allBlocks.filter(
       (b) =>
         b.code.toLowerCase().includes(q) ||
         b.date.includes(q) ||
-        b.guests.some((g) => g.name.toLowerCase().includes(q)),
+        b.station.toLowerCase().includes(q) ||
+        (b.plan?.leader || '').toLowerCase().includes(q) ||
+        (b.plan?.driver || '').toLowerCase().includes(q) ||
+        b.guests.some((g) => g.name.toLowerCase().includes(q) || (g.dept || '').toLowerCase().includes(q)),
     );
-  }, [allBlocks, search]);
+  }, [model.allBlocks, search]);
+
+  const scatterRows = React.useMemo(() => {
+    const out: Array<{
+      id: string;
+      name: string;
+      dept: string;
+      dirLabel: string;
+      date: string;
+      flight: string;
+      time: string;
+      bus: string;
+      leader: string;
+      mode: string;
+    }> = [];
+    for (const b of model.allBlocks) {
+      const busText = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id).join('、') || '-';
+      const modeText = b.plan?.mode === 'car' ? '专车' : b.plan?.mode === 'self' ? '自理' : '大巴';
+      for (const g of b.guests) {
+        out.push({
+          id: `${b.blockId}_${g.guest_id}`,
+          name: g.name,
+          dept: String(g.dept || g.department || ''),
+          dirLabel: b.direction === 'departure' ? '送机' : '接机',
+          date: b.date,
+          flight: b.code,
+          time: b.time,
+          bus: busText,
+          leader: b.plan?.leader || '-',
+          mode: modeText,
+        });
+      }
+    }
+    return out;
+  }, [model.allBlocks, fleetMap]);
+
+  const scatterCols = React.useMemo<GridColumnMeta<(typeof scatterRows)[number]>[]>(
+    () => [
+      { key: 'name', label: '姓名', width: 95, getValue: (r) => r.name },
+      { key: 'dept', label: '部门/单位', width: 120, getValue: (r) => r.dept },
+      { key: 'dirLabel', label: '方向', width: 65, getValue: (r) => r.dirLabel },
+      { key: 'date', label: '日期', width: 100, tabular: true, getValue: (r) => r.date },
+      { key: 'flight', label: '航班/车次', width: 105, tabular: true, getValue: (r) => r.flight },
+      { key: 'time', label: '时刻', width: 85, tabular: true, getValue: (r) => r.time },
+      { key: 'mode', label: '方式', width: 70, getValue: (r) => r.mode },
+      { key: 'bus', label: '指派车辆', width: 145, getValue: (r) => r.bus },
+      { key: 'leader', label: '负责人', width: 95, getValue: (r) => r.leader },
+    ],
+    [],
+  );
 
   React.useEffect(() => {
-    if (!onUiContextChange || !board) return;
-    const assigned = visibleBlocks.filter((b) => Boolean(b.plan)).length;
+    if (!onUiContextChange) return;
     onUiContextChange(
       [
-        `当前视图：接送排车（${dir === 'departure' ? '送机/送站' : '接机/接站'}）`,
-        `波次共 ${visibleBlocks.length} 批（已安排 ${assigned} 批，待安排 ${visibleBlocks.length - assigned} 批）`,
-        `车队车辆 ${fleet.length} 台`,
+        `当前页面：接送排车（${viewMode === 'overview' ? '调度总览' : '车次排班'}）`,
+        `接机 +${stats.totalArr} 人次，送机 -${stats.totalDep} 人次，已排 ${stats.assignedBlocks}/${stats.totalBlocks} 批，车队 ${fleet.length} 台`,
       ].join('\n'),
     );
-  }, [onUiContextChange, board, dir, visibleBlocks, fleet.length]);
+  }, [onUiContextChange, viewMode, selectedDay, stats, fleet.length]);
 
-  const openPlanEditor = (b: TransferBlock) => {
-    setEditingBlock(b);
-    setPlanMode((b.plan?.mode as 'bus' | 'car' | 'self' | 'host') || 'bus');
-    setPlanBusIds(b.plan?.bus_ids || []);
-    setPlanDepartTime(b.plan?.depart_time || '');
-    setPlanLeader(b.plan?.leader || '');
-    setPlanNote(b.plan?.note || '');
-  };
-
-  const handleSavePlan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingBlock) return;
+  const handleSavePlan = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!selectedBlock || saving) return;
     setSaving(true);
     try {
-      await logisticsTransferAction(projectId, 'save_block_plan', {
-        block_id: editingBlock.blockId,
-        mode: planMode,
-        bus_ids: planBusIds,
-        depart_time: planDepartTime.trim(),
-        leader: planLeader.trim(),
-        note: planNote.trim(),
+      await logisticsTransferAction(projectId, 'save_plan', {
+        block_id: selectedBlock.blockId,
+        plan: {
+          block_id: selectedBlock.blockId,
+          mode: planMode,
+          bus_ids: planBusIds,
+          depart_time: planDepartTime.trim(),
+          leader: planLeader.trim(),
+          driver: planDriver.trim(),
+          note: planNote.trim(),
+        },
       });
-      toast('已保存接送安排', 'success');
-      setEditingBlock(null);
+      toast('派车方案已保存', 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
@@ -202,29 +397,61 @@ export function TransfersView({
     }
   };
 
+  const handleClearPlan = async () => {
+    if (!selectedBlock || saving) return;
+    setSaving(true);
+    try {
+      await logisticsTransferAction(projectId, 'save_plan', {
+        block_id: selectedBlock.blockId,
+        plan: {
+          block_id: selectedBlock.blockId,
+          mode: 'bus',
+          bus_ids: [],
+          depart_time: '',
+          leader: '',
+          driver: '',
+          note: '',
+        },
+      });
+      setPlanMode('bus');
+      setPlanBusIds([]);
+      setPlanDepartTime('');
+      setPlanLeader('');
+      setPlanDriver('');
+      setPlanNote('');
+      toast('已清除该批次排车', 'success');
+      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '清除失败', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!vehName.trim()) return;
     try {
-      await logisticsTransferAction(projectId, 'add_vehicle', {
+      await logisticsTransferAction(projectId, 'save_vehicle', {
         name: vehName.trim(),
-        seats: Number(vehSeats || 45),
+        seats: Math.max(1, Number(vehSeats) || 45),
+        plate: vehPlate.trim(),
         driver: vehDriver.trim(),
-        phone: vehPhone.trim(),
       });
       toast('已添加车辆', 'success');
       setVehName('');
+      setVehPlate('');
       setVehDriver('');
-      setVehPhone('');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
     } catch (err) {
-      toast(err instanceof Error ? err.message : '添加失败', 'error');
+      toast(err instanceof Error ? err.message : '添加车辆失败', 'error');
     }
   };
 
-  const handleDeleteVehicle = async (id: string) => {
+  const handleDeleteVehicle = async (vid: string) => {
     try {
-      await logisticsTransferAction(projectId, 'delete_vehicle', { id });
+      await logisticsTransferAction(projectId, 'delete_vehicle', { vehicle_id: vid });
       toast('已删除车辆', 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
     } catch (err) {
@@ -232,26 +459,45 @@ export function TransfersView({
     }
   };
 
-  const handleCopyWechat = async () => {
-    const lines = [`【${dir === 'departure' ? '送机/送站' : '接机/接站'}派车单】`];
-    for (const b of visibleBlocks) {
-      const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id).join('、');
-      const modeLbl =
-        b.plan?.mode === 'car'
-          ? '专车'
-          : b.plan?.mode === 'self'
-            ? '自行前往'
-            : b.plan?.mode === 'host'
-              ? '邀请人对接'
-              : busNames || '待排车';
+  const copyBlockWechat = async (b: TransferBlock) => {
+    const busNames = (b.plan?.bus_ids || []).map((id) => {
+      const v = fleetMap.get(id);
+      return v ? `${v.name}${v.plate ? `(${v.plate})` : ''}` : id;
+    });
+    const dirTxt = b.direction === 'departure' ? '送机/送站' : '接机/接站';
+    const text = [
+      `【${dirTxt}派车单】${b.date} ${b.code} ${b.time}`,
+      `站点：${b.station} · 共 ${b.guests.length} 人`,
+      `车辆：${busNames.length ? busNames.join('、') : b.plan?.mode === 'car' ? '专车' : b.plan?.mode === 'self' ? '自理' : '待分配'}`,
+      b.plan?.depart_time ? `发车时间：${b.plan.depart_time}` : '',
+      b.plan?.leader ? `接送负责人：${b.plan.leader}` : '',
+      b.plan?.driver ? `司机：${b.plan.driver}` : '',
+      `乘车人：${b.guests.map((g) => g.name).join('、')}`,
+      b.plan?.note ? `备注：${b.plan.note}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const ok = await copyToClipboard(text);
+    if (ok) toast('已复制该批次微信派车单', 'success');
+  };
+
+  const handleCopyAllWechat = async () => {
+    const lines = ['【接送排车汇总单】'];
+    for (const b of model.allBlocks) {
+      const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
+      const dirTxt = b.direction === 'departure' ? '送' : '接';
       lines.push(
-        `\n${b.date} ${b.time || ''} · ${b.code}（${b.guests.length}人）｜${modeLbl}${
-          b.plan?.leader ? ` · 带队：${b.plan.leader}` : ''
-        }\n名单：${b.guests.map((g) => g.name).join('、')}`,
+        `\n[${dirTxt}] ${b.date} ${b.code} (${b.time || '-'}) · ${b.guests.length}人 · 车：${busNames.join('、') || '待定'}${b.plan?.leader ? ` · 带队：${b.plan.leader}` : ''}`,
       );
+      lines.push(`名单：${b.guests.map((g) => g.name).join('、')}`);
     }
     const ok = await copyToClipboard(lines.join('\n'));
-    if (ok) toast('已复制微信派车单文本', 'success');
+    if (ok) toast('已复制全部微信派车单', 'success');
+  };
+
+  const selectBlockInOverview = (b: TransferBlock) => {
+    setSelectedDay(b.date);
+    setSelectedBlockId(b.blockId);
   };
 
   if (boardQuery.isLoading) {
@@ -263,244 +509,806 @@ export function TransfersView({
     );
   }
 
+  const maxDirTotal = Math.max(1, ...model.days.map((d) => Math.max(d.arrTotal, d.depTotal)));
+  const maxBlockGuests = Math.max(1, ...model.allBlocks.map((b) => b.guests.length));
+
+  const overviewBlocks = model.allBlocks.filter((b) => {
+    if (dayFilter && b.date !== dayFilter) return false;
+    if (dirFilter !== 'all' && b.direction !== dirFilter) return false;
+    const planned = isBlockPlanned(b);
+    if (statusFilter === 'planned' && !planned) return false;
+    if (statusFilter === 'unplanned' && planned) return false;
+    return true;
+  });
+
+  const overviewGroupedDays = (() => {
+    const map = new Map<string, { day: string; short: string; weekday: string; blocks: TransferBlock[] }>();
+    for (const d of model.days) {
+      if (dayFilter && d.day !== dayFilter) continue;
+      map.set(d.day, { day: d.day, short: d.short, weekday: d.weekday, blocks: [] });
+    }
+    for (const b of overviewBlocks) {
+      const entry = map.get(b.date);
+      if (entry) entry.blocks.push(b);
+    }
+    return Array.from(map.values()).filter((g) => g.blocks.length > 0);
+  })();
+
+  const getStripeBg = (solid: string, soft: string) =>
+    `repeating-linear-gradient(-45deg, ${solid}66, ${solid}66 3px, ${soft} 3px, ${soft} 7px)`;
+
+  const selectedSeatsTotal = planBusIds.reduce((s, id) => s + Number(fleetMap.get(id)?.seats || 0), 0);
+  const selectedOvercap = Boolean(selectedBlock && selectedSeatsTotal > 0 && selectedBlock.guests.length > selectedSeatsTotal);
+
   return (
     <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
-        <SegmentedPills
-          value={dir}
-          onChange={setDir}
-          items={[
-            { id: 'arrival', label: '接机 / 接站' },
-            { id: 'departure', label: '送机 / 送站' },
-          ]}
-        />
+      {/* 顶部工具栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <UnderlineTabs
+            value={viewMode}
+            onChange={(v) => setViewMode(v as 'overview' | 'dispatch')}
+            items={[
+              { id: 'overview', label: '调度总览' },
+              { id: 'dispatch', label: '车次排班' },
+            ]}
+          />
+
+          {(model.missingArr.length > 0 || model.missingDep.length > 0) && (
+            <>
+              <span className="h-4 w-px bg-[var(--border-hairline)]" />
+              <button
+                type="button"
+                onClick={() => setMissingOpen(true)}
+                className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--status-amber)]/40 bg-[var(--status-amber-soft)] px-2.5 text-[11.5px] font-medium text-[var(--status-amber)] hover:brightness-110 transition-all cursor-pointer tabular-nums"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                <span>缺行程 · 去 {model.missingArr.length} / 返 {model.missingDep.length}</span>
+              </button>
+            </>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <PillSearchInput value={search} onChange={setSearch} placeholder="搜航班 / 姓名…" className="w-[165px]" />
+          {viewMode === 'dispatch' && (
+            <PillSearchInput value={search} onChange={setSearch} placeholder="搜车次 / 司机 / 乘车人…" className="w-[175px]" />
+          )}
 
           <Button size="sm" variant="secondary" onClick={() => setFleetOpen(true)}>
             <Bus className="h-3.5 w-3.5" />
-            <span>车队 ({fleet.length})</span>
+            <span className="tabular-nums">车辆 ({fleet.length})</span>
           </Button>
 
-          <Button size="sm" variant="secondary" onClick={handleCopyWechat}>
-            <Copy className="h-3.5 w-3.5" />
-            <span>派车单</span>
-          </Button>
-
-          <a
-            href={exportLogisticsExcelUrl(projectId, 'transfers')}
-            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          <Button
+            size="sm"
+            variant={scatterOpen ? 'primary' : 'secondary'}
+            onClick={() => setScatterOpen((v) => !v)}
           >
-            <Download className="h-3.5 w-3.5" />
-            <span>导出</span>
-          </a>
-
-          <Button size="sm" variant="ghost" onClick={() => boardQuery.refetch()} disabled={boardQuery.isFetching}>
-            <RefreshCw className={cn('h-3.5 w-3.5', boardQuery.isFetching && 'animate-spin')} />
+            <span className="tabular-nums">明细表 ({scatterRows.length})</span>
           </Button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon" variant="ghost" title="派车单 / 导入 / 导出">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[168px]">
+              <DropdownMenuItem onSelect={handleCopyAllWechat}>
+                <Copy className="h-3.5 w-3.5 opacity-75" />
+                <span>复制汇总派车单</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {canEdit && (
+                <DropdownMenuItem onSelect={() => setImportOpen(true)}>
+                  <Upload className="h-3.5 w-3.5 opacity-75" />
+                  <span>导入</span>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onSelect={() => { window.location.href = exportLogisticsExcelUrl(projectId, 'transfers'); }}>
+                  <Download className="h-3.5 w-3.5 opacity-75" />
+                  <span>导出</span>
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
-        <div className="mx-auto max-w-[1040px] space-y-3">
-          {visibleBlocks.length === 0 ? (
-            <div className="py-24 text-center text-[13px] text-[var(--text-tertiary)]">暂无匹配航班波次</div>
-          ) : (
-            visibleBlocks.map((b) => {
-              const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
-              const planned = Boolean(b.plan && (busNames.length > 0 || b.plan.mode !== 'bus' || b.plan.leader));
-              return (
-                <div
-                  key={b.blockId}
-                  className="rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 transition-colors hover:border-[var(--border-default)]"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[14px] font-semibold text-[var(--text-primary)]">{b.code}</span>
-                        <span className="text-[12.5px] text-[var(--text-secondary)] tabular-nums">
-                          {b.date} {b.time}
-                        </span>
-                        {b.station && <span className="text-[12px] text-[var(--text-tertiary)]">{b.station}</span>}
-                        <Badge tone="neutral">{b.guests.length} 人</Badge>
-                        <Badge tone={planned ? 'green' : 'amber'}>
-                          {planned
-                            ? b.plan?.mode === 'car'
-                              ? '专车'
-                              : b.plan?.mode === 'self'
-                                ? '自行'
-                                : b.plan?.mode === 'host'
-                                  ? '邀请人'
-                                  : busNames.join(' · ') || '已安排'
-                            : '待排车'}
-                        </Badge>
-                      </div>
-                      {(b.plan?.depart_time || b.plan?.leader || b.plan?.note) && (
-                        <div className="text-[12px] text-[var(--text-secondary)] tabular-nums">
-                          {[
-                            b.plan?.depart_time ? `发车 ${b.plan.depart_time}` : '',
-                            b.plan?.leader ? `带队 ${b.plan.leader}` : '',
-                            b.plan?.note || '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </div>
+      {/* 主滚动区 */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* 紧凑四段式指标条（消除大卡片空洞） */}
+        <div className="grid grid-cols-2 divide-y lg:grid-cols-4 lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)] rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">↑ 接机总人次</span>
+            <span className="text-[17px] font-semibold text-[var(--text-primary)] tabular-nums">+{stats.totalArr}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">↓ 送机总人次</span>
+            <span className="text-[17px] font-semibold text-[var(--text-primary)] tabular-nums">-{stats.totalDep}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">批次排车进度</span>
+            <span className="flex items-center gap-1.5 text-[17px] font-semibold text-[var(--text-primary)] tabular-nums">
+              <span>{stats.assignedBlocks} / {stats.totalBlocks}</span>
+              {stats.overcapBlocks > 0 && <Badge tone="red">超载 {stats.overcapBlocks}</Badge>}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+            <span className="text-[11.5px] text-[var(--text-tertiary)]">缺行程待核查</span>
+            <span className="text-[17px] font-semibold text-[var(--text-primary)] tabular-nums">
+              {model.missingArr.length + model.missingDep.length}
+            </span>
+          </div>
+        </div>
+
+        {model.days.length === 0 ? (
+          <div className="rounded-[12px] border border-dashed border-[var(--border-default)] py-20 text-center text-[13px] text-[var(--text-tertiary)]">
+            暂无带日期的航班/车次数据。请先在「行程航班」导入或同步主表行程，系统将自动生成接送机调度视图。
+          </div>
+        ) : viewMode === 'overview' ? (
+          /* ===== 方案 A：顶部全周期负荷概览条 + 左批次清单（内联比例条） / 右宽敞派车工作区 ===== */
+          <div className="space-y-3.5">
+            {/* 一、顶部全周期双轨负荷概览条（上轨接机天蓝 / 下轨送机暖橙，紧凑无冗余字样） */}
+            <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">全周期负荷概览</span>
+                  <span className="text-[11px] text-[var(--text-tertiary)]">
+                    点击日期筛选 · 点击色段直达批次
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1">
+                    <i className="inline-block h-2 w-2.5 rounded-[2px] bg-[#0ea5e9]" />
+                    接机
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <i className="inline-block h-2 w-2.5 rounded-[2px] bg-[#f59e0b]" />
+                    送机
+                  </span>
+                  <span className="inline-flex items-center gap-1 border-l border-[var(--border-hairline)] pl-2">
+                    <i
+                      className="inline-block h-2 w-3 rounded-[2px] border border-[#0ea5e9]/75"
+                      style={{
+                        background:
+                          'repeating-linear-gradient(-45deg, rgba(14,165,233,0.45), rgba(14,165,233,0.45) 2.5px, rgba(14,165,233,0.12) 2.5px, rgba(14,165,233,0.12) 5px)',
+                      }}
+                    />
+                    待排车（实色=已排）
+                  </span>
+                  {dayFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setDayFilter('')}
+                      className="rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:brightness-110 cursor-pointer"
+                    >
+                      显示全部日期
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(108px,1fr))]">
+                {model.days.map((d) => {
+                  const dayBlocks = [...d.arrBlocks, ...d.depBlocks];
+                  const plannedCnt = dayBlocks.filter((b) => isBlockPlanned(b)).length;
+                  const isAct = dayFilter === d.day;
+                  const arrPct = d.arrTotal > 0 ? Math.max(12, Math.round((d.arrTotal / maxDirTotal) * 100)) : 0;
+                  const depPct = d.depTotal > 0 ? Math.max(12, Math.round((d.depTotal / maxDirTotal) * 100)) : 0;
+                  return (
+                    <div
+                      key={d.day}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (isAct) {
+                          setDayFilter('');
+                        } else {
+                          setDayFilter(d.day);
+                          setSelectedDay(d.day);
+                          if (dayBlocks[0]) setSelectedBlockId(dayBlocks[0].blockId);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (isAct) setDayFilter('');
+                          else {
+                            setDayFilter(d.day);
+                            setSelectedDay(d.day);
+                            if (dayBlocks[0]) setSelectedBlockId(dayBlocks[0].blockId);
+                          }
+                        }
+                      }}
+                      className={cn(
+                        'flex flex-col gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-left transition-all cursor-pointer select-none',
+                        isAct
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/45 ring-1 ring-[var(--accent)]/35'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]',
                       )}
+                    >
+                      <div className="flex items-baseline justify-between gap-1 tabular-nums">
+                        <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                          {d.short}
+                          <span className="ml-1 text-[10px] font-normal text-[var(--text-tertiary)]">{d.weekday}</span>
+                        </span>
+                        <span className="flex items-center gap-1 text-[10.5px] font-semibold">
+                          {d.arrTotal > 0 && <span className="text-sky-600 dark:text-sky-400">+{d.arrTotal}</span>}
+                          {d.depTotal > 0 && <span className="text-amber-600 dark:text-amber-400">-{d.depTotal}</span>}
+                        </span>
+                      </div>
+
+                      {/* 紧贴双轨：上轨接机(蓝) + 下轨送机(橙)，无文字噪点 */}
+                      <div className="flex flex-col gap-[3px]">
+                        {/* 上轨：接机 */}
+                        <div className="h-[7px] w-full overflow-hidden rounded-[2px] bg-[var(--bg-hover)]/80">
+                          {arrPct > 0 && (
+                            <div className="flex h-full gap-[1.5px]" style={{ width: `${arrPct}%` }}>
+                              {d.arrBlocks.map((b) => {
+                                const planned = isBlockPlanned(b);
+                                const isSel = selectedBlock?.blockId === b.blockId;
+                                const col = DIR_COLORS.arrival;
+                                return (
+                                  <span
+                                    key={b.blockId}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      selectBlockInOverview(b);
+                                    }}
+                                    title={`接机 ${b.code} ${b.time || ''} · ${b.station} · ${b.guests.length}人（${planned ? '已排车' : '待排车'}）`}
+                                    style={{
+                                      flexGrow: Math.max(1, b.guests.length),
+                                      background: planned ? col.solid : getStripeBg(col.solid, col.soft),
+                                      borderColor: planned ? 'transparent' : col.border,
+                                    }}
+                                    className={cn(
+                                      'h-full rounded-[1.5px] transition-opacity hover:opacity-85',
+                                      !planned && 'border',
+                                      isSel && 'ring-1 ring-white/90',
+                                    )}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 下轨：送机 */}
+                        <div className="h-[7px] w-full overflow-hidden rounded-[2px] bg-[var(--bg-hover)]/80">
+                          {depPct > 0 && (
+                            <div className="flex h-full gap-[1.5px]" style={{ width: `${depPct}%` }}>
+                              {d.depBlocks.map((b) => {
+                                const planned = isBlockPlanned(b);
+                                const isSel = selectedBlock?.blockId === b.blockId;
+                                const col = DIR_COLORS.departure;
+                                return (
+                                  <span
+                                    key={b.blockId}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      selectBlockInOverview(b);
+                                    }}
+                                    title={`送机 ${b.code} ${b.time || ''} · ${b.station} · ${b.guests.length}人（${planned ? '已排车' : '待排车'}）`}
+                                    style={{
+                                      flexGrow: Math.max(1, b.guests.length),
+                                      background: planned ? col.solid : getStripeBg(col.solid, col.soft),
+                                      borderColor: planned ? 'transparent' : col.border,
+                                    }}
+                                    className={cn(
+                                      'h-full rounded-[1.5px] transition-opacity hover:opacity-85',
+                                      !planned && 'border',
+                                      isSel && 'ring-1 ring-white/90',
+                                    )}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[10px] text-[var(--text-tertiary)] tabular-nums">
+                        <span>{dayBlocks.length} 批</span>
+                        <span className={plannedCnt === dayBlocks.length && dayBlocks.length > 0 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>
+                          已排 {plannedCnt}/{dayBlocks.length}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 二、主调度双栏：左 45% 批次清单（卡片底色区分接/送） + 右 55% 宽敞派车工作区 */}
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-[minmax(320px,0.92fr)_minmax(0,1.08fr)] items-start">
+              {/* 左侧：按日分组批次清单 */}
+              <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] overflow-hidden flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 px-3 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <SegmentedPills
+                      value={dirFilter}
+                      onChange={(v) => setDirFilter(v as 'all' | 'arrival' | 'departure')}
+                      items={[
+                        { id: 'all', label: '全部' },
+                        { id: 'arrival', label: '接机' },
+                        { id: 'departure', label: '送机' },
+                      ]}
+                    />
+                    <SegmentedPills
+                      value={statusFilter}
+                      onChange={(v) => setStatusFilter(v as 'all' | 'unplanned' | 'planned')}
+                      items={[
+                        { id: 'all', label: '不限' },
+                        { id: 'unplanned', label: '待排' },
+                        { id: 'planned', label: '已排' },
+                      ]}
+                    />
+                  </div>
+                  <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                    {overviewBlocks.length} 批
+                  </span>
+                </div>
+
+                <div className="max-h-[calc(100vh-305px)] min-h-[380px] overflow-y-auto divide-y divide-[var(--border-hairline)]">
+                  {overviewGroupedDays.length === 0 ? (
+                    <div className="py-14 text-center text-[12.5px] text-[var(--text-tertiary)]">
+                      当前筛选条件下无接送批次
+                    </div>
+                  ) : (
+                    overviewGroupedDays.map((grp) => (
+                      <div key={grp.day} className="p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-[var(--text-tertiary)] tabular-nums">
+                          <span>
+                            {grp.short} {grp.weekday}
+                          </span>
+                          <span>{grp.blocks.length} 批</span>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {grp.blocks.map((b) => {
+                            const isDep = b.direction === 'departure';
+                            const col = isDep ? DIR_COLORS.departure : DIR_COLORS.arrival;
+                            const planned = isBlockPlanned(b);
+                            const isSel = selectedBlock?.blockId === b.blockId;
+                            const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
+                            const barWidth = Math.max(8, Math.round((b.guests.length / maxBlockGuests) * 100));
+                            const seats = (b.plan?.bus_ids || []).reduce((s, id) => s + Number(fleetMap.get(id)?.seats || 0), 0);
+                            const overcap = seats > 0 && b.guests.length > seats;
+
+                            return (
+                              <button
+                                key={b.blockId}
+                                type="button"
+                                onClick={() => selectBlockInOverview(b)}
+                                className={cn(
+                                  'w-full rounded-[8px] border px-2.5 py-2 text-left transition-all cursor-pointer space-y-1.5',
+                                  isDep
+                                    ? isSel
+                                      ? 'border-amber-400 bg-amber-500/[0.16] ring-1 ring-amber-400/45'
+                                      : 'border-amber-500/25 bg-amber-500/[0.06] hover:border-amber-500/45 hover:bg-amber-500/[0.11]'
+                                    : isSel
+                                      ? 'border-sky-400 bg-sky-500/[0.16] ring-1 ring-sky-400/45'
+                                      : 'border-sky-500/25 bg-sky-500/[0.06] hover:border-sky-500/45 hover:bg-sky-500/[0.11]',
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                      {b.code}
+                                    </span>
+                                    {b.time && (
+                                      <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">
+                                        {b.time}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                                    {overcap ? (
+                                      <span className="rounded bg-[var(--status-red-soft)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--status-red)]">
+                                        超载
+                                      </span>
+                                    ) : planned ? (
+                                      <span className="max-w-[115px] truncate text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                        {busNames.length > 0
+                                          ? busNames.join('+')
+                                          : b.plan?.mode === 'car'
+                                            ? '专车'
+                                            : b.plan?.mode === 'self'
+                                              ? '自理'
+                                              : '已排'}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] text-[var(--text-tertiary)]">待排</span>
+                                    )}
+                                    <span className="min-w-[34px] text-right text-[12px] font-semibold text-[var(--text-primary)]">
+                                      {b.guests.length}人
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* 内联比例条（实色已排 / 斜纹待排） + 站点标签 */}
+                                <div className="flex items-center gap-2">
+                                  <div className="h-[7px] flex-1 overflow-hidden rounded-[2px] bg-[var(--bg-hover)]/80">
+                                    <div
+                                      style={{
+                                        width: `${barWidth}%`,
+                                        background: planned ? col.solid : getStripeBg(col.solid, col.soft),
+                                        borderColor: planned ? 'transparent' : col.border,
+                                      }}
+                                      className={cn('h-full rounded-[2px] transition-all', !planned && 'border')}
+                                    />
+                                  </div>
+                                  <span className="max-w-[120px] shrink-0 truncate text-[10.5px] text-[var(--text-tertiary)]">
+                                    {b.station}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* 右侧：宽敞派车工作区 */}
+              <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 md:sticky md:top-3">
+                {!selectedBlock ? (
+                  <div className="py-20 text-center text-[13px] text-[var(--text-tertiary)]">
+                    点击左侧任意航班 / 车次批次，在此直接分配车辆与带队人
+                  </div>
+                ) : (
+                  <form onSubmit={handleSavePlan} className="space-y-3.5">
+                    <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[var(--border-hairline)]">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={selectedBlock.direction === 'departure' ? 'amber' : 'blue'}>
+                            {selectedBlock.direction === 'departure' ? '送机' : '接机'}
+                          </Badge>
+                          <span className="font-mono text-[15px] font-semibold text-[var(--text-primary)]">
+                            {selectedBlock.code}
+                          </span>
+                          <span className="text-[12px] text-[var(--text-tertiary)] tabular-nums">
+                            {selectedBlock.date} {selectedBlock.time}
+                          </span>
+                          <Badge tone={isBlockPlanned(selectedBlock) ? 'green' : 'amber'}>
+                            {isBlockPlanned(selectedBlock) ? '已排车' : '待排车'}
+                          </Badge>
+                        </div>
+                        <div className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                          {selectedBlock.station} · 共 <strong className="text-[var(--text-primary)] tabular-nums">{selectedBlock.guests.length}</strong> 人
+                        </div>
+                      </div>
+                      <Button size="sm" variant="secondary" type="button" onClick={() => copyBlockWechat(selectedBlock)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>派车单</span>
+                      </Button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-medium text-[var(--text-secondary)]">接送方式</span>
+                      <SegmentedPills
+                        value={planMode}
+                        onChange={(v) => setPlanMode(v as 'bus' | 'car' | 'self')}
+                        items={[
+                          { id: 'bus', label: '大巴 / 中巴' },
+                          { id: 'car', label: '专车' },
+                          { id: 'self', label: '自理' },
+                        ]}
+                      />
+                    </div>
+
+                    {planMode !== 'self' && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="font-medium text-[var(--text-secondary)]">指派车辆</span>
+                          {selectedSeatsTotal > 0 && (
+                            <span
+                              className={cn(
+                                'tabular-nums text-[11.5px]',
+                                selectedOvercap ? 'font-semibold text-[var(--status-red)]' : 'text-[var(--text-tertiary)]',
+                              )}
+                            >
+                              座位数 {selectedSeatsTotal} / 乘车 {selectedBlock.guests.length}
+                              {selectedOvercap ? '（超载！）' : ''}
+                            </span>
+                          )}
+                        </div>
+                        {fleet.length === 0 ? (
+                          <div className="text-[12px] text-[var(--text-tertiary)]">
+                            暂无车辆，请先点右上角「车辆」添加
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {fleet.map((v) => {
+                              const picked = planBusIds.includes(v.id);
+                              return (
+                                <button
+                                  key={v.id}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() =>
+                                    setPlanBusIds((prev) =>
+                                      prev.includes(v.id) ? prev.filter((x) => x !== v.id) : [...prev, v.id],
+                                    )
+                                  }
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-1 text-[12px] transition-colors cursor-pointer',
+                                    picked
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                                      : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                                  )}
+                                >
+                                  {picked && <Check className="h-3 w-3" />}
+                                  <span>
+                                    {v.name} ({v.seats}座)
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <label className="space-y-1">
+                        <span className="text-[11.5px] text-[var(--text-secondary)]">发车 / 集合时间</span>
+                        <Input
+                          value={planDepartTime}
+                          onChange={(e) => setPlanDepartTime(e.target.value)}
+                          placeholder="如 14:30"
+                          disabled={!canEdit}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11.5px] text-[var(--text-secondary)]">接送负责人</span>
+                        <Input
+                          value={planLeader}
+                          onChange={(e) => setPlanLeader(e.target.value)}
+                          placeholder="带队同事"
+                          disabled={!canEdit}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11.5px] text-[var(--text-secondary)]">司机及联系方式</span>
+                        <Input
+                          value={planDriver}
+                          onChange={(e) => setPlanDriver(e.target.value)}
+                          placeholder="张师傅 138xxxx"
+                          disabled={!canEdit}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11.5px] text-[var(--text-secondary)]">调度备注</span>
+                        <Input
+                          value={planNote}
+                          onChange={(e) => setPlanNote(e.target.value)}
+                          placeholder="航站楼出口 / 举牌要求等"
+                          disabled={!canEdit}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--border-hairline)]">
+                      <div className="text-[11.5px] text-[var(--text-tertiary)]">
+                        乘车人名单（{selectedBlock.guests.length} 人）
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-[168px] overflow-y-auto">
+                        {selectedBlock.guests.map((g) => (
+                          <span
+                            key={g.guest_id}
+                            className="rounded-[5px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 text-[11.5px] text-[var(--text-primary)]"
+                          >
+                            {g.name}
+                            {g.dept && <span className="ml-1 text-[10.5px] text-[var(--text-tertiary)]">{g.dept}</span>}
+                          </span>
+                        ))}
+                      </div>
                     </div>
 
                     {canEdit && (
-                      <Button size="sm" variant={planned ? 'secondary' : 'primary'} onClick={() => openPlanEditor(b)}>
-                        {planned ? '调整' : '排车'}
-                      </Button>
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-hairline)]">
+                        {isBlockPlanned(selectedBlock) ? (
+                          <Button size="sm" variant="ghost" type="button" disabled={saving} onClick={handleClearPlan}>
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--status-red)]" />
+                            <span className="text-[var(--status-red)]">清除排车</span>
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-[var(--text-tertiary)]">选车后保存即同步至顶部概览条</span>
+                        )}
+                        <Button size="sm" variant="primary" type="submit" disabled={saving}>
+                          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                          <span>保存排车方案</span>
+                        </Button>
+                      </div>
                     )}
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
-                    {b.guests.map((g) => (
-                      <span
-                        key={g.guest_id}
-                        className="rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 text-[12px] text-[var(--text-primary)]"
-                      >
-                        {g.name}
-                        {g.dept ? <span className="ml-1 text-[11px] text-[var(--text-tertiary)]">{g.dept}</span> : null}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* 批次排车弹窗 */}
-      <Dialog open={Boolean(editingBlock)} onOpenChange={(open) => !open && setEditingBlock(null)}>
-        <DialogContent
-          title={`排车 · ${editingBlock?.code || ''} (${editingBlock?.guests.length || 0}人)`}
-          className="w-[min(92vw,480px)]"
-        >
-          <form onSubmit={handleSavePlan} className="p-5 space-y-4">
-            <div className="space-y-1.5">
-              <div className="text-[12px] font-medium text-[var(--text-secondary)]">接送方式</div>
-              <SegmentedPills
-                value={planMode}
-                onChange={setPlanMode}
-                items={[
-                  { id: 'bus', label: '大巴' },
-                  { id: 'car', label: '专车' },
-                  { id: 'self', label: '自行' },
-                  { id: 'host', label: '邀请人' },
-                ]}
-              />
-            </div>
-
-            {planMode === 'bus' && (
-              <div className="space-y-1.5">
-                <div className="text-[12px] font-medium text-[var(--text-secondary)]">指派车辆</div>
-                {fleet.length === 0 ? (
-                  <div className="text-[12px] text-[var(--text-tertiary)]">暂无车辆，请先点右上角「车队」添加</div>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {fleet.map((v) => {
-                      const on = planBusIds.includes(v.id);
-                      return (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() =>
-                            setPlanBusIds((prev) => (prev.includes(v.id) ? prev.filter((x) => x !== v.id) : [...prev, v.id]))
-                          }
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[12px] cursor-pointer transition-colors',
-                            on
-                              ? 'border-[var(--btn-primary-bg)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] font-medium'
-                              : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
-                          )}
-                        >
-                          {on && <Check className="h-3 w-3" />}
-                          <span>
-                            {v.name} ({v.seats || 45}座)
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  </form>
                 )}
               </div>
+            </div>
+          </div>
+        ) : (
+          /* ===== 车次排班视图 ===== */
+          <div className="space-y-2.5">
+            {filteredDispatchBlocks.length === 0 ? (
+              <div className="py-16 text-center text-[13px] text-[var(--text-tertiary)]">暂无匹配车次排班</div>
+            ) : (
+              filteredDispatchBlocks.map((b) => {
+                const planned = isBlockPlanned(b);
+                const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
+                return (
+                  <div
+                    key={b.blockId}
+                    className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={b.direction === 'departure' ? 'green' : 'blue'}>
+                          {b.direction === 'departure' ? '送机' : '接机'}
+                        </Badge>
+                        <span className="font-mono text-[13.5px] font-semibold text-[var(--text-primary)]">
+                          {b.code}
+                        </span>
+                        <span className="text-[12px] text-[var(--text-secondary)] tabular-nums">
+                          {b.date} {b.time}
+                        </span>
+                        <span className="text-[12px] text-[var(--text-tertiary)]">{b.station}</span>
+                        <Badge tone={planned ? 'green' : 'amber'}>
+                          {planned ? '已排车' : '待排车'} · {b.guests.length} 人
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="ghost" onClick={() => copyBlockWechat(b)}>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>复制</span>
+                        </Button>
+                        <Button size="sm" variant={planned ? 'secondary' : 'primary'} onClick={() => selectBlockInOverview(b)}>
+                          {planned ? '调整' : '排车'}
+                        </Button>
+                      </div>
+                    </div>
+                    {planned && (
+                      <div className="text-[12px] text-[var(--text-secondary)]">
+                        {[
+                          busNames.length ? `车辆：${busNames.join('、')}` : b.plan?.mode === 'car' ? '专车' : '自理',
+                          b.plan?.depart_time ? `发车 ${b.plan.depart_time}` : '',
+                          b.plan?.leader ? `负责人 ${b.plan.leader}` : '',
+                          b.plan?.driver ? `司机 ${b.plan.driver}` : '',
+                          b.plan?.note || '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--border-hairline)]">
+                      {b.guests.map((g) => (
+                        <span
+                          key={g.guest_id}
+                          className="rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[11.5px] text-[var(--text-primary)]"
+                        >
+                          {g.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })
             )}
+          </div>
+        )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[12px] text-[var(--text-secondary)]">发车时间</label>
-                <Input value={planDepartTime} onChange={(e) => setPlanDepartTime(e.target.value)} placeholder="如 12:00" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[12px] text-[var(--text-secondary)]">带队 / 联络人</label>
-                <Input value={planLeader} onChange={(e) => setPlanLeader(e.target.value)} placeholder="选填" />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[12px] text-[var(--text-secondary)]">备注</label>
-              <Input value={planNote} onChange={(e) => setPlanNote(e.target.value)} placeholder="集合点或特别提示" />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setEditingBlock(null)}>
-                取消
-              </Button>
-              <Button type="submit" variant="primary" disabled={saving}>
-                {saving ? '保存中…' : '保存'}
+        {/* 底部可展开的散客/明细表 */}
+        {scatterOpen && (
+          <div className="h-[360px] flex flex-col overflow-hidden rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2">
+              <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                接送人员明细表（{scatterRows.length} 人次）
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => setScatterOpen(false)}>
+                收起
               </Button>
             </div>
-          </form>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <NotionDataGrid
+                data={scatterRows}
+                columns={scatterCols}
+                getRowId={(r) => r.id}
+                globalSearch={search}
+                emptyText="暂无明细"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 缺行程排查弹窗 */}
+      <Dialog open={missingOpen} onOpenChange={setMissingOpen}>
+        <DialogContent
+          title={`缺行程排查（去程 ${model.missingArr.length} / 返程 ${model.missingDep.length}）`}
+          description="以下人员尚未填报有效日期或航班/车次（已排除自理交通），请在「行程航班」中补录。"
+          className="w-[min(92vw,600px)]"
+        >
+          <div className="grid grid-cols-1 gap-4 p-4 max-h-[65vh] overflow-y-auto sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                缺去程（{model.missingArr.length} 人）
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-hairline)]">
+                {model.missingArr.length === 0 ? (
+                  <div className="py-6 text-center text-[12px] text-[var(--text-tertiary)]">全部完整</div>
+                ) : (
+                  model.missingArr.map((g) => (
+                    <div key={g.guest_id} className="flex items-center justify-between px-2.5 py-1.5 text-[12px]">
+                      <span className="font-medium text-[var(--text-primary)]">{g.name}</span>
+                      <span className="text-[11px] text-[var(--text-tertiary)]">{g.dept || g.department || '-'}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                缺返程（{model.missingDep.length} 人）
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-hairline)]">
+                {model.missingDep.length === 0 ? (
+                  <div className="py-6 text-center text-[12px] text-[var(--text-tertiary)]">全部完整</div>
+                ) : (
+                  model.missingDep.map((g) => (
+                    <div key={g.guest_id} className="flex items-center justify-between px-2.5 py-1.5 text-[12px]">
+                      <span className="font-medium text-[var(--text-primary)]">{g.name}</span>
+                      <span className="text-[11px] text-[var(--text-tertiary)]">{g.dept || g.department || '-'}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* 车队管理弹窗 */}
       <Dialog open={fleetOpen} onOpenChange={setFleetOpen}>
         <DialogContent title="车队管理" className="w-[min(92vw,520px)]">
-          <div className="p-5 space-y-4">
-            <div className="max-h-56 overflow-y-auto divide-y divide-[var(--border-hairline)]">
-              {fleet.length === 0 ? (
-                <div className="py-6 text-center text-[12.5px] text-[var(--text-tertiary)]">尚未添加车辆</div>
-              ) : (
-                fleet.map((v) => (
-                  <div key={v.id} className="flex items-center justify-between py-2.5 text-[13px]">
-                    <div>
-                      <span className="font-medium">{v.name}</span>
+          <div className="p-4 space-y-4 max-h-[72vh] overflow-y-auto">
+            {fleet.length === 0 ? (
+              <div className="py-6 text-center text-[12.5px] text-[var(--text-tertiary)]">尚未添加车辆</div>
+            ) : (
+              <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-default)]">
+                {fleet.map((v) => (
+                  <div key={v.id} className="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
+                    <div className="min-w-0">
+                      <span className="font-medium text-[var(--text-primary)]">{v.name}</span>
                       <span className="ml-2 text-[12px] text-[var(--text-tertiary)] tabular-nums">
-                        {v.seats || 45}座 {v.driver ? `· ${v.driver}` : ''} {v.phone || ''}
+                        {v.seats}座 {v.plate ? `· ${v.plate}` : ''} {v.driver ? `· ${v.driver}` : ''}
                       </span>
                     </div>
                     {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteVehicle(v.id)}
-                        className="p-1 text-[var(--text-tertiary)] hover:text-[var(--status-red)] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <Button size="sm" variant="ghost" onClick={() => handleDeleteVehicle(v.id)}>
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--status-red)]" />
+                      </Button>
                     )}
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
 
             {canEdit && (
-              <form onSubmit={handleAddVehicle} className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
+              <form onSubmit={handleAddVehicle} className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
                 <div className="text-[12px] font-medium text-[var(--text-secondary)]">新增车辆</div>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-2 gap-2">
                   <Input value={vehName} onChange={(e) => setVehName(e.target.value)} placeholder="车辆名，如 1号大巴 *" />
-                  <Input type="number" value={vehSeats} onChange={(e) => setVehSeats(e.target.value)} placeholder="座位数" />
-                  <Input value={vehDriver} onChange={(e) => setVehDriver(e.target.value)} placeholder="司机姓名" />
-                  <Input value={vehPhone} onChange={(e) => setVehPhone(e.target.value)} placeholder="联系电话" />
+                  <Input type="number" min={1} value={vehSeats} onChange={(e) => setVehSeats(e.target.value)} placeholder="座位数" />
+                  <Input value={vehPlate} onChange={(e) => setVehPlate(e.target.value)} placeholder="车牌号（选填）" />
+                  <Input value={vehDriver} onChange={(e) => setVehDriver(e.target.value)} placeholder="司机与电话（选填）" />
                 </div>
                 <div className="flex justify-end">
                   <Button type="submit" size="sm" variant="primary" disabled={!vehName.trim()}>
                     <Plus className="h-3.5 w-3.5" />
-                    <span>添加</span>
+                    <span>添加车辆</span>
                   </Button>
                 </div>
               </form>
@@ -508,6 +1316,17 @@ export function TransfersView({
           </div>
         </DialogContent>
       </Dialog>
+
+      <ImportSheetDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        projectId={projectId}
+        module="transfers"
+        onImported={() => {
+          qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+          qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+        }}
+      />
     </div>
   );
 }

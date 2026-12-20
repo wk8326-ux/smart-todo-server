@@ -287,8 +287,8 @@ body,
   to { opacity: 1; }
 }
 @keyframes notion-zoom-in {
-  from { opacity: 0; transform: translate(-50%, -48%) scale(0.98); }
-  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
 }
 @keyframes notion-pop-in {
   from { opacity: 0; transform: translateY(-3px) scale(0.98); }
@@ -317,19 +317,21 @@ body,
 }
 .rooms-cq-grid {
   display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
 }
 @container (max-width: 520px) {
   .rooms-cq-grid {
-    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
   }
 }
 @container (min-width: 1120px) {
   .rooms-cq-grid {
-    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   }
 }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
 /* cmdk 命令式快速选人面板样式 */
 [cmdk-root] {

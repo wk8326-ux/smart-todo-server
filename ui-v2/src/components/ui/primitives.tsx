@@ -353,6 +353,49 @@ export function Tooltip({
 }
 
 /* ========== GPT 风格无框药丸分段切换 ========== */
+export function UnderlineTabs<T extends string>({
+  value,
+  onChange,
+  items,
+  className,
+}: {
+  value: T;
+  onChange: (next: T) => void;
+  items: Array<{ id: T; label: string; count?: number; icon?: React.ReactNode }>;
+  className?: string;
+}) {
+  return (
+    <div className={cn('inline-flex items-center gap-4', className)} role="tablist">
+      {items.map((it) => {
+        const active = it.id === value;
+        return (
+          <button
+            key={it.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(it.id)}
+            className={cn(
+              'relative inline-flex items-center gap-1.5 py-1 text-[13px] transition-colors cursor-pointer select-none',
+              active
+                ? 'font-semibold text-[var(--text-primary)] after:absolute after:inset-x-0 after:-bottom-[5px] after:h-[2px] after:rounded-full after:bg-[var(--text-primary)]'
+                : 'text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]',
+            )}
+          >
+            {it.icon}
+            <span>{it.label}</span>
+            {typeof it.count === 'number' && (
+              <span className={cn('text-[11px] tabular-nums', active ? 'opacity-80' : 'opacity-60')}>
+                {it.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function SegmentedPills<T extends string>({
   value,
   onChange,

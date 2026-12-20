@@ -20,6 +20,7 @@ import {
   Plus,
   Settings,
   Sparkles,
+  StickyNote,
   Sun,
   Table2,
   Trash2,
@@ -43,6 +44,7 @@ import {
 
 export type ActiveViewState =
   | { kind: 'chat' }
+  | { kind: 'todo' }
   | { kind: 'project_page'; projectId: string; page: ProjectSubPage };
 
 interface SidebarProps {
@@ -58,6 +60,8 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
   onToggleTheme: () => void;
+  todoCount?: number;
+  onSelectTodo: () => void;
   onSelectProjectPage: (projectId: string, page: ProjectSubPage) => void;
   onSelectThread: (thread: ChatThread) => void;
   onStartNewChat: (scope: 'project' | 'ephemeral', projectId?: string) => void;
@@ -70,6 +74,19 @@ interface SidebarProps {
 }
 
 const EXPANDED_PROJ_KEY = 'zywoo_v2_expanded_projects';
+
+function canViewProjectPage(session: AuthSession, page: ProjectSubPage): boolean {
+  if (session.is_admin && !session.account?.allowed_hotels?.length) return true;
+  const p = session.account?.permissions || {};
+  if (page === 'dashboard') return (p.overview || 'read') !== 'none';
+  if (page === 'master') return (p.master || 'none') !== 'none';
+  if (page === 'trips') return (p.trips || 'none') !== 'none';
+  if (page === 'rooms') return (p.rooms || 'none') !== 'none';
+  if (page === 'transfers') return (p.transfers || 'none') !== 'none';
+  if (page === 'meals') return (p.meals || 'none') !== 'none';
+  if (page === 'collab') return true;
+  return true;
+}
 
 const PROJECT_PAGES: Array<{ id: ProjectSubPage; label: string; icon: React.ReactNode }> = [
   { id: 'dashboard', label: '态势总览', icon: <LayoutDashboard className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
@@ -104,6 +121,8 @@ export function Sidebar({
   onToggleCollapse,
   onCloseMobile,
   onToggleTheme,
+  todoCount = 0,
+  onSelectTodo,
   onSelectProjectPage,
   onSelectThread,
   onStartNewChat,
@@ -371,7 +390,7 @@ export function Sidebar({
                     {isOpen && (
                       <div className="mt-0.5 space-y-0.5">
                         {/* 核心业务子页面 */}
-                        {PROJECT_PAGES.map((pg) => {
+                        {PROJECT_PAGES.filter((pg) => canViewProjectPage(session, pg.id)).map((pg) => {
                           const isPgActive =
                             activeView.kind === 'project_page' &&
                             activeView.projectId === proj.id &&
@@ -400,7 +419,7 @@ export function Sidebar({
                         {/* 项目 AI 会话分组 */}
                         <div className="pt-1.5">
                           <div className="flex items-center justify-between pl-7 pr-2 pb-0.5">
-                            <span className="text-[11px] font-medium text-[var(--text-tertiary)]">AI 会话</span>
+                            <span className="text-[11px] font-medium text-[var(--text-tertiary)]">项目会话</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -448,25 +467,38 @@ export function Sidebar({
             <div className="space-y-0.5">{ephemeralThreads.map((t) => renderThreadRow(t, false))}</div>
           )}
         </div>
+
+        {/* 载物随笔（与项目空间、临时会话平级） */}
+        {session.is_admin && (
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTodo();
+                onCloseMobile();
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-[13px] transition-colors cursor-pointer',
+                activeView.kind === 'todo'
+                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <StickyNote className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                <span>载物随笔</span>
+              </span>
+              {todoCount > 0 && (
+                <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">{todoCount}</span>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* 底部账号与设置条 */}
-      <div className="shrink-0 border-t border-[var(--border-hairline)] p-2 space-y-0.5">
-        {session.is_admin && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenSettings();
-              onCloseMobile();
-            }}
-            className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span>工作台设置</span>
-          </button>
-        )}
-
-        <div className="flex items-center justify-between gap-1 px-1.5 pt-1">
+      {/* 底部账号与快捷图标条 */}
+      <div className="shrink-0 border-t border-[var(--border-hairline)] p-2">
+        <div className="flex items-center justify-between gap-1 px-1">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -499,16 +531,33 @@ export function Sidebar({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <Tooltip content={theme === 'light' ? '切换深色外观' : '切换浅色外观'} side="top">
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label="切换主题"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-            </button>
-          </Tooltip>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {session.is_admin && (
+              <Tooltip content="工作台设置" side="top">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSettings();
+                    onCloseMobile();
+                  }}
+                  aria-label="工作台设置"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip content={theme === 'light' ? '切换深色外观' : '切换浅色外观'} side="top">
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label="切换主题"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                {theme === 'light' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+              </button>
+            </Tooltip>
+          </div>
         </div>
       </div>
 

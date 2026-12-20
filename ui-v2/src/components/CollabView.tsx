@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Ban,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronRight,
   GitPullRequest,
   Loader2,
   Plus,
-  RefreshCw,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import {
@@ -14,13 +17,17 @@ import {
   createCollabRequest,
   decideCollabRequest,
   followupBusinessPlan,
+  forceCloseBusinessPlan,
   listCollabRequests,
+  previewBusinessPlan,
   reviewBusinessPlan,
+  rollbackBusinessPlan,
   type AuthSession,
+  type BusinessPlanPreview,
   type CollabRequestItem,
 } from '../lib/api';
 import { cn, formatShortTime } from '../lib/utils';
-import { Badge, Button, Dialog, DialogContent, Input, SegmentedPills, useToast } from './ui/primitives';
+import { Badge, Button, Dialog, DialogContent, Input, UnderlineTabs, useToast } from './ui/primitives';
 
 const MOD_LABELS: Record<string, string> = {
   master: '汇总表',
@@ -57,6 +64,77 @@ export function CollabView({
   const [selectedMods, setSelectedMods] = React.useState<string[]>(['trips', 'transfers', 'rooms', 'meals']);
   const [busyId, setBusyId] = React.useState('');
   const [approvingAll, setApprovingAll] = React.useState(false);
+  const [previews, setPreviews] = React.useState<
+    Record<string, { open: boolean; loading: boolean; data: BusinessPlanPreview | null; error: string }>
+  >({});
+
+  const togglePreview = async (planId: string) => {
+    const cur = previews[planId];
+    if (cur?.open) {
+      setPreviews((prev) => ({ ...prev, [planId]: { ...cur, open: false } }));
+      return;
+    }
+    if (cur?.data) {
+      setPreviews((prev) => ({ ...prev, [planId]: { ...cur, open: true } }));
+      return;
+    }
+    setPreviews((prev) => ({
+      ...prev,
+      [planId]: { open: true, loading: true, data: null, error: '' },
+    }));
+    try {
+      const res = await previewBusinessPlan(projectId, planId);
+      if (res.error) {
+        setPreviews((prev) => ({
+          ...prev,
+          [planId]: { open: true, loading: false, data: null, error: res.error || '加载明细失败' },
+        }));
+      } else {
+        setPreviews((prev) => ({
+          ...prev,
+          [planId]: { open: true, loading: false, data: res.preview || null, error: '' },
+        }));
+      }
+    } catch (err) {
+      setPreviews((prev) => ({
+        ...prev,
+        [planId]: {
+          open: true,
+          loading: false,
+          data: null,
+          error: err instanceof Error ? err.message : '网络异常',
+        },
+      }));
+    }
+  };
+
+  const handleRollbackPlan = async (planId: string) => {
+    setBusyId(planId);
+    try {
+      const res = await rollbackBusinessPlan({ project_id: projectId, plan_id: planId });
+      const rs = res.rollback_summary || {};
+      const skipMsg = (rs.skipped_dirty_count || 0) > 0 ? `（跳过被他人修改 ${rs.skipped_dirty_count} 人）` : '';
+      toast(`已撤销回滚 ${rs.restored_count || 0} 人${skipMsg}`, 'success');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '回滚失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleForceClose = async (planId: string) => {
+    setBusyId(planId);
+    try {
+      await forceCloseBusinessPlan({ project_id: projectId, plan_id: planId });
+      toast('已强制关闭该变更计划', 'success');
+      refreshAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '强制关闭失败', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
   const [creating, setCreating] = React.useState(false);
 
   const reqQuery = useQuery({
@@ -210,27 +288,120 @@ export function CollabView({
           </p>
         )}
 
-        {/* 结构化 PLAN 审批操作 */}
-        {isPlan && item.status === 'pending' && session.is_admin && (
-          <div className="flex items-center gap-2 pt-1">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busyId === cid}
-              onClick={() => handleReviewPlan(cid, 'approve')}
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>通过并落库</span>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busyId === cid}
-              onClick={() => handleReviewPlan(cid, 'reject')}
-            >
-              <X className="h-3.5 w-3.5" />
-              <span>驳回</span>
-            </Button>
+        {/* 结构化 PLAN 审批 / 预览 / 回滚 / 强制关闭 */}
+        {isPlan && (
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              {cid && (
+                <Button size="sm" variant="secondary" onClick={() => togglePreview(cid)}>
+                  {previews[cid]?.open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  <span>{previews[cid]?.open ? '收起明细' : '查看明细'}</span>
+                </Button>
+              )}
+
+              {item.status === 'pending' && session.is_admin && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busyId === cid}
+                    onClick={() => handleReviewPlan(cid, 'approve')}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>通过并落库</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyId === cid}
+                    onClick={() => handleReviewPlan(cid, 'reject')}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>驳回</span>
+                  </Button>
+                </>
+              )}
+
+              {session.is_admin && (item.status === 'applied' || item.status === 'executed' || item.status === 'approved' || item.status === 'needs_followup') && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={busyId === cid}
+                  onClick={() => handleRollbackPlan(cid)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>撤销回滚</span>
+                </Button>
+              )}
+
+              {session.is_admin && (item.status === 'pending' || item.status === 'needs_followup') && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busyId === cid}
+                  onClick={() => handleForceClose(cid)}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  <span>强制关闭</span>
+                </Button>
+              )}
+            </div>
+
+            {previews[cid]?.open && (
+              <div className="rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-2.5 space-y-2 text-[12px]">
+                {previews[cid].loading ? (
+                  <div className="flex items-center gap-1.5 text-[var(--text-tertiary)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>正在加载变更明细…</span>
+                  </div>
+                ) : previews[cid].error ? (
+                  <div className="text-[var(--status-red)]">{previews[cid].error}</div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--text-secondary)]">
+                      <span>
+                        共 <strong className="text-[var(--text-primary)]">{Number(previews[cid].data?.total || 0)}</strong> 人
+                      </span>
+                      {(previews[cid].data?.overwrite_count || 0) > 0 ? (
+                        <span className="font-medium text-[var(--status-amber)]">
+                          覆盖已有非空字段：{previews[cid].data?.overwrite_count} 人
+                        </span>
+                      ) : (
+                        <span>无覆盖冲突</span>
+                      )}
+                    </div>
+                    <div className="max-h-[220px] space-y-1.5 overflow-y-auto">
+                      {(previews[cid].data?.items || []).slice(0, 20).map((it, i) => (
+                        <div
+                          key={`${it.name || i}-${i}`}
+                          className="flex flex-wrap items-baseline gap-1.5 rounded-[6px] bg-[var(--bg-base)] px-2.5 py-1.5"
+                        >
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {it.name || ''}
+                            {it.is_new && <Badge tone="green" className="ml-1">新增</Badge>}
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {(it.changes || []).map((ch, ci) => (
+                              <span
+                                key={`${ch.field}-${ci}`}
+                                className={cn(
+                                  'rounded px-1.5 py-0.5 text-[11px]',
+                                  ch.is_overwrite
+                                    ? 'bg-[var(--status-amber-soft)] text-[var(--status-amber)]'
+                                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]',
+                                )}
+                              >
+                                {ch.field}: {ch.before ? `${String(ch.before)} → ` : ''}{String(ch.after ?? '')}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -301,8 +472,8 @@ export function CollabView({
 
   return (
     <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
-        <SegmentedPills
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2">
+        <UnderlineTabs
           value={tab}
           onChange={setTab}
           items={[
@@ -312,9 +483,6 @@ export function CollabView({
         />
 
         <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="ghost" onClick={() => reqQuery.refetch()} disabled={reqQuery.isFetching}>
-            <RefreshCw className={cn('h-3.5 w-3.5', reqQuery.isFetching && 'animate-spin')} />
-          </Button>
           {session.is_admin && todoReqs.length > 0 && (
             <Button size="sm" variant="secondary" disabled={approvingAll} onClick={handleApproveAll}>
               {approvingAll ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCheck className="h-3.5 w-3.5" />}

@@ -17,6 +17,8 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Undo2,
+  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -31,12 +33,14 @@ import type {
 } from '../lib/api';
 import {
   downloadTraceUrl,
+  optimizeChatPrompt,
   retryRewindMessage,
   sendChatStream,
   uploadStageFile,
 } from '../lib/api';
 import { renderSafeMarkdown } from '../lib/markdown';
 import { cn, copyToClipboard, formatShortTime, getEffortLabel, getToolLabel } from '../lib/utils';
+import { ChatPlanCards, splitChatToolCards } from './ChatPlanCards';
 import { Badge, Button, NotionSelect, Tooltip, useToast } from './ui/primitives';
 
 interface ChatWorkspaceProps {
@@ -61,6 +65,7 @@ interface ChatWorkspaceProps {
   onThreadCreatedOrUpdated: (thread: ChatThread) => void;
   onMessagesChanged: (threadId: string) => void;
   onProjectDataMutated?: (projectId: string) => void;
+  onOpenCollab?: (projectId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -282,6 +287,7 @@ export function ChatWorkspace({
   onThreadCreatedOrUpdated,
   onMessagesChanged,
   onProjectDataMutated,
+  onOpenCollab,
   onOpenSettings,
 }: ChatWorkspaceProps) {
   const { toast } = useToast();
@@ -311,6 +317,8 @@ export function ChatWorkspace({
   const [liveTools, setLiveTools] = React.useState<LiveToolItem[]>([]);
   const [copiedMsgId, setCopiedMsgId] = React.useState<string>('');
   const [composerFocused, setComposerFocused] = React.useState(false);
+  const [polishing, setPolishing] = React.useState(false);
+  const [lastRawDraft, setLastRawDraft] = React.useState('');
 
   const abortRef = React.useRef<AbortController | null>(null);
   const composingRef = React.useRef(false);
@@ -577,6 +585,42 @@ export function ChatWorkspace({
       setStreamText('');
       setLiveTools([]);
     }
+  };
+
+  const handlePolish = async () => {
+    const raw = input.trim();
+    if (!raw || polishing || streaming) return;
+    setPolishing(true);
+    try {
+      const pid = activeThread
+        ? activeThread.scope === 'project'
+          ? activeThread.project_id
+          : ''
+        : draftScope.scope === 'project'
+          ? draftScope.projectId
+          : '';
+      const proj = pid ? projects.find((x) => x.id === pid) : null;
+      const contextHint = proj ? `当前处于项目「${proj.title}」协同工作台对话` : '当前处于通用临时对话';
+      const res = await optimizeChatPrompt(raw, contextHint);
+      if (!res.ok || !res.optimized) {
+        toast(res.error || '提示词润色失败', 'error');
+        return;
+      }
+      setLastRawDraft(raw);
+      setInput(String(res.optimized).trim());
+      toast('已润色提示词，可随时点「撤回润色」还原', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '润色请求异常', 'error');
+    } finally {
+      setPolishing(false);
+    }
+  };
+
+  const handleUndoPolish = () => {
+    if (!lastRawDraft) return;
+    setInput(lastRawDraft);
+    setLastRawDraft('');
+    toast('已还原润色前文本', 'neutral');
   };
 
   const handleStop = () => {
@@ -917,9 +961,46 @@ export function ChatWorkspace({
                         </div>
                       )}
 
-                      {msg.tool_calls && msg.tool_calls.length > 0 && (
-                        <ToolCallsFold toolCalls={msg.tool_calls} />
-                      )}
+                      {msg.tool_calls && msg.tool_calls.length > 0 && (() => {
+                        const { primaryCards, foldedTools } = splitChatToolCards(msg.tool_calls);
+                        const effPid =
+                          activeThread?.scope === 'project'
+                            ? activeThread.project_id
+                            : draftScope.scope === 'project'
+                              ? draftScope.projectId
+                              : '';
+                        const receiptStatuses: Record<string, string> = {};
+                        for (const m of messages) {
+                          const txt = String(m.content || '');
+                          if (!txt.includes('[系统回执]')) continue;
+                          const matches = txt.match(/bp_[a-zA-Z0-9_]+/g);
+                          if (!matches) continue;
+                          const stVal = /撤销|回滚/.test(txt)
+                            ? 'rolled_back'
+                            : /驳回/.test(txt)
+                              ? 'rejected'
+                              : /确认|执行|落库/.test(txt)
+                                ? 'applied'
+                                : '';
+                          if (stVal) {
+                            for (const id of matches) receiptStatuses[id] = stVal;
+                          }
+                        }
+                        return (
+                          <>
+                            <ChatPlanCards
+                              cards={primaryCards}
+                              projectId={effPid}
+                              threadId={activeThread?.thread_id || ''}
+                              resolvedPlanStatuses={receiptStatuses}
+                              onOpenCollab={onOpenCollab}
+                              onProjectDataMutated={onProjectDataMutated}
+                              onMessagesChanged={onMessagesChanged}
+                            />
+                            {foldedTools.length > 0 && <ToolCallsFold toolCalls={foldedTools} />}
+                          </>
+                        );
+                      })()}
 
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-tertiary)]">
                         {msg.model && <span className="font-mono max-w-[160px] truncate">{msg.model}</span>}
@@ -1164,6 +1245,35 @@ export function ChatWorkspace({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
+                {!streaming && lastRawDraft && (
+                  <Tooltip content="还原润色前的原始文本" side="top">
+                    <button
+                      type="button"
+                      onClick={handleUndoPolish}
+                      className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      {!drawerMode && <span>撤回润色</span>}
+                    </button>
+                  </Tooltip>
+                )}
+                {!streaming && input.trim().length > 0 && (
+                  <Tooltip content="AI 润色当前输入提示词" side="top">
+                    <button
+                      type="button"
+                      disabled={polishing}
+                      onClick={handlePolish}
+                      className="inline-flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      {polishing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3.5 w-3.5" />
+                      )}
+                      {!drawerMode && <span>{polishing ? '润色中…' : '润色'}</span>}
+                    </button>
+                  </Tooltip>
+                )}
                 {streaming ? (
                   <button
                     type="button"
