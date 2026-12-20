@@ -133,6 +133,7 @@ function WorkbenchApp({
   // 右侧同屏抽屉按项目记忆独立会话 + 当前左侧画面实时上下文
   const [drawerThreadByProject, setDrawerThreadByProject] = React.useState<Record<string, string>>({});
   const [activeUiContext, setActiveUiContext] = React.useState('');
+  const [navFilterHint, setNavFilterHint] = React.useState<{ page: ProjectSubPage; filter?: 'conflict'; ts: number } | null>(null);
 
   const setActiveView = React.useCallback((next: ActiveViewState) => {
     setActiveViewState(next);
@@ -508,7 +509,10 @@ function WorkbenchApp({
                   {activeView.page === 'dashboard' && (
                     <DashboardView
                       projectId={activeView.projectId}
-                      onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
+                      onNavigatePage={(pg, opts) => {
+                        setNavFilterHint(opts?.filter ? { page: pg, filter: opts.filter, ts: Date.now() } : null);
+                        setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg });
+                      }}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}
@@ -530,6 +534,7 @@ function WorkbenchApp({
                     <RoomsView
                       projectId={activeView.projectId}
                       session={authQuery.data}
+                      initialFocusFilter={navFilterHint?.page === 'rooms' ? navFilterHint.filter : undefined}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}
@@ -537,6 +542,7 @@ function WorkbenchApp({
                     <TransfersView
                       projectId={activeView.projectId}
                       session={authQuery.data}
+                      initialFilter={navFilterHint?.page === 'transfers' ? navFilterHint.filter : undefined}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}

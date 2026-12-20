@@ -36,6 +36,7 @@ import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
   logisticsMealAction,
+  type MealActionName,
   type AuthSession,
   type GuestRecord,
   type MealTableRecord,
@@ -823,7 +824,7 @@ export function MealsView({
     );
   }, [onUiContextChange, board, activeDate, activeSlot, days.length, slotTables.length, presentGuests.length, seatedIds.size]);
 
-  const runAction = async (action: string, payload: Record<string, unknown>, okMsg: string) => {
+  const runAction = async (action: MealActionName, payload: Record<string, unknown>, okMsg: string) => {
     setBusy(true);
     try {
       await logisticsMealAction(projectId, action, payload);

@@ -621,9 +621,28 @@ export async function syncTripsFromMaster(projectId: string): Promise<Record<str
   return callAppTool('app_sync_trips_from_master', { task_id: projectId });
 }
 
+export type RoomActionName =
+  | 'undo' | 'swap_guests' | 'set_room_pref' | 'place_guest' | 'remove_slot'
+  | 'remove_guest_from_all' | 'batch_set_lock' | 'batch_checkin' | 'batch_delete'
+  | 'toggle_lock' | 'toggle_checkin' | 'add_placeholder' | 'extra_bed' | 'reduce_bed'
+  | 'rename_room' | 'add_one_room' | 'delete_room' | 'clear_unlocked'
+  | 'assign_guests_hotel' | 'transfer_guest_hotel' | 'rough_assign' | 'repack_room_type'
+  | 'place_guest_stay' | 'update_stay_dates' | 'split_stay' | 'remove_stay'
+  | 'align_stay_to_trip' | 'toggle_stay_day_checkin' | 'resolve_stay_conflict'
+  | 'close_day' | 'reopen_day';
+
+export type TransferActionName =
+  | 'save_fleet' | 'add_vehicle' | 'update_vehicle' | 'delete_vehicle'
+  | 'save_block_plan' | 'set_guest_override' | 'batch_guest_override';
+
+export type MealActionName =
+  | 'save_calendar_day' | 'auto_assign' | 'add_table' | 'update_table'
+  | 'delete_table' | 'clean_empty_tables' | 'swap_tables' | 'add_external_guests'
+  | 'delete_external_guests' | 'save_presets' | 'move_guest' | 'toggle_guest_vip';
+
 export async function logisticsRoomAction(
   projectId: string,
-  action: string,
+  action: RoomActionName,
   payload: Record<string, unknown> = {},
 ): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
   return callAppTool('app_logistics_room_action', { task_id: projectId, action, payload });
@@ -631,7 +650,7 @@ export async function logisticsRoomAction(
 
 export async function logisticsTransferAction(
   projectId: string,
-  action: string,
+  action: TransferActionName,
   payload: Record<string, unknown> = {},
 ): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
   return callAppTool('app_logistics_transfer_action', { task_id: projectId, action, payload });
@@ -639,7 +658,7 @@ export async function logisticsTransferAction(
 
 export async function logisticsMealAction(
   projectId: string,
-  action: string,
+  action: MealActionName,
   payload: Record<string, unknown> = {},
 ): Promise<{ logistics_board?: LogisticsBoard; [key: string]: unknown }> {
   return callAppTool('app_logistics_meal_action', { task_id: projectId, action, payload });

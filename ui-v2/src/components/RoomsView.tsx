@@ -50,6 +50,7 @@ import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
   logisticsRoomAction,
+  type RoomActionName,
   type AuthSession,
   type GuestRecord,
   type HotelConfig,
@@ -508,7 +509,7 @@ function HighDensityRoomCard({
   canEdit: boolean;
   onPickGuest: () => void;
   onRenameRoom: (nextNo: string) => void;
-  onRoomOp: (op: string, extra?: Record<string, unknown>) => void;
+  onRoomOp: (op: RoomActionName, extra?: Record<string, unknown>) => void;
   onRemoveStay: (stayId: string, guestId: string) => void;
   onOpenStayModal: (stay: RoomStayRecord) => void;
   onOpenPref: (guest: GuestRecord) => void;
@@ -1191,10 +1192,12 @@ function InteractiveGanttBoard({
 export function RoomsView({
   projectId,
   session,
+  initialFocusFilter,
   onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  initialFocusFilter?: 'all' | 'conflict';
   onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
@@ -1211,7 +1214,10 @@ export function RoomsView({
   const [roleFilter, setRoleFilter] = React.useState<'all' | 'client' | 'staff'>('all');
   const [deptFilters, setDeptFilters] = React.useState<string[]>([]);
   // 房间聚焦快筛
-  const [focusFilter, setFocusFilter] = React.useState<'all' | 'conflict' | 'arriving' | 'departing' | 'empty' | 'unconfirmed' | 'never_used'>('all');
+  const [focusFilter, setFocusFilter] = React.useState<'all' | 'conflict' | 'arriving' | 'departing' | 'empty' | 'unconfirmed' | 'never_used'>(initialFocusFilter || 'all');
+  React.useEffect(() => {
+    if (initialFocusFilter) setFocusFilter(initialFocusFilter);
+  }, [initialFocusFilter]);
   const [hideEmptyToday, setHideEmptyToday] = React.useState(false);
   const [confirmCleanUnused, setConfirmCleanUnused] = React.useState(false);
   const [confirmClearAll, setConfirmClearAll] = React.useState(false);
@@ -1706,7 +1712,7 @@ export function RoomsView({
     }
   };
 
-  const runAction = async (action: string, payload: Record<string, unknown>, okMsg: string) => {
+  const runAction = async (action: RoomActionName, payload: Record<string, unknown>, okMsg: string) => {
     setBusyAction(action);
     try {
       await logisticsRoomAction(projectId, action, payload);
@@ -2769,7 +2775,7 @@ export function RoomsView({
                                   runAction('rename_room', { room_id: rm.room_id, room_no: nextNo }, `已改房号为 ${nextNo}`)
                                 }
                                 onRoomOp={(op, extra) =>
-                                  runAction(op, { room_id: rm.room_id, ...(extra || {}) }, '已更新房间状态')
+                                  runAction(op as RoomActionName, { room_id: rm.room_id, ...(extra || {}) }, '已更新房间状态')
                                 }
                                 onRemoveStay={(stayId, guestId) =>
                                   stayId

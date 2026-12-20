@@ -205,7 +205,8 @@ def enrich_dashboard(payload, board, is_vip, is_staff):
                 continue
             z = _minutes(other['depart_time'] or other['time'])
             if (a is None or z is None) or abs(a-z)<=90:
-                if other['station']==point['station'] and other['direction']==point['direction']:
+                same_flight = point['code'] not in ('', '未填车次') and other['code'] == point['code']
+                if other['direction']==point['direction'] and (other['station']==point['station'] or same_flight):
                     pooled += other['riders']
                 else:
                     collision = True
@@ -218,7 +219,7 @@ def enrich_dashboard(payload, board, is_vip, is_staff):
              scatter_people_count=sum(p['riders'] for p in points if not p['assigned'] and p['riders']<6))
     conflicts = [{k:c.get(k,'') for k in ('id','module','target_id','desc')} for c in b.get('conflicts',[]) if isinstance(c,dict)]
     conflicts.extend({'id':'tf_wave:'+p['id'],'module':'transfers','target_id':p['id'],
-                      'desc':f"{p['date']} {p['code']}：" + ('车辆超载' if p['overcapacity'] else '') + (' / 车辆时段冲突' if p['schedule_conflict'] else '')} for p in points if p['status']=='conflict')
+                      'desc':f"{p['date']} {p['code']}：" + ' / '.join(x for x in ('车辆超载' if p['overcapacity'] else '', '车辆时段冲突' if p['schedule_conflict'] else '') if x)} for p in points if p['status']=='conflict')
     payload['conflict_details'] = list({(c['module'],c['id'] or c['desc']):c for c in conflicts}.values())
     # Preserve legacy summaries for internal callers without conflict records. The
     # HTTP permission filter always counts the authorized detail records.

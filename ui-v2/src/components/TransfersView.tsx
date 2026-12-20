@@ -15,6 +15,7 @@ import {
 import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
+  getProjectDashboard,
   logisticsTransferAction,
   type AuthSession,
   type GuestRecord,
@@ -88,8 +89,112 @@ function fmtWeekday(ymd: string): string {
   return Number.isNaN(d.getTime()) ? '' : WEEKDAYS[d.getDay()];
 }
 
-function isSelfTravelText(raw: string): boolean {
-  return /^(自理|自驾|自行|本地|无需接送|不需接送|打车|地铁)/.test(raw.trim());
+function addDaysIso(ymd: string, delta: number): string {
+  if (!ymd || !delta) return ymd;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd).trim());
+  if (!m) return ymd;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(delta)));
+  return d.toISOString().slice(0, 10);
+}
+
+function extractLegDayOffset(timeSeg: string): number {
+  const s = String(timeSeg || '').trim();
+  if (!s) return 0;
+  const explicit = /\(\+(\d+)\)|(?<![0-9:])\+(\d+)\b/.exec(s);
+  if (explicit) {
+    const v = parseInt(explicit[1] || explicit[2] || '0', 10);
+    if (v >= 0 && v <= 7) return v;
+  }
+  const matches = Array.from(s.matchAll(/(\d{1,2})[:：](\d{2})/g));
+  if (matches.length >= 2) {
+    const dM = parseInt(matches[0][1], 10) * 60 + parseInt(matches[0][2], 10);
+    const aM = parseInt(matches[matches.length - 1][1], 10) * 60 + parseInt(matches[matches.length - 1][2], 10);
+    if (aM < dM) return 1;
+  }
+  return 0;
+}
+
+const SELF_TRAVEL_RE = /^(自理|自驾|自行前往|自行到达|自行返程|自行返回|自行安排|自行打车|包车|拼车|顺风车|大巴|长途车|客车|汽车|班车|当地|本地|同城|市内|不用接|无需接|不用送|无需送|免接送|打车|地铁)/;
+function isSelfTravelCode(rawNo: string): boolean {
+  return SELF_TRAVEL_RE.test(String(rawNo || '').trim());
+}
+
+function resolvePrimaryTransferLeg(
+  tr: {
+    direction?: string;
+    trip_date?: string;
+    transport_no?: string;
+    trip_time?: string;
+    eta?: string;
+    route?: string;
+    terminal?: string;
+    remark?: string;
+    legs?: Array<{ code?: string; date?: string; is_primary?: boolean }>;
+  },
+  fallbackDir: 'arrival' | 'departure',
+) {
+  const direction: 'arrival' | 'departure' = tr?.direction === 'departure' ? 'departure' : fallbackDir;
+  let day = String(tr?.trip_date || '').trim().slice(0, 10);
+  const rawNo = String(tr?.transport_no || '').trim().toUpperCase();
+  const legs = Array.isArray(tr?.legs) ? tr.legs : [];
+
+  let code = rawNo;
+  const rawSegs = rawNo ? rawNo.split(/[/、,，]+/).map((x) => x.trim()).filter(Boolean) : [];
+  const legCodes = legs.map((lg) => String(lg?.code || '').trim().toUpperCase()).filter(Boolean);
+  const legsAligned =
+    legs.length > 0 &&
+    rawSegs.length > 0 &&
+    legCodes.length === rawSegs.length &&
+    legCodes.every((c, idx) => c === rawSegs[idx]);
+  if (legsAligned) {
+    const prim = legs.find((lg) => lg?.is_primary) || (direction === 'departure' ? legs[0] : legs[legs.length - 1]);
+    if (prim?.code) code = String(prim.code).trim().toUpperCase();
+    if (prim?.date) day = String(prim.date).trim().slice(0, 10);
+  } else if (rawSegs.length > 1) {
+    code = direction === 'departure' ? rawSegs[0] : rawSegs[rawSegs.length - 1];
+  }
+
+  const rawTime = String(tr?.trip_time || tr?.eta || '').trim();
+  let effTime = '';
+  if (rawTime) {
+    const tSegs = rawTime.split(/[/；;]+/).map((x) => x.trim()).filter(Boolean);
+    const pickSeg = tSegs.length ? (direction === 'departure' ? tSegs[0] : tSegs[tSegs.length - 1]) : rawTime;
+    const matches = Array.from(pickSeg.matchAll(/(\d{1,2})[:：](\d{2})/g));
+    if (matches.length > 0) {
+      const m = direction === 'departure' ? matches[0] : matches[matches.length - 1];
+      effTime = `${String(parseInt(m[1], 10)).padStart(2, '0')}:${m[2]}`;
+    } else {
+      effTime = pickSeg;
+    }
+    if (direction === 'arrival' && day) {
+      const off = extractLegDayOffset(pickSeg);
+      if (off > 0) day = addDaysIso(day, off);
+    }
+  }
+
+  const route = String(tr?.route || '').trim();
+  const term = String(tr?.terminal || '').trim();
+  let station = '';
+  if (route) {
+    const rSegs = route.split(/[/；;]+/).map((x) => x.trim()).filter(Boolean);
+    const pickR = rSegs.length ? (direction === 'departure' ? rSegs[0] : rSegs[rSegs.length - 1]) : route;
+    const parts = pickR.split(/[-—–→>至到]+/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      station = (direction === 'departure' ? parts[0] : parts[parts.length - 1]).slice(0, 18);
+    } else if (parts.length === 1) {
+      station = parts[0].slice(0, 18);
+    }
+  }
+  if (!station && term) station = term.slice(0, 18);
+  const isSelfTravel = isSelfTravelCode(rawNo) || isSelfTravelCode(String(tr?.remark || ''));
+  if (!station) {
+    if (isSelfTravel) station = '自行安排';
+    else if (/^(?:[GDCZK]\d+|[TVNYSL]\d{2,})/.test(code)) station = '高铁/火车站';
+    else if (code) station = '机场';
+    else station = '待定站点';
+  }
+
+  return { day, direction, code: code || '未填车次', effTime, station, isSelfTravel };
 }
 
 function buildAllBlocks(board: LogisticsBoard | undefined): {
@@ -123,33 +228,59 @@ function buildAllBlocks(board: LogisticsBoard | undefined): {
     const tMap = dir === 'departure' ? depTripMap : arrTripMap;
     for (const g of guests) {
       const tr = tMap.get(g.guest_id);
-      const date = String(tr?.trip_date || (dir === 'departure' ? g.dep_date : g.arr_date) || '').trim().slice(0, 10);
-      const code = String(tr?.transport_no || (dir === 'departure' ? g.dep_flight : g.arr_flight) || '').trim();
-      const time = String(tr?.trip_time || tr?.eta || (dir === 'departure' ? g.dep_time : g.arr_time) || '').trim();
-      const station = String(tr?.terminal || tr?.route || '').trim() || '主站点';
+      const rawDate = String(tr?.trip_date || (dir === 'departure' ? g.dep_date : g.arr_date) || '').trim();
+      const rawCode = String(tr?.transport_no || (dir === 'departure' ? g.dep_flight : g.arr_flight) || '').trim();
+      const leg = resolvePrimaryTransferLeg(
+        {
+          direction: dir,
+          trip_date: rawDate,
+          transport_no: rawCode,
+          trip_time: tr?.trip_time || tr?.eta || (dir === 'departure' ? g.dep_time : g.arr_time) || '',
+          route: tr?.route || (dir === 'departure' ? g.dep_route : g.arr_route) || '',
+          terminal: tr?.terminal || '',
+          remark: tr?.remark || '',
+          legs: (tr as unknown as { legs?: Array<{ code?: string; date?: string; is_primary?: boolean }> })?.legs,
+        },
+        dir,
+      );
 
-      if (isSelfTravelText(code) || isSelfTravelText(String(tr?.remark || ''))) continue;
-      if (!date || !code) {
+      if (leg.isSelfTravel) continue;
+      if (!leg.day || !rawCode) {
         if (dir === 'arrival') missingArr.push(g);
         else missingDep.push(g);
         continue;
       }
 
-      const blockId = `${dir}_${date}_${code}`;
-      stationCount.set(station, (stationCount.get(station) || 0) + 1);
+      // 与 v1 / dashboard_details.py 完全对齐的 4 段式 blockId
+      let blockId = `${leg.day}|${leg.direction}|${leg.station}|${leg.code}`;
+      let matchedPlan = plans[blockId];
+      if (!matchedPlan) {
+        const cands = Object.keys(plans).filter((k) => {
+          const ps = k.split('|');
+          return ps.length === 4 && ps[0] === leg.day && ps[1] === leg.direction && ps[3] === leg.code;
+        });
+        if (cands.length === 1) {
+          blockId = cands[0];
+          matchedPlan = plans[cands[0]];
+        }
+      }
+
+      stationCount.set(leg.station, (stationCount.get(leg.station) || 0) + 1);
       if (!blockMap.has(blockId)) {
         blockMap.set(blockId, {
           blockId,
-          date,
+          date: leg.day,
           direction: dir,
-          code,
-          time,
-          station,
+          code: leg.code,
+          time: leg.effTime,
+          station: leg.station,
           guests: [],
-          plan: plans[blockId],
+          plan: matchedPlan,
         });
       }
-      blockMap.get(blockId)!.guests.push(g);
+      const blk = blockMap.get(blockId)!;
+      if (!blk.time && leg.effTime) blk.time = leg.effTime;
+      blk.guests.push(g);
     }
   }
 
@@ -192,10 +323,12 @@ function buildAllBlocks(board: LogisticsBoard | undefined): {
 export function TransfersView({
   projectId,
   session,
+  initialFilter,
   onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  initialFilter?: 'all' | 'arrival' | 'departure' | 'conflict';
   onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
@@ -204,8 +337,14 @@ export function TransfersView({
   const [viewMode, setViewMode] = React.useState<'overview' | 'dispatch'>('overview');
   const [selectedDay, setSelectedDay] = React.useState('');
   const [dayFilter, setDayFilter] = React.useState('');
-  const [dirFilter, setDirFilter] = React.useState<'all' | 'arrival' | 'departure'>('all');
-  const [statusFilter, setStatusFilter] = React.useState<'all' | 'unplanned' | 'planned'>('all');
+  const [listFilter, setListFilter] = React.useState<'all' | 'arrival' | 'departure' | 'conflict'>(initialFilter || 'all');
+
+  React.useEffect(() => {
+    if (initialFilter) {
+      setListFilter(initialFilter);
+      setDayFilter('');
+    }
+  }, [initialFilter]);
   const [selectedBlockId, setSelectedBlockId] = React.useState('');
   const [search, setSearch] = React.useState('');
   const [scatterOpen, setScatterOpen] = React.useState(false);
@@ -241,6 +380,12 @@ export function TransfersView({
     staleTime: 15_000,
   });
 
+  const dashQuery = useQuery({
+    queryKey: ['project-dashboard', projectId],
+    queryFn: () => getProjectDashboard(projectId),
+    staleTime: 20_000,
+  });
+
   const fleet = React.useMemo(() => boardQuery.data?.transfer_fleet || [], [boardQuery.data]);
   const fleetMap = React.useMemo(() => new Map(fleet.map((v) => [v.id, v])), [fleet]);
 
@@ -271,13 +416,13 @@ export function TransfersView({
     setPlanBusIds(selectedBlock.plan?.bus_ids || []);
     setPlanDepartTime(selectedBlock.plan?.depart_time || '');
     setPlanLeader(selectedBlock.plan?.leader || '');
-    setPlanDriver(selectedBlock.plan?.driver || '');
+    setPlanDriver((selectedBlock.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || selectedBlock.plan?.driver || '');
     setPlanNote(selectedBlock.plan?.note || '');
   }, [selectedBlock]);
 
   const isBlockPlanned = React.useCallback(
     (b: TransferBlock) =>
-      Boolean(b.plan && ((b.plan.bus_ids && b.plan.bus_ids.length > 0) || b.plan.mode === 'self' || b.plan.mode === 'car' || b.plan.leader)),
+      Boolean(b.plan && ((b.plan.bus_ids && b.plan.bus_ids.length > 0) || b.plan.mode === 'self' || b.plan.mode === 'car' || b.plan.mode === 'host' || b.plan.leader || (b.plan as unknown as Record<string, string>)?.custom_vehicle)),
     [],
   );
 
@@ -375,17 +520,14 @@ export function TransfersView({
     if (!selectedBlock || saving) return;
     setSaving(true);
     try {
-      await logisticsTransferAction(projectId, 'save_plan', {
+      await logisticsTransferAction(projectId, 'save_block_plan', {
         block_id: selectedBlock.blockId,
-        plan: {
-          block_id: selectedBlock.blockId,
-          mode: planMode,
-          bus_ids: planBusIds,
-          depart_time: planDepartTime.trim(),
-          leader: planLeader.trim(),
-          driver: planDriver.trim(),
-          note: planNote.trim(),
-        },
+        mode: planMode,
+        bus_ids: planMode === 'bus' ? planBusIds : [],
+        custom_vehicle: planDriver.trim(),
+        depart_time: planDepartTime.trim(),
+        leader: planLeader.trim(),
+        note: planNote.trim(),
       });
       toast('派车方案已保存', 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
@@ -401,17 +543,9 @@ export function TransfersView({
     if (!selectedBlock || saving) return;
     setSaving(true);
     try {
-      await logisticsTransferAction(projectId, 'save_plan', {
+      await logisticsTransferAction(projectId, 'save_block_plan', {
         block_id: selectedBlock.blockId,
-        plan: {
-          block_id: selectedBlock.blockId,
-          mode: 'bus',
-          bus_ids: [],
-          depart_time: '',
-          leader: '',
-          driver: '',
-          note: '',
-        },
+        clear: true,
       });
       setPlanMode('bus');
       setPlanBusIds([]);
@@ -433,7 +567,7 @@ export function TransfersView({
     e.preventDefault();
     if (!vehName.trim()) return;
     try {
-      await logisticsTransferAction(projectId, 'save_vehicle', {
+      await logisticsTransferAction(projectId, 'add_vehicle', {
         name: vehName.trim(),
         seats: Math.max(1, Number(vehSeats) || 45),
         plate: vehPlate.trim(),
@@ -451,7 +585,7 @@ export function TransfersView({
 
   const handleDeleteVehicle = async (vid: string) => {
     try {
-      await logisticsTransferAction(projectId, 'delete_vehicle', { vehicle_id: vid });
+      await logisticsTransferAction(projectId, 'delete_vehicle', { id: vid });
       toast('已删除车辆', 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
     } catch (err) {
@@ -500,6 +634,90 @@ export function TransfersView({
     setSelectedBlockId(b.blockId);
   };
 
+  // 单一真源：优先复用后端 dashboard_details.py 返回的冲突结果，保证态势总览与排车页 100% 一致
+  const blockConflictMap = React.useMemo(() => {
+    const map = new Map<string, { overcap: boolean; collision: boolean; label: string }>();
+    const scatter = (dashQuery.data as unknown as {
+      transfer_scatter_points?: Array<{
+        id?: string;
+        date?: string;
+        direction?: string;
+        code?: string;
+        status?: string;
+        overcapacity?: boolean;
+        schedule_conflict?: boolean;
+      }>;
+    } | undefined)?.transfer_scatter_points;
+
+    if (Array.isArray(scatter)) {
+      const cfPoints = scatter.filter((p) => p.status === 'conflict');
+      for (const b of model.allBlocks) {
+        const hit = cfPoints.find(
+          (p) =>
+            p.id === b.blockId ||
+            (p.date === b.date && p.direction === b.direction && p.code === b.code),
+        );
+        if (hit) {
+          const overcap = Boolean(hit.overcapacity);
+          const collision = Boolean(hit.schedule_conflict);
+          const label = [overcap ? '超载' : '', collision ? '时段冲突' : ''].filter(Boolean).join(' / ') || '冲突';
+          map.set(b.blockId, { overcap, collision, label });
+        }
+      }
+      return map;
+    }
+
+    // 兜底（总览尚未返回时）：与后端同口径（同日期+同方向+同航班视为同批次合算，不自撞）
+    const parseMin = (t?: string): number | null => {
+      const m = String(t || '').match(/(\d{1,2})[:：](\d{2})/);
+      if (!m) return null;
+      return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    };
+    for (const b of model.allBlocks) {
+      const busIds = b.plan?.bus_ids || [];
+      if (busIds.length === 0) continue;
+      const seats = busIds.reduce((acc, id) => acc + Number(fleetMap.get(id)?.seats || 0), 0);
+      let pooled = b.guests.length;
+      let collision = false;
+      const aMin = parseMin(b.plan?.depart_time || b.time);
+      for (const other of model.allBlocks) {
+        if (other.blockId === b.blockId || other.date !== b.date) continue;
+        const oBus = other.plan?.bus_ids || [];
+        if (!oBus.some((id) => busIds.includes(id))) continue;
+        const zMin = parseMin(other.plan?.depart_time || other.time);
+        if (aMin === null || zMin === null || Math.abs(aMin - zMin) <= 90) {
+          const sameFlight = b.code !== '' && b.code !== '未填车次' && other.code === b.code;
+          if (other.direction === b.direction && (other.station === b.station || sameFlight)) {
+            pooled += other.guests.length;
+          } else {
+            collision = true;
+          }
+        }
+      }
+      const overcap = seats > 0 && pooled > seats;
+      if (overcap || collision) {
+        const label = [overcap ? '超载' : '', collision ? '时段冲突' : ''].filter(Boolean).join(' / ');
+        map.set(b.blockId, { overcap, collision, label });
+      }
+    }
+    return map;
+  }, [dashQuery.data, model.allBlocks, fleetMap]);
+
+  const conflictBlocksCount = blockConflictMap.size;
+
+
+  // 切到冲突筛选时自动选中第一条冲突批次
+  React.useEffect(() => {
+    if (listFilter === 'conflict' && (!selectedBlockId || !blockConflictMap.has(selectedBlockId))) {
+      const firstCf = model.allBlocks.find((b) => blockConflictMap.has(b.blockId));
+      if (firstCf) {
+        setSelectedBlockId(firstCf.blockId);
+        setSelectedDay(firstCf.date);
+      }
+    }
+  }, [listFilter, selectedBlockId, blockConflictMap, model.allBlocks]);
+
+
   if (boardQuery.isLoading) {
     return (
       <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[var(--text-tertiary)]">
@@ -514,10 +732,9 @@ export function TransfersView({
 
   const overviewBlocks = model.allBlocks.filter((b) => {
     if (dayFilter && b.date !== dayFilter) return false;
-    if (dirFilter !== 'all' && b.direction !== dirFilter) return false;
-    const planned = isBlockPlanned(b);
-    if (statusFilter === 'planned' && !planned) return false;
-    if (statusFilter === 'unplanned' && planned) return false;
+    if (listFilter === 'arrival' && b.direction !== 'arrival') return false;
+    if (listFilter === 'departure' && b.direction !== 'departure') return false;
+    if (listFilter === 'conflict' && !blockConflictMap.has(b.blockId)) return false;
     return true;
   });
 
@@ -824,26 +1041,16 @@ export function TransfersView({
               {/* 左侧：按日分组批次清单 */}
               <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] overflow-hidden flex flex-col">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 px-3 py-2">
-                  <div className="flex items-center gap-1.5">
-                    <SegmentedPills
-                      value={dirFilter}
-                      onChange={(v) => setDirFilter(v as 'all' | 'arrival' | 'departure')}
-                      items={[
-                        { id: 'all', label: '全部' },
-                        { id: 'arrival', label: '接机' },
-                        { id: 'departure', label: '送机' },
-                      ]}
-                    />
-                    <SegmentedPills
-                      value={statusFilter}
-                      onChange={(v) => setStatusFilter(v as 'all' | 'unplanned' | 'planned')}
-                      items={[
-                        { id: 'all', label: '不限' },
-                        { id: 'unplanned', label: '待排' },
-                        { id: 'planned', label: '已排' },
-                      ]}
-                    />
-                  </div>
+                  <SegmentedPills
+                    value={listFilter}
+                    onChange={(v) => setListFilter(v as 'all' | 'arrival' | 'departure' | 'conflict')}
+                    items={[
+                      { id: 'all', label: '全部' },
+                      { id: 'arrival', label: '接机' },
+                      { id: 'departure', label: '送机' },
+                      { id: 'conflict', label: '冲突', count: conflictBlocksCount > 0 ? conflictBlocksCount : undefined },
+                    ]}
+                  />
                   <span className="text-[11px] text-[var(--text-tertiary)] tabular-nums">
                     {overviewBlocks.length} 批
                   </span>
@@ -872,8 +1079,7 @@ export function TransfersView({
                             const isSel = selectedBlock?.blockId === b.blockId;
                             const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
                             const barWidth = Math.max(8, Math.round((b.guests.length / maxBlockGuests) * 100));
-                            const seats = (b.plan?.bus_ids || []).reduce((s, id) => s + Number(fleetMap.get(id)?.seats || 0), 0);
-                            const overcap = seats > 0 && b.guests.length > seats;
+                            const cfInfo = blockConflictMap.get(b.blockId);
 
                             return (
                               <button
@@ -904,9 +1110,9 @@ export function TransfersView({
                                   </div>
 
                                   <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                                    {overcap ? (
-                                      <span className="rounded bg-[var(--status-red-soft)] px-1.5 py-0.2 text-[10px] font-semibold text-[var(--status-red)]">
-                                        超载
+                                    {cfInfo ? (
+                                      <span className="rounded bg-[var(--status-red-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-red)]">
+                                        {cfInfo.label}
                                       </span>
                                     ) : planned ? (
                                       <span className="max-w-[115px] truncate text-[11px] font-medium text-emerald-600 dark:text-emerald-400">

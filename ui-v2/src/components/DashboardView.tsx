@@ -40,7 +40,7 @@ export type ProjectSubPage = 'dashboard' | 'master' | 'trips' | 'rooms' | 'trans
 
 interface DashboardViewProps {
   projectId: string;
-  onNavigatePage: (page: ProjectSubPage) => void;
+  onNavigatePage: (page: ProjectSubPage, opts?: { filter?: 'conflict' }) => void;
   onUiContextChange?: (ctx: string) => void;
 }
 
@@ -647,7 +647,7 @@ export function DashboardView({
                   <button
                     key={i}
                     type="button"
-                    onClick={() => onNavigatePage(targetPage)}
+                    onClick={() => onNavigatePage(targetPage, { filter: 'conflict' })}
                     className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] text-[var(--status-red)] hover:bg-[var(--status-red-soft)]/50 transition-colors cursor-pointer"
                   >
                     <span className="flex items-start gap-2 min-w-0">
