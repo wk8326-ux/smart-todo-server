@@ -107,7 +107,7 @@ export function LoginView({
 
         <div className="mt-6 text-center">
           <a
-            href="/"
+            href="/v1/"
             className="text-[12px] text-[var(--text-tertiary)] hover:text-[var(--text-secondary)] transition-colors"
           >
             返回老版工作台界面

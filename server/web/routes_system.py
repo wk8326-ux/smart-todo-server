@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from starlette.requests import Request
+from starlette.responses import RedirectResponse
 from starlette.routing import Route
 
 from web.auth import resolve_session
@@ -292,9 +293,16 @@ def system_routes(bridge: Any) -> list[Route]:
         asset_name = str(request.path_params.get("asset_name") or "")
         if not re.fullmatch(r"[a-zA-Z0-9._-]+", asset_name):
             return json_resp(bridge, {"error": "invalid_asset"}, status=HTTPStatus.BAD_REQUEST)
-        assets_root = (bridge.html_path.parent / "assets").resolve()
-        target = (assets_root / asset_name).resolve()
-        if not target.is_relative_to(assets_root) or not target.is_file():
+        target = None
+        for assets_root in (
+            (bridge.html_path.parent / "v2" / "assets").resolve(),
+            (bridge.html_path.parent / "assets").resolve(),
+        ):
+            cand = (assets_root / asset_name).resolve()
+            if cand.is_relative_to(assets_root) and cand.is_file():
+                target = cand
+                break
+        if target is None:
             return json_resp(bridge, {"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
         ctype = (
             "application/javascript; charset=utf-8" if asset_name.endswith(".js")
@@ -309,7 +317,7 @@ def system_routes(bridge: Any) -> list[Route]:
             extra_headers={"Cache-Control": "public, max-age=31536000, immutable"},
         )
 
-    async def serve_index(request: Request):
+    async def serve_v1_index(request: Request):
         web_html_path = bridge.html_path.parent / "web.html"
         use_split = (bridge.server_mode or request.url.path != "/app.html") and web_html_path.is_file()
         src_path = web_html_path if use_split else bridge.html_path
@@ -362,19 +370,22 @@ def system_routes(bridge: Any) -> list[Route]:
     async def serve_v2_index(request: Request):
         v2_index = bridge.html_path.parent / "v2" / "index.html"
         if not v2_index.is_file():
-            return bytes_resp(
-                bridge,
-                "工作台 v2 前端未构建，请先在 ui-v2 目录执行 npm run build".encode("utf-8"),
-                "text/plain; charset=utf-8",
-                status=HTTPStatus.NOT_FOUND,
-            )
+            return await serve_v1_index(request)
+        html = v2_index.read_text(encoding="utf-8")
+        srv_flag = "1" if bridge.server_mode else "0"
+        inject = f'  <meta name="zywoo-runtime" data-standalone="1" data-server-mode="{srv_flag}" />'
+        if "</head>" in html:
+            html = html.replace("</head>", f"{inject}\n</head>", 1)
         return bytes_resp(
             bridge,
-            v2_index.read_bytes(),
+            html.encode("utf-8"),
             "text/html; charset=utf-8",
             status=200,
             extra_headers={"Cache-Control": "no-cache"},
         )
+
+    async def redirect_v2_to_root(request: Request):
+        return RedirectResponse(url="/", status_code=308)
 
     return [
         Route("/api/health", api_health, methods=["GET"]),
@@ -391,10 +402,12 @@ def system_routes(bridge: Any) -> list[Route]:
         Route("/api/agent/complete", agent_claim_or_complete, methods=["POST"]),
         Route("/assets/{asset_name:path}", serve_asset, methods=["GET"]),
         Route("/v2/assets/{asset_name:path}", serve_v2_asset, methods=["GET"]),
-        Route("/v2", serve_v2_index, methods=["GET"]),
-        Route("/v2/", serve_v2_index, methods=["GET"]),
-        Route("/v2/{subpath:path}", serve_v2_index, methods=["GET"]),
-        Route("/", serve_index, methods=["GET"]),
-        Route("/index.html", serve_index, methods=["GET"]),
-        Route("/app.html", serve_index, methods=["GET"]),
+        Route("/v2", redirect_v2_to_root, methods=["GET"]),
+        Route("/v2/", redirect_v2_to_root, methods=["GET"]),
+        Route("/v2/{subpath:path}", redirect_v2_to_root, methods=["GET"]),
+        Route("/v1", serve_v1_index, methods=["GET"]),
+        Route("/v1/", serve_v1_index, methods=["GET"]),
+        Route("/app.html", serve_v1_index, methods=["GET"]),
+        Route("/", serve_v2_index, methods=["GET"]),
+        Route("/index.html", serve_v2_index, methods=["GET"]),
     ]

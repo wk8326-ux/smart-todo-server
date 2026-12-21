@@ -58,7 +58,28 @@ def test_web_bridge_serves_split_assets_with_immutable_cache_and_blocks_traversa
             )
             bridge.start(bind_host="127.0.0.1")
             try:
-                st, hdrs, body = _get(bridge.port, "/")
+                # Root / serves V2 SPA (with zero inline script and hashed assets)
+                st_root, hdrs_root, body_root = _get(bridge.port, "/")
+                assert st_root == 200
+                html_root = body_root.decode("utf-8")
+                assert 'name="zywoo-runtime"' in html_root
+                assert 'data-server-mode="1"' in html_root
+                assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html_root) is None
+                assert "no-cache" in hdrs_root.get("Cache-Control", "")
+                m_v2_js = re.search(r"/assets/(index-[a-zA-Z0-9_-]+\.js)", html_root)
+                assert m_v2_js, "Root / must reference built V2 index chunk"
+                st_v2_js, h_v2_js, b_v2_js = _get(bridge.port, f"/assets/{m_v2_js.group(1)}")
+                assert st_v2_js == 200
+                assert "immutable" in h_v2_js.get("Cache-Control", "")
+                assert len(b_v2_js) > 1000
+
+                # Legacy /v2/ redirects permanently to /
+                st_redir, h_redir, _ = _get(bridge.port, "/v2/")
+                assert st_redir == 308
+                assert h_redir.get("Location") == "/"
+
+                # Legacy V1 fallback at /v1/
+                st, hdrs, body = _get(bridge.port, "/v1/")
                 assert st == 200
                 html = body.decode("utf-8")
                 assert 'name="zywoo-runtime"' in html

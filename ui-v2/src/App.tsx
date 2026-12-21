@@ -719,6 +719,7 @@ function WorkbenchApp({
           activeThread={activeThread}
           draftScope={draftScope}
           messages={activeThreadId ? messagesQuery.data?.messages || [] : []}
+          activeRun={activeThreadId ? (messagesQuery.data?.active_run as ActiveChatRun | null | undefined) : null}
           loadingMessages={Boolean(activeThreadId) && messagesQuery.isLoading}
           modelOptions={threadsQuery.data?.model_options || []}
           defaultModel={threadsQuery.data?.default_model || ''}

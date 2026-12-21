@@ -297,9 +297,6 @@ export function Sidebar({
             Z
           </div>
           <span className="truncate text-[13.5px] font-semibold tracking-tight">zywoo 工作台</span>
-          <span className="rounded-[4px] bg-[var(--bg-hover)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-tertiary)]">
-            v2
-          </span>
         </div>
         <Tooltip content="收起侧边栏" side="right">
           <button
@@ -345,7 +342,7 @@ export function Sidebar({
           <div className="flex items-center justify-between px-2 pb-1">
             <span className="text-[11.5px] font-medium text-[var(--text-tertiary)]">项目空间</span>
             <a
-              href="/"
+              href="/v1/"
               className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
               title="切换回老版界面"
             >
@@ -520,7 +517,7 @@ export function Sidebar({
                 {session.is_admin ? '系统管理员' : '项目协作者'}
               </div>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => { window.location.href = '/'; }}>
+              <DropdownMenuItem onSelect={() => { window.location.href = '/v1/'; }}>
                 <ArrowUpRight className="h-3.5 w-3.5 opacity-70" />
                 <span>切换回老版工作台</span>
               </DropdownMenuItem>

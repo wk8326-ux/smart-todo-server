@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
   Check,
@@ -40,6 +40,7 @@ import {
   optimizeChatPrompt,
   retryRewindMessage,
   sendChatStream,
+  stopChatThread,
   uploadStageFile,
 } from '../lib/api';
 import { renderSafeMarkdown } from '../lib/markdown';
@@ -301,6 +302,7 @@ export function ChatWorkspace({
   onOpenSettings,
 }: ChatWorkspaceProps) {
   const { toast } = useToast();
+  const qc = useQueryClient();
 
   const [input, setInput] = React.useState('');
   const [attachments, setAttachments] = React.useState<ChatAttachment[]>([]);
@@ -477,7 +479,7 @@ export function ChatWorkspace({
   };
 
   const handleSend = async (overrideText?: string, overrideAttachments?: ChatAttachment[]) => {
-    if (streaming) return;
+    if (streaming || activeRun?.running) return;
     const textToSend = (overrideText !== undefined ? overrideText : input).trim();
     const attToSend = overrideAttachments !== undefined ? overrideAttachments : attachments;
     if (!textToSend && attToSend.length === 0) return;
@@ -525,6 +527,9 @@ export function ChatWorkspace({
         },
         {
           onMeta: (meta) => {
+            if (meta.user_message?.msg_id) {
+              setOptimisticUserMsg((prev) => (prev ? { ...prev, msg_id: meta.user_message!.msg_id } : prev));
+            }
             if (meta.thread?.thread_id) {
               resolvedThreadId = meta.thread.thread_id;
               setStreamingThreadId(meta.thread.thread_id);
@@ -637,15 +642,34 @@ export function ChatWorkspace({
     toast('已还原润色前文本', 'neutral');
   };
 
-  const handleStop = () => {
+  const handleStop = async () => {
+    const tid = activeThread?.thread_id || streamingThreadId || '';
     abortRef.current?.abort();
+    setStreaming(false);
+    setStreamingThreadId('');
+    setOptimisticUserMsg(null);
+    if (tid && tid !== '__new__') {
+      stopChatThread(tid)
+        .then(() => onMessagesChanged(tid))
+        .catch(() => {});
+    }
   };
 
   const handleRetry = async (msg: ChatMessage) => {
-    if (!activeThread || streaming) return;
+    if (!activeThread || streaming || activeRun?.running) return;
     try {
       const res = await retryRewindMessage(activeThread.thread_id, msg.msg_id);
-      onMessagesChanged(activeThread.thread_id);
+      qc.setQueryData(
+        ['chat-messages', activeThread.thread_id],
+        (prev: { ok?: boolean; thread?: ChatThread; messages?: ChatMessage[]; active_run?: ActiveChatRun | null } | undefined) => {
+          if (!prev || !Array.isArray(prev.messages)) return prev;
+          const idx = prev.messages.findIndex((m) => m.msg_id === msg.msg_id);
+          const nextMsgs = idx >= 0 ? prev.messages.slice(0, idx) : prev.messages;
+          return { ...prev, messages: nextMsgs };
+        },
+      );
+      await qc.invalidateQueries({ queryKey: ['chat-messages', activeThread.thread_id] });
+      qc.invalidateQueries({ queryKey: ['chat-threads'] });
       await handleSend(res.content, res.attachments || []);
     } catch (err) {
       toast(err instanceof Error ? err.message : '重新生成失败', 'error');
@@ -673,10 +697,15 @@ export function ChatWorkspace({
 
   const displayedMessages = React.useMemo(() => {
     if (!optimisticUserMsg) return messages;
-    const exists = messages.some(
-      (m) => m.role === 'user' && m.content === optimisticUserMsg.content && m.msg_id === optimisticUserMsg.msg_id,
-    );
-    return exists ? messages : [...messages, optimisticUserMsg];
+    const byId = optimisticUserMsg.msg_id
+      ? messages.some((m) => m.msg_id === optimisticUserMsg.msg_id)
+      : false;
+    const lastMsg = messages[messages.length - 1];
+    const byTrailingUser =
+      Boolean(lastMsg) &&
+      lastMsg.role === 'user' &&
+      lastMsg.content === optimisticUserMsg.content;
+    return byId || byTrailingUser ? messages : [...messages, optimisticUserMsg];
   }, [messages, optimisticUserMsg]);
 
   const starterPrompts =
@@ -1111,6 +1140,9 @@ export function ChatWorkspace({
                     ) : (
                       <div className="text-[13px] text-[var(--text-tertiary)]">正在组织回复…</div>
                     )}
+                  </div>
+                </div>
+              )}
 
               {!streaming && activeRun?.running && (
                 <div>
@@ -1155,9 +1187,6 @@ export function ChatWorkspace({
               {!streaming && !activeRun?.running && displayedMessages.length > 0 && displayedMessages[displayedMessages.length - 1]?.role === 'user' && (
                 <div className="rounded-[8px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-300">
                   上次回复已中断，可点击上方重试按钮重新生成
-                </div>
-              )}
-                  </div>
                 </div>
               )}
 
@@ -1341,19 +1370,19 @@ export function ChatWorkspace({
                     </button>
                   </Tooltip>
                 )}
-                {streaming ? (
+                {(streaming || activeRun?.running) ? (
                   <button
                     type="button"
-                    onClick={handleStop}
+                    onClick={() => void handleStop()}
                     className="inline-flex h-7 items-center gap-1.5 rounded-[6px] bg-[var(--status-red-soft)] px-2.5 text-[12px] font-medium text-[var(--status-red)] hover:bg-[var(--status-red)] hover:text-white transition-colors cursor-pointer"
                   >
                     <Square className="h-3 w-3 fill-current" />
-                    <span>停止</span>
+                    <span>停止生成</span>
                   </button>
                 ) : (
                   <button
                     type="button"
-                    disabled={!input.trim() && attachments.length === 0}
+                    disabled={Boolean(activeRun?.running) || (!input.trim() && attachments.length === 0)}
                     onClick={() => handleSend()}
                     aria-label="发送消息"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-all duration-150 active:scale-95 hover:bg-[var(--btn-primary-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
