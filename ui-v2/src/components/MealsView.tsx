@@ -99,14 +99,36 @@ function fmtWeekday(ymd: string): string {
   return Number.isNaN(d.getTime()) ? '' : WEEKDAYS[d.getDay()];
 }
 
+const VIP_NEG_VALUES = new Set(['0', 'false', 'no', 'none', '普通', '否', '-']);
+
 function isGuestVip(g: GuestRecord): boolean {
-  const v = `${g.vip_level || ''} ${g.role || ''} ${g.title || ''}`;
-  return /vip|主桌|主席|领导|院长|书记|部长|院士|会长|总/i.test(v);
+  const vl = String(g.vip_level || '').trim().toLowerCase();
+  if (vl && !VIP_NEG_VALUES.has(vl)) return true;
+  const raw = g as unknown as { extra_fields?: Record<string, unknown>; extra_fields_json?: string };
+  let ef: Record<string, unknown> | null = raw.extra_fields && typeof raw.extra_fields === 'object' ? raw.extra_fields : null;
+  if (!ef && typeof raw.extra_fields_json === 'string' && raw.extra_fields_json.trim()) {
+    try {
+      const parsed = JSON.parse(raw.extra_fields_json);
+      if (parsed && typeof parsed === 'object') ef = parsed as Record<string, unknown>;
+    } catch {
+      ef = null;
+    }
+  }
+  if (ef) {
+    for (const [k, v] of Object.entries(ef)) {
+      const ks = String(k || '').trim().toLowerCase();
+      if (ks.includes('vip') || ks.includes('主桌') || ks.includes('重要') || ks.includes('贵宾')) {
+        const vs = String(v ?? '').trim().toLowerCase();
+        if (vs && !VIP_NEG_VALUES.has(vs)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isGuestHalal(g: GuestRecord): boolean {
   const d = `${g.diet || ''} ${g.dietary || ''} ${(g as unknown as Record<string, string>).diet_note || ''} ${g.note || ''}`;
-  return /清真|回族|穆斯林|halal|不吃猪/i.test(d);
+  return /清真|回民|回族|穆斯林|halal|不吃猪|忌猪/i.test(d);
 }
 
 function getGuestRole(g: GuestRecord): 'vip' | 'staff' | 'client' {
@@ -501,7 +523,7 @@ function DroppableMealTable({
           }
           const gid = sl.guest_id || '';
           const g = guestMap.get(gid) || { guest_id: gid, name: sl.name || gid };
-          const hit = Boolean(searchQ && `${g.name} ${g.dept || ''} ${g.diet || ''}`.toLowerCase().includes(searchQ));
+          const hit = Boolean(searchQ && `${g.name} ${g.dept || ''} ${(g as unknown as Record<string, string>).diet_note || ''} ${g.diet || ''}`.toLowerCase().includes(searchQ));
           return (
             <MealGuestChip
               key={`${table.meal_id}_${gid}`}
@@ -780,7 +802,7 @@ export function MealsView({
       if (seatedIds.has(g.guest_id)) return false;
       if (selectedDept && String(g.dept || g.department || '未分部门').trim() !== selectedDept) return false;
       if (selectedRole && getGuestRole(g) !== selectedRole) return false;
-      if (searchQ && !`${g.name} ${g.dept || ''} ${g.diet || ''}`.toLowerCase().includes(searchQ)) return false;
+      if (searchQ && !`${g.name} ${g.dept || ''} ${(g as unknown as Record<string, string>).diet_note || ''} ${g.diet || ''}`.toLowerCase().includes(searchQ)) return false;
       return true;
     });
   }, [presentGuests, seatedIds, selectedDept, selectedRole, searchQ]);
@@ -1437,7 +1459,7 @@ export function MealsView({
                       else dimmed = true;
                     }
                     if (searchQ) {
-                      const hay = `${t.table_no || ''} ${gList.map((g) => `${g.name} ${g.dept || ''} ${g.diet || ''}`).join(' ')}`.toLowerCase();
+                      const hay = `${t.table_no || ''} ${gList.map((g) => `${g.name} ${g.dept || ''} ${(g as unknown as Record<string, string>).diet_note || ''} ${g.diet || ''}`).join(' ')}`.toLowerCase();
                       if (hay.includes(searchQ)) matched = true;
                       else dimmed = true;
                     }

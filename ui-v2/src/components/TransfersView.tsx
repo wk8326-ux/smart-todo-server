@@ -363,7 +363,8 @@ export function TransfersView({
   const [importOpen, setImportOpen] = React.useState(false);
 
   // Inspector / 派车编辑草稿
-  const [planMode, setPlanMode] = React.useState<'bus' | 'car' | 'self'>('bus');
+  const inspectorRef = React.useRef<HTMLDivElement | null>(null);
+  const [planMode, setPlanMode] = React.useState<'bus' | 'car' | 'self' | 'host'>('bus');
   const [planBusIds, setPlanBusIds] = React.useState<string[]>([]);
   const [planDepartTime, setPlanDepartTime] = React.useState('');
   const [planLeader, setPlanLeader] = React.useState('');
@@ -397,6 +398,22 @@ export function TransfersView({
 
   const fleet = React.useMemo(() => boardQuery.data?.transfer_fleet || [], [boardQuery.data]);
   const fleetMap = React.useMemo(() => new Map(fleet.map((v) => [v.id, v])), [fleet]);
+  const guestOverrides = React.useMemo(
+    () => (boardQuery.data?.transfer_guest_overrides || {}) as Record<string, { mode?: string; note?: string }>,
+    [boardQuery.data],
+  );
+  const getGuestOverride = React.useCallback(
+    (blockId: string, guestId: string) => guestOverrides[`${blockId}::${guestId}`] || null,
+    [guestOverrides],
+  );
+  const getBlockRiders = React.useCallback(
+    (b: TransferBlock) =>
+      b.guests.filter((g) => {
+        const ovMode = getGuestOverride(b.blockId, g.guest_id)?.mode;
+        return ovMode !== 'self' && ovMode !== 'host' && ovMode !== 'car';
+      }),
+    [getGuestOverride],
+  );
 
   const model = React.useMemo(() => buildAllBlocks(boardQuery.data), [boardQuery.data]);
 
@@ -421,7 +438,7 @@ export function TransfersView({
   // Sync inspector draft when selectedBlock changes
   React.useEffect(() => {
     if (!selectedBlock) return;
-    setPlanMode((selectedBlock.plan?.mode as 'bus' | 'car' | 'self') || 'bus');
+    setPlanMode((selectedBlock.plan?.mode as 'bus' | 'car' | 'self' | 'host') || 'bus');
     setPlanBusIds(selectedBlock.plan?.bus_ids || []);
     setPlanDepartTime(selectedBlock.plan?.depart_time || '');
     setPlanLeader(selectedBlock.plan?.leader || '');
@@ -460,7 +477,7 @@ export function TransfersView({
         b.date.includes(q) ||
         b.station.toLowerCase().includes(q) ||
         (b.plan?.leader || '').toLowerCase().includes(q) ||
-        (b.plan?.driver || '').toLowerCase().includes(q) ||
+        ((b.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || b.plan?.driver || '').toLowerCase().includes(q) ||
         b.guests.some((g) => g.name.toLowerCase().includes(q) || (g.dept || '').toLowerCase().includes(q)),
     );
   }, [model.allBlocks, search]);
@@ -607,15 +624,34 @@ export function TransfersView({
       const v = fleetMap.get(id);
       return v ? `${v.name}${v.plate ? `(${v.plate})` : ''}` : id;
     });
+    const riders = getBlockRiders(b);
+    const customVeh = (b.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || b.plan?.driver || '';
+    const modeLabel =
+      b.plan?.mode === 'car'
+        ? '专车'
+        : b.plan?.mode === 'host'
+          ? '交由邀请人'
+          : b.plan?.mode === 'self'
+            ? '自理'
+            : '待分配';
     const dirTxt = b.direction === 'departure' ? '送机/送站' : '接机/接站';
+    const overrideNotes = b.guests
+      .map((g) => {
+        const ov = getGuestOverride(b.blockId, g.guest_id);
+        if (!ov?.mode || ov.mode === 'follow') return '';
+        const lbl = ov.mode === 'self' ? '自理' : ov.mode === 'host' ? `邀请人(${g.inviter || '待补'})` : ov.mode === 'car' ? '专车' : ov.mode;
+        return `${g.name}[${lbl}]`;
+      })
+      .filter(Boolean);
     const text = [
       `【${dirTxt}派车单】${b.date} ${b.code} ${b.time}`,
-      `站点：${b.station} · 共 ${b.guests.length} 人`,
-      `车辆：${busNames.length ? busNames.join('、') : b.plan?.mode === 'car' ? '专车' : b.plan?.mode === 'self' ? '自理' : '待分配'}`,
+      `站点：${b.station} · 乘车 ${riders.length} 人（总 ${b.guests.length} 人）`,
+      `车辆：${busNames.length ? busNames.join('、') : customVeh || modeLabel}`,
       b.plan?.depart_time ? `发车时间：${b.plan.depart_time}` : '',
       b.plan?.leader ? `接送负责人：${b.plan.leader}` : '',
-      b.plan?.driver ? `司机：${b.plan.driver}` : '',
-      `乘车人：${b.guests.map((g) => g.name).join('、')}`,
+      customVeh ? `司机/车辆：${customVeh}` : '',
+      `乘车人：${riders.map((g) => g.name).join('、') || '无（已全员例外安排）'}`,
+      overrideNotes.length ? `例外安排：${overrideNotes.join('、')}` : '',
       b.plan?.note ? `备注：${b.plan.note}` : '',
     ]
       .filter(Boolean)
@@ -627,20 +663,57 @@ export function TransfersView({
   const handleCopyAllWechat = async () => {
     const lines = ['【接送排车汇总单】'];
     for (const b of model.allBlocks) {
+      const riders = getBlockRiders(b);
       const busNames = (b.plan?.bus_ids || []).map((id) => fleetMap.get(id)?.name || id);
+      const customVeh = (b.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || b.plan?.driver || '';
       const dirTxt = b.direction === 'departure' ? '送' : '接';
+      const vehTxt = busNames.join('、') || customVeh || (b.plan?.mode === 'host' ? '邀请人' : b.plan?.mode === 'car' ? '专车' : b.plan?.mode === 'self' ? '自理' : '待定');
       lines.push(
-        `\n[${dirTxt}] ${b.date} ${b.code} (${b.time || '-'}) · ${b.guests.length}人 · 车：${busNames.join('、') || '待定'}${b.plan?.leader ? ` · 带队：${b.plan.leader}` : ''}`,
+        `\n[${dirTxt}] ${b.date} ${b.code} (${b.time || '-'}) · 乘车${riders.length}/${b.guests.length}人 · 车：${vehTxt}${b.plan?.leader ? ` · 带队：${b.plan.leader}` : ''}`,
       );
-      lines.push(`名单：${b.guests.map((g) => g.name).join('、')}`);
+      lines.push(`名单：${riders.map((g) => g.name).join('、') || '无'}`);
     }
     const ok = await copyToClipboard(lines.join('\n'));
     if (ok) toast('已复制全部微信派车单', 'success');
   };
 
   const selectBlockInOverview = (b: TransferBlock) => {
+    setViewMode('overview');
     setSelectedDay(b.date);
     setSelectedBlockId(b.blockId);
+    window.setTimeout(() => {
+      inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 40);
+  };
+
+  const handleSetGuestOverride = async (blockId: string, guestId: string, mode: string) => {
+    try {
+      await logisticsTransferAction(projectId, 'set_guest_override', {
+        block_id: blockId,
+        guest_id: guestId,
+        mode,
+      });
+      toast(mode === 'follow' ? '已恢复跟随本批次' : '已更新个人接送方式', 'success');
+      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '更新失败', 'error');
+    }
+  };
+
+  const handleStaffSelfBatch = async (b: TransferBlock) => {
+    const staffGuests = b.guests.filter((g) => g.is_staff === 1 || g.is_staff === true);
+    if (staffGuests.length === 0) return;
+    try {
+      await logisticsTransferAction(projectId, 'batch_guest_override', {
+        items: staffGuests.map((g) => ({ block_id: b.blockId, guest_id: g.guest_id, mode: 'self' })),
+      });
+      toast(`已将本批次 ${staffGuests.length} 名工作人员设为自理`, 'success');
+      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '批量设置失败', 'error');
+    }
   };
 
   // 单一真源：优先复用后端 dashboard_details.py 返回的冲突结果，保证态势总览与排车页 100% 一致
@@ -764,7 +837,8 @@ export function TransfersView({
     `repeating-linear-gradient(-45deg, ${solid}66, ${solid}66 3px, ${soft} 3px, ${soft} 7px)`;
 
   const selectedSeatsTotal = planBusIds.reduce((s, id) => s + Number(fleetMap.get(id)?.seats || 0), 0);
-  const selectedOvercap = Boolean(selectedBlock && selectedSeatsTotal > 0 && selectedBlock.guests.length > selectedSeatsTotal);
+  const selectedRidersCount = selectedBlock ? getBlockRiders(selectedBlock).length : 0;
+  const selectedOvercap = Boolean(selectedBlock && selectedSeatsTotal > 0 && selectedRidersCount > selectedSeatsTotal);
 
   return (
     <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -1134,8 +1208,10 @@ export function TransfersView({
                                           ? busNames.join('+')
                                           : b.plan?.mode === 'car'
                                             ? '专车'
-                                            : b.plan?.mode === 'self'
-                                              ? '自理'
+                                            : b.plan?.mode === 'host'
+                                              ? '邀请人'
+                                              : b.plan?.mode === 'self'
+                                                ? '自理'
                                               : '已排'}
                                       </span>
                                     ) : (
@@ -1174,7 +1250,7 @@ export function TransfersView({
               </div>
 
               {/* 右侧：宽敞派车工作区 */}
-              <div className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 md:sticky md:top-3">
+              <div ref={inspectorRef} className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4 md:sticky md:top-3">
                 {!selectedBlock ? (
                   <div className="py-20 text-center text-[13px] text-[var(--text-tertiary)]">
                     点击左侧任意航班 / 车次批次，在此直接分配车辆与带队人
@@ -1211,16 +1287,17 @@ export function TransfersView({
                       <span className="text-[12px] font-medium text-[var(--text-secondary)]">接送方式</span>
                       <SegmentedPills
                         value={planMode}
-                        onChange={(v) => setPlanMode(v as 'bus' | 'car' | 'self')}
+                        onChange={(v) => setPlanMode(v as 'bus' | 'car' | 'self' | 'host')}
                         items={[
                           { id: 'bus', label: '大巴 / 中巴' },
                           { id: 'car', label: '专车' },
+                          { id: 'host', label: '邀请人' },
                           { id: 'self', label: '自理' },
                         ]}
                       />
                     </div>
 
-                    {planMode !== 'self' && (
+                    {planMode === 'bus' && (
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[12px]">
                           <span className="font-medium text-[var(--text-secondary)]">指派车辆</span>
@@ -1231,7 +1308,7 @@ export function TransfersView({
                                 selectedOvercap ? 'font-semibold text-[var(--status-red)]' : 'text-[var(--text-tertiary)]',
                               )}
                             >
-                              座位数 {selectedSeatsTotal} / 乘车 {selectedBlock.guests.length}
+                              座位数 {selectedSeatsTotal} / 乘车 {selectedRidersCount}
                               {selectedOvercap ? '（超载！）' : ''}
                             </span>
                           )}
@@ -1313,26 +1390,73 @@ export function TransfersView({
                     </div>
 
                     <div className="space-y-1.5 pt-2 border-t border-[var(--border-hairline)]">
-                      <div className="text-[11.5px] text-[var(--text-tertiary)]">
-                        乘车人名单（{selectedBlock.guests.length} 人）
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-tertiary)]">
+                        <span>
+                          乘车人名单（实乘 {selectedRidersCount} / 共 {selectedBlock.guests.length} 人）
+                        </span>
+                        {canEdit && selectedBlock.guests.some((g) => g.is_staff === 1 || g.is_staff === true) && (
+                          <button
+                            type="button"
+                            onClick={() => handleStaffSelfBatch(selectedBlock)}
+                            className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            员工一键自理
+                          </button>
+                        )}
                       </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-[168px] overflow-y-auto">
+                      <div className="space-y-1 max-h-[210px] overflow-y-auto pr-0.5">
                         {selectedBlock.guests.map((g) => {
                           const conn = selectedBlock.guestConnecting[g.guest_id];
+                          const ov = getGuestOverride(selectedBlock.blockId, g.guest_id);
+                          const ovMode = ov?.mode || 'follow';
+                          const isHostEff = ovMode === 'host' || (ovMode === 'follow' && planMode === 'host');
+                          const invPhone = String((g as unknown as Record<string, string>).inviter_phone || '').trim();
+                          const invTxt = [g.inviter || '', invPhone].filter(Boolean).join(' ');
                           return (
-                            <span
+                            <div
                               key={g.guest_id}
                               title={conn ? `联程：${conn}` : undefined}
-                              className="inline-flex items-center gap-1 rounded-[5px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 text-[11.5px] text-[var(--text-primary)]"
-                            >
-                              <span>{g.name}</span>
-                              {g.dept && <span className="text-[10.5px] text-[var(--text-tertiary)]">{g.dept}</span>}
-                              {conn && (
-                                <span className="rounded bg-sky-500/15 px-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
-                                  {conn}
-                                </span>
+                              className={cn(
+                                'flex items-center justify-between gap-2 rounded-[6px] border px-2 py-1 text-[11.5px]',
+                                ovMode !== 'follow'
+                                  ? 'border-amber-500/35 bg-amber-500/[0.06]'
+                                  : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]',
                               )}
-                            </span>
+                            >
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-[var(--text-primary)]">{g.name}</span>
+                                {(g.is_staff === 1 || g.is_staff === true) && (
+                                  <span className="rounded bg-[var(--bg-hover)] px-1 text-[9.5px] text-[var(--text-tertiary)]">员工</span>
+                                )}
+                                {g.dept && <span className="text-[10.5px] text-[var(--text-tertiary)]">{g.dept}</span>}
+                                {conn && (
+                                  <span className="rounded bg-sky-500/15 px-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+                                    {conn}
+                                  </span>
+                                )}
+                                {isHostEff && (
+                                  <span className="text-[10.5px] text-amber-600 dark:text-amber-300">
+                                    {invTxt ? `邀请人：${invTxt}` : '邀请人未填'}
+                                  </span>
+                                )}
+                              </div>
+                              {canEdit ? (
+                                <select
+                                  value={ovMode}
+                                  onChange={(e) => handleSetGuestOverride(selectedBlock.blockId, g.guest_id, e.target.value)}
+                                  className="h-6 shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] px-1.5 text-[10.5px] text-[var(--text-secondary)] outline-none"
+                                >
+                                  <option value="follow">跟本批</option>
+                                  <option value="car">单排专车</option>
+                                  <option value="host">交邀请人</option>
+                                  <option value="self">自行安排</option>
+                                </select>
+                              ) : ovMode !== 'follow' ? (
+                                <span className="shrink-0 text-[10.5px] text-amber-600 dark:text-amber-300">
+                                  {ovMode === 'self' ? '自理' : ovMode === 'host' ? '邀请人' : '专车'}
+                                </span>
+                              ) : null}
+                            </div>
                           );
                         })}
                       </div>
@@ -1402,10 +1526,18 @@ export function TransfersView({
                     {planned && (
                       <div className="text-[12px] text-[var(--text-secondary)]">
                         {[
-                          busNames.length ? `车辆：${busNames.join('、')}` : b.plan?.mode === 'car' ? '专车' : '自理',
+                          busNames.length
+                            ? `车辆：${busNames.join('、')}`
+                            : b.plan?.mode === 'car'
+                              ? '专车'
+                              : b.plan?.mode === 'host'
+                                ? '交由邀请人'
+                                : '自理',
                           b.plan?.depart_time ? `发车 ${b.plan.depart_time}` : '',
                           b.plan?.leader ? `负责人 ${b.plan.leader}` : '',
-                          b.plan?.driver ? `司机 ${b.plan.driver}` : '',
+                          ((b.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || b.plan?.driver)
+                            ? `司机/车辆 ${(b.plan as unknown as Record<string, string> | undefined)?.custom_vehicle || b.plan?.driver}`
+                            : '',
                           b.plan?.note || '',
                         ]
                           .filter(Boolean)

@@ -336,6 +336,7 @@ export interface LogisticsBoard {
   hotel_night_stats?: Record<string, { closed_room_nights?: number; planned_room_nights?: number; total_room_nights?: number }>;
   room_undo_depth?: number;
   all_hotel_names?: Record<string, string>;
+  other_hotel_locked_guests?: Record<string, { hotel_id?: string; hotel_name?: string; room_no?: string } | string | boolean>;
   hotels_config?: HotelConfig[];
   hotels?: HotelConfig[];
   hotel_assignments?: Record<string, string>;
@@ -346,11 +347,12 @@ export interface LogisticsBoard {
     mode?: string;
     bus_ids?: string[];
     custom_vehicle?: string;
+    driver?: string;
     depart_time?: string;
     leader?: string;
     note?: string;
   }>;
-  transfer_guest_overrides?: Record<string, Record<string, { mode?: string; note?: string }>>;
+  transfer_guest_overrides?: Record<string, { mode?: 'bus' | 'car' | 'self' | 'host' | string; note?: string; updated_at?: string }>;
   transfer_assigned_gids?: { arrival?: string[]; departure?: string[] };
   meals?: MealTableRecord[];
   meal_calendar?: Record<string, Record<string, { enabled?: boolean; config?: Record<string, unknown> }>>;

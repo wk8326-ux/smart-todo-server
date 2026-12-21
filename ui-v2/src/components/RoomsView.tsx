@@ -1255,7 +1255,7 @@ export function RoomsView({
   const [dayCloseModal, setDayCloseModal] = React.useState<{
     day: string;
     hotelId: string;
-    unconfirmed: Array<{ stay_id: string; guest_id?: string; guest_name?: string; room_no?: string; check_in?: string }>;
+    unconfirmed: Array<{ stay_id: string; guest_id?: string; name?: string; guest_name?: string; room_no?: string; check_in?: string }>;
     resolutions: Record<string, 'checkin' | 'defer_next_day' | 'release'>;
   } | null>(null);
   const [feeModal, setFeeModal] = React.useState<{
@@ -1282,11 +1282,32 @@ export function RoomsView({
   });
 
   const isHotelRestricted = Boolean(session.account?.allowed_hotels?.length);
-  const canEdit = React.useMemo(() => {
-    if (session.is_admin) return true;
-    const acts = session.capabilities?.actions || [];
-    return acts.some((a) => a.startsWith('rooms.') && !a.endsWith('.read')) || session.account?.permissions?.rooms === 'edit';
+  const roomPerms = React.useMemo(() => {
+    if (session.is_admin) {
+      return {
+        canAssign: true,
+        canMove: true,
+        canInventory: true,
+        canCheckin: true,
+        canClose: true,
+        canReopen: true,
+        canException: true,
+      };
+    }
+    const acts = new Set(session.capabilities?.actions || []);
+    const legacyEdit = acts.size === 0 && session.account?.permissions?.rooms === 'edit';
+    return {
+      canAssign: acts.has('rooms.assign') || legacyEdit,
+      canMove: acts.has('rooms.move') || legacyEdit,
+      canInventory: acts.has('rooms.inventory') || legacyEdit,
+      canCheckin: acts.has('rooms.checkin') || legacyEdit,
+      canClose: acts.has('rooms.close') || legacyEdit,
+      canReopen: acts.has('rooms.reopen') || legacyEdit,
+      canException: acts.has('rooms.exception') || legacyEdit,
+    };
   }, [session]);
+  const { canAssign, canMove, canInventory, canCheckin, canClose, canReopen, canException } = roomPerms;
+  const canEdit = canAssign || canMove || canInventory || canCheckin || canClose || canReopen || canException;
 
   const boardQuery = useQuery({
     queryKey: ['logistics-board', projectId],
@@ -1375,7 +1396,17 @@ export function RoomsView({
 
   const hotelRoomIds = React.useMemo(() => new Set(hotelRooms.map((r) => r.room_id)), [hotelRooms]);
   const tripWindows = board?.guest_trip_windows || {};
-  const validHotelIds = React.useMemo(() => new Set(hotels.map((h) => h.id)), [hotels]);
+  const validHotelIds = React.useMemo(() => {
+    const s = new Set(hotels.map((h) => h.id));
+    for (const hid of Object.keys(board?.all_hotel_names || {})) {
+      if (hid) s.add(hid);
+    }
+    return s;
+  }, [hotels, board?.all_hotel_names]);
+  const otherHotelLockedGuests = React.useMemo(
+    () => (board?.other_hotel_locked_guests || {}) as Record<string, { hotel_id?: string; hotel_name?: string; room_no?: string } | string | boolean>,
+    [board?.other_hotel_locked_guests],
+  );
 
   const getGuestHotelId = React.useCallback(
     (g: GuestRecord) => {
@@ -1667,8 +1698,8 @@ export function RoomsView({
       const res = (await logisticsRoomAction(projectId, 'close_day', {
         hotel_id: activeHotel.id,
         day: effectiveDay,
-        force: true,
-      })) as { action_result?: { status?: string; unconfirmed?: Array<{ stay_id: string; guest_id?: string; guest_name?: string; room_no?: string; check_in?: string }> } };
+        force: false,
+      })) as { action_result?: { status?: string; unconfirmed?: Array<{ stay_id: string; guest_id?: string; name?: string; guest_name?: string; room_no?: string; check_in?: string }> } };
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
       const ar = res?.action_result || {};
@@ -1718,7 +1749,7 @@ export function RoomsView({
       await logisticsRoomAction(projectId, action, payload);
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
-      if (action !== 'undo' && UNDOABLE_ACTIONS.has(action)) {
+      if (!isHotelRestricted && action !== 'undo' && UNDOABLE_ACTIONS.has(action)) {
         toast(okMsg, 'success', {
           action: {
             label: '撤回',
@@ -1782,7 +1813,19 @@ export function RoomsView({
     if (!guestId) return;
 
     if (overId === 'pool::unassign' && sourceRoomId) {
-      await runAction('remove_guest_from_all', { guest_id: guestId }, '已退回待分池');
+      if (!canMove) {
+        toast('当前账号无调房/退池权限', 'error');
+        return;
+      }
+      const matchStay =
+        activeStays.find(
+          (st) => st.guest_id === guestId && st.room_id === sourceRoomId && st.check_in <= effectiveDay && effectiveDay < st.check_out,
+        ) || activeStays.find((st) => st.guest_id === guestId && st.room_id === sourceRoomId);
+      if (matchStay?.stay_id) {
+        await runAction('remove_stay', { stay_id: matchStay.stay_id }, '已移出当前入住段');
+      } else {
+        await runAction('remove_slot', { room_id: sourceRoomId, guest_id: guestId }, '已移出当前房间');
+      }
       return;
     }
     if (overId.startsWith('gantt::')) {
@@ -2063,7 +2106,7 @@ export function RoomsView({
 
           <div className="flex flex-wrap items-center gap-1.5">
             {/* 1. 智能排房（唯一主按钮） */}
-            {canEdit && activeHotel && poolScope !== 'other' && (
+            {canAssign && activeHotel && poolScope !== 'other' && (
               <Button
                 size="sm"
                 variant="primary"
@@ -2104,7 +2147,7 @@ export function RoomsView({
             )}
 
             {/* 3. 锁定（锁定当前酒店+当前日期，禁止误操作调整；再点解锁） */}
-            {canEdit && activeHotel && (
+            {(isClosedDay ? canReopen : canClose) && activeHotel && (
               <Button
                 size="sm"
                 variant={isClosedDay ? 'secondary' : 'ghost'}
@@ -2133,7 +2176,7 @@ export function RoomsView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-[184px]">
-                  {canEdit && session.is_admin && (
+                  {canInventory && (
                     <DropdownMenuItem onSelect={() => openEditHotelModal(activeHotel)}>
                       <Settings2 className="h-3.5 w-3.5 opacity-75" />
                       <span>设置</span>
@@ -2529,7 +2572,15 @@ export function RoomsView({
                             canEdit={canEdit && !isClosedDay}
                             onClickPref={() => openPrefModal(g)}
                             extraAction={
-                              canEdit && activeHotel && poolScope !== 'hotel' ? (
+                              activeHotel && poolScope === 'other' && Boolean(otherHotelLockedGuests[g.guest_id]) ? (
+                                <span
+                                  title="该人员已在其他酒店锁房，不可跨店抢调"
+                                  className="inline-flex h-5 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 text-[10px] font-medium text-amber-600 dark:text-amber-300"
+                                >
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>他店已锁</span>
+                                </span>
+                              ) : ((poolScope === 'unassigned' && canAssign) || (poolScope === 'other' && canMove)) && activeHotel ? (
                                 <button
                                   type="button"
                                   onPointerDown={(e) => e.stopPropagation()}
@@ -2549,7 +2600,7 @@ export function RoomsView({
                                   <ArrowRightLeft className="h-2.5 w-2.5" />
                                   <span>调入</span>
                                 </button>
-                              ) : canEdit && activeHotel && poolScope === 'hotel' ? (
+                              ) : canAssign && activeHotel && poolScope === 'hotel' ? (
                                 <button
                                   type="button"
                                   onPointerDown={(e) => e.stopPropagation()}
@@ -3301,7 +3352,7 @@ export function RoomsView({
                 </div>
                 {canEdit && (
                   <div className="space-y-2">
-                    {cf.kind === 'mixed_gender' && (
+                    {cf.kind === 'mixed_gender' && canException && (
                       <div className="space-y-2 rounded-[8px] border border-[var(--border-hairline)] p-3">
                         <Input
                           value={conflictModal.mixedNote}
@@ -3641,7 +3692,7 @@ export function RoomsView({
                     <div key={u.stay_id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12.5px]">
                       <div className="min-w-0">
                         <span className="font-medium text-[var(--text-primary)]">
-                          {u.guest_name || guestMap.get(u.guest_id || '')?.name || u.stay_id}
+                          {u.name || u.guest_name || guestMap.get(u.guest_id || '')?.name || u.stay_id}
                         </span>
                         {u.room_no && (
                           <span className="ml-2 font-mono text-[11.5px] text-[var(--text-tertiary)]">{u.room_no}</span>
