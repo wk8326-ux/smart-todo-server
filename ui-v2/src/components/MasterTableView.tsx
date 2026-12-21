@@ -25,7 +25,7 @@ import {
   type GuestRecord,
   type LogisticsBoard,
 } from '../lib/api';
-import { parseTripLegs } from '../lib/tripLegs';
+import { detectMultilegConflict, parseTripLegs, type RawTripLeg } from '../lib/tripLegs';
 import { cn } from '../lib/utils';
 import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
@@ -58,9 +58,13 @@ interface MasterRow {
   arr_date: string;
   arr_flight: string;
   arr_time: string;
+  arr_route: string;
+  arr_legs?: RawTripLeg[];
   dep_date: string;
   dep_flight: string;
   dep_time: string;
+  dep_route: string;
+  dep_legs?: RawTripLeg[];
   hotel_room: string;
   diet: string;
   note: string;
@@ -157,9 +161,13 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
       arr_date: String(arr?.trip_date || g.arr_date || '').trim(),
       arr_flight: String(arr?.transport_no || g.arr_flight || '').trim(),
       arr_time: String(arr?.trip_time || g.arr_time || '').trim(),
+      arr_route: String(arr?.route || g.arr_route || '').trim(),
+      arr_legs: (arr as unknown as { legs?: RawTripLeg[] } | undefined)?.legs,
       dep_date: String(dep?.trip_date || g.dep_date || '').trim(),
       dep_flight: String(dep?.transport_no || g.dep_flight || '').trim(),
       dep_time: String(dep?.trip_time || g.dep_time || '').trim(),
+      dep_route: String(dep?.route || g.dep_route || '').trim(),
+      dep_legs: (dep as unknown as { legs?: RawTripLeg[] } | undefined)?.legs,
       hotel_room: roomByGuest.get(g.guest_id) || '',
       diet: String((g as unknown as Record<string, string>).diet_note || g.diet || g.dietary || '').trim(),
       note: String(g.note || g.source_note || '').trim(),
@@ -352,8 +360,11 @@ export function MasterTableView({
           baseDate: dir === 'departure' ? r.dep_date : r.arr_date,
           transportNo: dir === 'departure' ? r.dep_flight : r.arr_flight,
           tripTime: dir === 'departure' ? r.dep_time : r.arr_time,
+          route: dir === 'departure' ? r.dep_route : r.arr_route,
+          rawLegs: dir === 'departure' ? r.dep_legs : r.arr_legs,
           direction: dir,
         });
+        const conflictMsg = hasMulti ? detectMultilegConflict(legs) : '';
         if (!hasMulti) {
           const lg = legs[0];
           if (kind === 'date') {
@@ -379,14 +390,18 @@ export function MasterTableView({
           return <span>{lg?.time || '—'}</span>;
         }
         return (
-          <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+          <div className="flex flex-col gap-0.5 py-0.5 leading-tight" title={conflictMsg || undefined}>
             {legs.map((lg, idx) => (
               <div
                 key={idx}
                 className={cn(
                   'flex items-center gap-1 text-[11.5px]',
                   kind === 'flight' && 'font-mono',
-                  lg.isPrimary ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                  kind === 'time' && conflictMsg
+                    ? 'font-medium text-[var(--status-red)]'
+                    : lg.isPrimary
+                      ? 'font-semibold text-[var(--text-primary)]'
+                      : 'text-[var(--text-tertiary)]',
                 )}
               >
                 <span>{kind === 'date' ? lg.date || '—' : kind === 'flight' ? lg.code || '—' : lg.time || '—'}</span>
@@ -394,6 +409,9 @@ export function MasterTableView({
                   <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-500">
                     +{lg.dayOffset}
                   </span>
+                )}
+                {kind === 'time' && idx === 0 && conflictMsg && (
+                  <span className="rounded bg-rose-500/15 px-1 text-[9.5px] font-semibold text-rose-500">冲突</span>
                 )}
               </div>
             ))}
@@ -409,7 +427,10 @@ export function MasterTableView({
           tabular: true,
           multiline: true,
           editable: true,
-          getValue: (r) => r.arr_date,
+          getValue: (r) => {
+            const { legs, hasMulti } = parseTripLegs({ baseDate: r.arr_date, transportNo: r.arr_flight, tripTime: r.arr_time, route: r.arr_route, rawLegs: r.arr_legs, direction: 'arrival' });
+            return hasMulti ? legs.map((l) => l.date || r.arr_date).join(' / ') : r.arr_date;
+          },
           renderCell: (r) => renderLegStack(r, 'arrival', 'date'),
           onCommitEdit: (r, v) => commitInlineField(r, 'arr_date', v),
         },
@@ -442,7 +463,10 @@ export function MasterTableView({
           tabular: true,
           multiline: true,
           editable: true,
-          getValue: (r) => r.dep_date,
+          getValue: (r) => {
+            const { legs, hasMulti } = parseTripLegs({ baseDate: r.dep_date, transportNo: r.dep_flight, tripTime: r.dep_time, route: r.dep_route, rawLegs: r.dep_legs, direction: 'departure' });
+            return hasMulti ? legs.map((l) => l.date || r.dep_date).join(' / ') : r.dep_date;
+          },
           renderCell: (r) => renderLegStack(r, 'departure', 'date'),
           onCommitEdit: (r, v) => commitInlineField(r, 'dep_date', v),
         },
@@ -545,10 +569,16 @@ export function MasterTableView({
       mobile: row.mobile,
       id_card: row.id_card,
       vip_level: row.vip_level,
-      arr_date: row.arr_date,
+      arr_date: (() => {
+        const { legs, hasMulti } = parseTripLegs({ baseDate: row.arr_date, transportNo: row.arr_flight, tripTime: row.arr_time, route: row.arr_route, rawLegs: row.arr_legs, direction: 'arrival' });
+        return hasMulti ? legs.map((l) => l.date || row.arr_date).join(' / ') : row.arr_date;
+      })(),
       arr_flight: row.arr_flight,
       arr_time: row.arr_time,
-      dep_date: row.dep_date,
+      dep_date: (() => {
+        const { legs, hasMulti } = parseTripLegs({ baseDate: row.dep_date, transportNo: row.dep_flight, tripTime: row.dep_time, route: row.dep_route, rawLegs: row.dep_legs, direction: 'departure' });
+        return hasMulti ? legs.map((l) => l.date || row.dep_date).join(' / ') : row.dep_date;
+      })(),
       dep_flight: row.dep_flight,
       dep_time: row.dep_time,
       diet: row.diet,

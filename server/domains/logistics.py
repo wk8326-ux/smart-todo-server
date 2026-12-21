@@ -9970,6 +9970,31 @@ class LogisticsStore:
             result = self._upsert_master_guest(task_id, merged, actor=actor)
             return result
 
+    @classmethod
+    def _norm_import_dates_multi(cls, val: Any, col_label: str) -> tuple[list[str], str]:
+        if val is None:
+            return [], ""
+        if hasattr(val, "strftime"):
+            d, err = cls._norm_import_date(val, col_label)
+            return ([d] if d else []), err
+        raw = str(val).strip()
+        if not raw or raw in {"-", "—", "/", "待定"}:
+            return [], ""
+        # Detect explicit multi-leg date separator: "2026-12-19 / 2026-12-20" or "2026-12-19；2026-12-20"
+        if re.search(r"\d\s*[/；;、,，]\s*\d{2,4}", raw) and not re.match(r"^\d{4}/\d{1,2}/\d{1,2}$", raw):
+            segs = [x.strip() for x in re.split(r"\s*[/；;、,，]+\s*", raw) if x.strip()]
+            if len(segs) > 1:
+                out: list[str] = []
+                for seg in segs:
+                    d, err = cls._norm_import_date(seg, col_label)
+                    if err:
+                        return [], err
+                    if d:
+                        out.append(d)
+                return out, ""
+        d, err = cls._norm_import_date(raw, col_label)
+        return ([d] if d else []), err
+
     def _upsert_master_guest(
         self,
         task_id: str,
@@ -10005,12 +10030,14 @@ class LogisticsStore:
             raise ValueError(att_err)
         attendance_status = att_val or "confirmed"
 
-        arr_date, ad_err = self._norm_import_date(payload.get("arr_date"), "去程日期")
+        arr_dates, ad_err = self._norm_import_dates_multi(payload.get("arr_date"), "去程日期")
         if ad_err:
             raise ValueError(ad_err)
-        dep_date, dd_err = self._norm_import_date(payload.get("dep_date"), "返程日期")
+        arr_date = arr_dates[-1] if arr_dates else ""
+        dep_dates, dd_err = self._norm_import_dates_multi(payload.get("dep_date"), "返程日期")
         if dd_err:
             raise ValueError(dd_err)
+        dep_date = dep_dates[0] if dep_dates else ""
         arr_flight = _normalize_transport_no(payload.get("arr_flight"))
         arr_time = str(payload.get("arr_time") or "").strip()
         arr_route = str(payload.get("arr_route") or "").strip()
@@ -10095,9 +10122,9 @@ class LogisticsStore:
             )
 
             # Upsert arrival / departure trips when any trip field was provided in payload
-            for direction, prefix, d_val, f_val, t_val, r_val, rk_val in (
-                ("arrival", "arr", arr_date, arr_flight, arr_time, arr_route, arr_remark),
-                ("departure", "dep", dep_date, dep_flight, dep_time, dep_route, dep_remark),
+            for direction, prefix, d_val, d_list, f_val, t_val, r_val, rk_val in (
+                ("arrival", "arr", arr_date, arr_dates, arr_flight, arr_time, arr_route, arr_remark),
+                ("departure", "dep", dep_date, dep_dates, dep_flight, dep_time, dep_route, dep_remark),
             ):
                 has_keys = any(f"{prefix}_{k}" in payload for k in ("date", "flight", "time", "route", "remark"))
                 if not has_keys:
@@ -10118,7 +10145,23 @@ class LogisticsStore:
                     eff_tid = cur_t["trip_id"] if cur_t else trp_id
                     eta = f"{d_val} {t_val}".strip() if (d_val or t_val) else ""
                     p_status = "clean" if f_val else "empty"
-                    legs_json = json.dumps(_rebuild_legs_from_transport(f_val, d_val, direction), ensure_ascii=False) if f_val else "[]"
+                    if f_val:
+                        prev_legs = _parse_legs_json(cur_t["legs_json"]) if cur_t else []
+                        rebuilt_legs = _rebuild_legs_from_transport(f_val, d_val, direction, prev_legs=prev_legs)
+                        if len(d_list) > 1:
+                            for idx_l, seg_d in enumerate(d_list):
+                                if idx_l < len(rebuilt_legs) and seg_d:
+                                    rebuilt_legs[idx_l]["date"] = seg_d
+                        elif len(d_list) == 1 and d_val:
+                            if len(rebuilt_legs) == 1:
+                                rebuilt_legs[0]["date"] = d_val
+                            elif cur_t is None or str(cur_t["trip_date"] or "").strip() != d_val:
+                                for lg_it in rebuilt_legs:
+                                    if lg_it.get("is_primary"):
+                                        lg_it["date"] = d_val
+                        legs_json = json.dumps(rebuilt_legs, ensure_ascii=False)
+                    else:
+                        legs_json = "[]"
                     conn.execute(
                         """
                         INSERT INTO trips(

@@ -161,6 +161,15 @@ class BusinessService:
                             tr = conn.execute('SELECT * FROM trips WHERE guest_id=? AND direction=?', (old['guest_id'], 'departure' if prefix == 'dep' else 'arrival')).fetchone()
                             col = {'date':'trip_date','flight':'transport_no','time':'trip_time','route':'route','remark':'remark'}[suffix]
                             previous = tr[col] if tr else ''
+                            if suffix == 'date' and tr:
+                                try:
+                                    legs_raw = json.loads(tr['legs_json'] or '[]')
+                                    if isinstance(legs_raw, list) and len(legs_raw) > 1:
+                                        leg_ds = [str(lg.get('date') or tr['trip_date'] or '').strip() for lg in legs_raw if isinstance(lg, dict)]
+                                        if len(leg_ds) > 1:
+                                            previous = ' / '.join(leg_ds)
+                                except Exception:
+                                    pass
                         if str(previous or '') != str(val or ''):
                             ov = bool(str(previous or '').strip())
                             if ov:
