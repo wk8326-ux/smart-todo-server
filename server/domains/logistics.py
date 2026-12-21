@@ -3338,7 +3338,7 @@ class LogisticsStore:
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
                     t_no_in = str(item.get("transport_no") or "").strip()
                     eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
-                    date_segs, _d_err = cls._norm_import_dates_multi(t_date, "行程日期") if t_date else ([], "")
+                    date_segs, _d_err = self._norm_import_dates_multi(t_date, "行程日期") if t_date else ([], "")
                     if len(date_segs) > 1:
                         primary_date_in = date_segs[0] if direction == "departure" else date_segs[-1]
                     elif len(date_segs) == 1:
