@@ -3646,6 +3646,34 @@ class LogisticsStore:
     # ------------------------------------------------------------------
     # One-Click Approve Blue (agent_pending -> confirmed)
     # ------------------------------------------------------------------
+    def set_trip_review_state(
+        self,
+        task_id: str,
+        guest_id: str,
+        direction: str,
+        review_state: str,
+    ) -> dict[str, Any]:
+        gid = str(guest_id or "").strip()
+        dir_norm = "departure" if str(direction or "").strip().lower() == "departure" else "arrival"
+        state = str(review_state or "").strip().lower()
+        if state not in {"confirmed", "human_edited"}:
+            raise ValueError(f"无效的锁定状态：{review_state}")
+        if not gid:
+            raise ValueError("缺少 guest_id")
+        now = _now_iso()
+        with self._connect(task_id) as conn:
+            cur = conn.execute(
+                "SELECT trip_id FROM trips WHERE guest_id = ? AND direction = ?",
+                (gid, dir_norm),
+            ).fetchone()
+            if not cur:
+                raise ValueError("未找到对应的行程记录")
+            conn.execute(
+                "UPDATE trips SET review_state = ?, updated_at = ? WHERE trip_id = ?",
+                (state, now, cur["trip_id"]),
+            )
+        return {"trip_id": cur["trip_id"], "guest_id": gid, "direction": dir_norm, "review_state": state}
+
     def approve_agent_changes(self, task_id: str, kinds: list[str] | None = None) -> dict[str, Any]:
         targets = [k for k in (kinds or ["guests", "trips", "transfers", "rooms", "meals"]) if k in {"guests", "trips", "transfers", "rooms", "meals"}]
         approved = 0
@@ -10262,13 +10290,19 @@ class LogisticsStore:
                         legs_json = json.dumps(rebuilt_legs, ensure_ascii=False)
                     else:
                         legs_json = "[]"
+                    prev_state = str(cur_t["review_state"] or "confirmed") if cur_t else "confirmed"
+                    prev_t = str(cur_t["trip_time"] or "").strip() if cur_t else ""
+                    prev_r = str(cur_t["route"] or "").strip() if cur_t else ""
+                    time_edited = bool(t_val and t_val != prev_t)
+                    route_edited = bool(r_val and r_val != prev_r)
+                    eff_trip_state = "human_edited" if (time_edited or route_edited or prev_state == "human_edited") else "confirmed"
                     conn.execute(
                         """
                         INSERT INTO trips(
                             trip_id, guest_id, direction, transport_no, terminal, eta,
                             trip_date, trip_time, route, remark, raw_text, parse_status,
                             raw_hash, legs_json, status, review_state, source_note, updated_at
-                        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 'ontime', 'human_edited', ?, ?)
+                        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 'ontime', ?, ?, ?)
                         ON CONFLICT(trip_id) DO UPDATE SET
                             transport_no=excluded.transport_no,
                             eta=excluded.eta,
@@ -10279,14 +10313,14 @@ class LogisticsStore:
                             raw_text=excluded.raw_text,
                             parse_status=excluded.parse_status,
                             legs_json=excluded.legs_json,
-                            review_state='human_edited',
+                            review_state=excluded.review_state,
                             source_note=excluded.source_note,
                             updated_at=excluded.updated_at
                         """,
                         (
                             eff_tid, gid, direction, f_val, eta,
                             d_val, t_val, r_val, rk_val,
-                            f"{d_val} {f_val} {t_val}".strip(), p_status, legs_json, actor, now,
+                            f"{d_val} {f_val} {t_val}".strip(), p_status, legs_json, eff_trip_state, actor, now,
                         ),
                     )
 

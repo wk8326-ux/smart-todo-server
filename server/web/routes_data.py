@@ -658,6 +658,40 @@ def data_routes(bridge: Any) -> list[Route]:
                     except Exception:
                         pass
 
+        if name == "app_human_update_logistics" and arguments.get("kind") == "trips":
+            _raw_t_items = arguments.get("items") or []
+            if (
+                isinstance(_raw_t_items, list)
+                and _raw_t_items
+                and all(
+                    isinstance(it, dict)
+                    and "review_state" in it
+                    and not any(k in it for k in ("trip_date", "transport_no", "trip_time", "route", "remark"))
+                    for it in _raw_t_items
+                )
+            ):
+                try:
+                    _lock_results = [
+                        bridge.storage.logistics.set_trip_review_state(
+                            tid_arg,
+                            str(it.get("guest_id") or ""),
+                            str(it.get("direction") or "arrival"),
+                            str(it.get("review_state") or "confirmed"),
+                        )
+                        for it in _raw_t_items
+                    ]
+                    _board_after = _filter_logistics_board_for_account(
+                        bridge.storage.get_logistics_board(tid_arg),
+                        sess.get("account") or {},
+                    )
+                    return json_resp(bridge, {
+                        "isError": False,
+                        "content": [{"type": "text", "text": "已更新锁定状态"}],
+                        "structuredContent": {"results": _lock_results, "needs_review": False, "logistics_board": _board_after},
+                    })
+                except (ValueError, PermissionError, TypeError) as exc:
+                    return json_resp(bridge, _err_payload(str(exc)))
+
         if name in {"app_update_guest_attendance", "app_archive_logistics_guests"} or (name == "app_human_update_logistics" and arguments.get("kind") in {"guests", "trips"}):
             try:
                 svc_legacy = BusinessService(bridge.storage)

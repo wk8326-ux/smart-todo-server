@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Loader2, RefreshCw, Upload, MoreHorizontal } from 'lucide-react';
+import { Download, Loader2, Lock, LockOpen, RefreshCw, Upload, MoreHorizontal } from 'lucide-react';
 import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
@@ -34,6 +34,7 @@ interface TripRow {
   needs_multileg_review: boolean;
   leg_conflict: string;
   leg_warn: string;
+  is_locked: boolean;
 }
 
 function isSelfTravelText(raw: string): boolean {
@@ -107,6 +108,7 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
         const iss = hasMulti ? detectMultilegTimingIssue(legs) : { level: '', message: '' };
         return iss.level === 'warn' ? iss.message : '';
       })(),
+      is_locked: revState === 'human_edited',
     });
   }
   return out;
@@ -120,7 +122,7 @@ export function TripsView({
 }: {
   projectId: string;
   session: AuthSession;
-  initialFilter?: 'all' | 'missing' | 'self' | 'multileg' | 'conflict' | 'warn';
+  initialFilter?: 'all' | 'missing' | 'self' | 'multileg' | 'conflict' | 'warn' | 'locked';
   onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
@@ -129,7 +131,7 @@ export function TripsView({
   const [search, setSearch] = React.useState('');
   const [syncing, setSyncing] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
-  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self' | 'multileg' | 'conflict' | 'warn'>(initialFilter || 'all');
+  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self' | 'multileg' | 'conflict' | 'warn' | 'locked'>(initialFilter || 'all');
 
   React.useEffect(() => {
     if (initialFilter) setQuickFilter(initialFilter);
@@ -153,12 +155,14 @@ export function TripsView({
   const multilegCount = React.useMemo(() => allRows.filter((r) => r.has_multileg).length, [allRows]);
   const conflictCount = React.useMemo(() => allRows.filter((r) => Boolean(r.leg_conflict)).length, [allRows]);
   const warnCount = React.useMemo(() => allRows.filter((r) => Boolean(r.leg_warn)).length, [allRows]);
+  const lockedCount = React.useMemo(() => allRows.filter((r) => r.is_locked).length, [allRows]);
   const rows = React.useMemo(() => {
     if (quickFilter === 'missing') return allRows.filter((r) => r.is_missing);
     if (quickFilter === 'self') return allRows.filter((r) => r.is_self_travel);
     if (quickFilter === 'multileg') return allRows.filter((r) => r.has_multileg);
     if (quickFilter === 'conflict') return allRows.filter((r) => Boolean(r.leg_conflict));
     if (quickFilter === 'warn') return allRows.filter((r) => Boolean(r.leg_warn));
+    if (quickFilter === 'locked') return allRows.filter((r) => r.is_locked);
     return allRows;
   }, [allRows, quickFilter]);
 
@@ -181,6 +185,26 @@ export function TripsView({
     [projectId, dir],
   );
 
+  const toggleLock = React.useCallback(
+    async (row: TripRow) => {
+      if (!canEdit) return;
+      const nextState = row.is_locked ? 'confirmed' : 'human_edited';
+      try {
+        await updateTripCell(projectId, {
+          guest_id: row.guest_id,
+          direction: dir,
+          review_state: nextState,
+        });
+        toast(row.is_locked ? `已解锁「${row.name}」，同步时将自动更新` : `已锁定「${row.name}」，同步时跳过覆盖`, 'success');
+        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '操作失败', 'error');
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projectId, dir, canEdit],
+  );
+
   const handleSync = async () => {
     setSyncing(true);
     try {
@@ -197,7 +221,48 @@ export function TripsView({
 
   const columns = React.useMemo<GridColumnMeta<TripRow>[]>(
     () => [
-      { key: 'name', label: '姓名', width: 110, stickyLeft: true, getValue: (r) => r.name },
+      {
+        key: 'name',
+        label: '姓名',
+        width: 120,
+        stickyLeft: true,
+        getValue: (r) => r.name,
+        renderCell: (r) => (
+          <div className="group/name flex items-center gap-1.5 min-w-0">
+            {r.is_locked && (
+              <button
+                type="button"
+                disabled={!canEdit}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleLock(r);
+                }}
+                title={canEdit ? '已人工锁定（同步时跳过覆盖），点击解锁' : '已人工锁定（同步时跳过覆盖）'}
+                className={cn(
+                  'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-amber-500/90 transition-colors',
+                  canEdit ? 'hover:bg-amber-500/15 hover:text-amber-400 cursor-pointer' : 'cursor-default',
+                )}
+              >
+                <Lock className="h-3 w-3" />
+              </button>
+            )}
+            <span className="truncate">{r.name}</span>
+            {!r.is_locked && canEdit && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleLock(r);
+                }}
+                title="锁定此行（防止同步覆盖）"
+                className="ml-auto inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-tertiary)] opacity-0 transition-opacity group-hover/name:opacity-70 hover:!opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <LockOpen className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        ),
+      },
       { key: 'dept', label: '部门', width: 132, getValue: (r) => r.dept },
       {
         key: 'trip_date',
@@ -371,7 +436,7 @@ export function TripsView({
         onCommitEdit: (r, v) => commitField(r, 'remark', v),
       },
     ],
-    [dir, commitField],
+    [dir, commitField, canEdit, toggleLock],
   );
 
   const handleGridVisibleChange = React.useCallback(
@@ -480,6 +545,23 @@ export function TripsView({
               >
                 <span>换乘提醒</span>
                 <span>{warnCount}</span>
+              </button>
+            )}
+            {lockedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuickFilter(quickFilter === 'locked' ? 'all' : 'locked')}
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+                  quickFilter === 'locked'
+                    ? 'border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]',
+                )}
+                title="查看已人工锁定（同步跳过覆盖）的行程"
+              >
+                <Lock className="h-3 w-3 text-amber-500/90" />
+                <span>已锁定</span>
+                <span>{lockedCount}</span>
               </button>
             )}
           </div>
