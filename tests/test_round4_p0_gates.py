@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "server"))
 
 from storage import WorkdeskStorage
-from web.auth import _check_tool_permission
+from web.auth import authorize_lan_tool_call
 from web_bridge import WorkdeskWebBridge
 
 
@@ -138,7 +138,7 @@ class Round4P0GateTests(unittest.TestCase):
             "allowed_hotels": ["h_b"],
             "permissions": {"rooms": "edit"},
         }
-        err = _check_tool_permission(
+        err = authorize_lan_tool_call(
             hotel_b_acc,
             "app_logistics_room_action",
             {
