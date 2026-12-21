@@ -233,12 +233,12 @@ export function Sidebar({
 
         {/* 固定宽度右侧槽位：日期与操作按钮平滑淡切，按钮永远保留在布局流中防止弹出菜单飘到左上角 */}
         <div
-          className="relative flex h-6 w-11 shrink-0 items-center justify-end"
+          className="relative flex h-6 min-w-[42px] shrink-0 items-center justify-end"
           onClick={(e) => e.stopPropagation()}
         >
           <span
             className={cn(
-              'pointer-events-none text-[11px] text-[var(--text-tertiary)] tabular-nums transition-opacity duration-100',
+              'pointer-events-none whitespace-nowrap text-[11px] leading-none text-[var(--text-tertiary)] tabular-nums transition-opacity duration-100',
               isMenuOpen ? 'opacity-0' : 'opacity-100 group-hover:opacity-0',
             )}
           >

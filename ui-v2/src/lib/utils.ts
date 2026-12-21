@@ -68,11 +68,11 @@ export function formatRelativeDate(iso?: string | number | null): string {
   if (!d) return '';
   const now = new Date();
   const diffMs = now.getTime() - d.getTime();
+  if (diffMs < 60000) return '刚刚';
   const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin >= 0 && diffMin < 1) return '刚刚';
-  if (diffMin >= 1 && diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return `${diffMin}m`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr >= 1 && diffHr < 24) return `${diffHr} 小时前`;
+  if (diffHr < 24) return `${diffHr}h`;
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${mm}/${dd}`;
