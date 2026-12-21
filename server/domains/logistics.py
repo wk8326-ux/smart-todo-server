@@ -10077,7 +10077,7 @@ class LogisticsStore:
         return cleaned, ""
 
     def upsert_master_guest(
-        self, task_id: str, payload: dict[str, Any], *, actor: str = "汇总表权威维护"
+        self, task_id: str, payload: dict[str, Any], *, actor: str = "汇总表权威维护", origin: str = "human"
     ) -> dict[str, Any]:
         """Partial updates never clear fields that the caller did not supply."""
         with self.transaction(task_id) as conn:
@@ -10092,7 +10092,7 @@ class LogisticsStore:
                     for key, column in {'date': 'trip_date', 'flight': 'transport_no', 'time': 'trip_time', 'route': 'route', 'remark': 'remark'}.items():
                         merged[f'{prefix}_{key}'] = tr[column]
             merged.update(incoming)
-            result = self._upsert_master_guest(task_id, merged, actor=actor)
+            result = self._upsert_master_guest(task_id, merged, actor=actor, origin=origin)
             return result
 
     @classmethod
@@ -10129,6 +10129,7 @@ class LogisticsStore:
         payload: dict[str, Any],
         *,
         actor: str = "汇总表权威维护",
+        origin: str = "human",
     ) -> dict[str, Any]:
         """Authoritative single-guest upsert from Master table: writes guests + arrival/departure trips directly."""
         if not isinstance(payload, dict):
@@ -10259,15 +10260,17 @@ class LogisticsStore:
                     continue
                 trp_id = f"trp_{prefix}_{gid}"
                 cur_t = conn.execute("SELECT * FROM trips WHERE guest_id = ? AND direction = ?", (gid, direction)).fetchone()
+                is_agent_origin = str(origin or "").strip().lower() == "agent"
                 if not (d_val or f_val or t_val or r_val or rk_val):
                     if cur_t is not None:
+                        clear_state = "confirmed" if is_agent_origin else "human_edited"
                         conn.execute(
                             """
                             UPDATE trips SET transport_no='', trip_date='', trip_time='', eta='', route='', remark='',
-                                parse_status='empty', review_state='human_edited', source_note=?, updated_at=?
+                                parse_status='empty', review_state=?, source_note=?, updated_at=?
                             WHERE trip_id=?
                             """,
-                            (actor, now, cur_t["trip_id"]),
+                            (clear_state, actor, now, cur_t["trip_id"]),
                         )
                 else:
                     eff_tid = cur_t["trip_id"] if cur_t else trp_id
@@ -10295,7 +10298,10 @@ class LogisticsStore:
                     prev_r = str(cur_t["route"] or "").strip() if cur_t else ""
                     time_edited = bool(t_val and t_val != prev_t)
                     route_edited = bool(r_val and r_val != prev_r)
-                    eff_trip_state = "human_edited" if (time_edited or route_edited or prev_state == "human_edited") else "confirmed"
+                    if is_agent_origin:
+                        eff_trip_state = prev_state if prev_state == "human_edited" else "confirmed"
+                    else:
+                        eff_trip_state = "human_edited" if (time_edited or route_edited or prev_state == "human_edited") else "confirmed"
                     conn.execute(
                         """
                         INSERT INTO trips(

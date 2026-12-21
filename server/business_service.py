@@ -486,7 +486,7 @@ class BusinessService:
                         old = conn.execute('SELECT * FROM guests WHERE guest_id=?',(d.get('guest_id',''),)).fetchone()
                         before_row = dict(old) if old is not None else None
                         old_trips=[dict(r) for r in conn.execute('SELECT * FROM trips WHERE guest_id=?',(d.get('guest_id',''),))]
-                        r=self.store.upsert_master_guest(project_id,d,actor=plan['proposer_name'])
+                        r=self.store.upsert_master_guest(project_id,d,actor=plan['proposer_name'],origin=str(plan.get('origin') or 'human'))
                         authority=self.store._load_meta_json(conn,'online_master_authority',{})
                         authority[r['guest_id']]='active'
                         self.store._save_meta_json(conn,'online_master_authority',authority)
