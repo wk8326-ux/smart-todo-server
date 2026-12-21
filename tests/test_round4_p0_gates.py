@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "server"))
 
 from storage import WorkdeskStorage
 from web.auth import authorize_lan_tool_call
-from web_bridge import WorkdeskWebBridge
+from web_bridge import LocalWebBridge
 
 
 class Round4P0GateTests(unittest.TestCase):
@@ -22,12 +22,16 @@ class Round4P0GateTests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name)
         self.storage = WorkdeskStorage(self.root / "data")
-        self.bridge = WorkdeskWebBridge(
-            self.storage,
-            port=0,
-            server_mode=True,
+        html_path = self.root / "index.html"
+        html_path.write_text("<html></html>", encoding="utf-8")
+        self.bridge = LocalWebBridge(
+            html_path,
+            {"app_get_state": lambda: {"ok": True}},
+            storage=self.storage,
             data_dir=self.root / "data",
+            preferred_port=0,
         )
+        self.bridge.server_mode = True
         self.app = self.bridge.create_asgi_app()
         self.admin_acc = self.storage.create_lan_account(
             username="admin_r4",
