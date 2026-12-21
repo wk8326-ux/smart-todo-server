@@ -147,7 +147,10 @@ def data_routes(bridge: Any) -> list[Route]:
         filter_dashboard_payload(payload_d, modules_d)
         owner_d = str(acc_d.get("id") or "local_admin")
         pref_d = bridge.storage.get_dashboard_preferences(owner_d) if (bridge.storage and hasattr(bridge.storage, "get_dashboard_preferences")) else None
-        payload_d["layout"] = dashboard_layout(pref_d, modules=modules_d)
+        saved_layout = pref_d.get("layout") if isinstance(pref_d, dict) else pref_d
+        saved_prefs = pref_d.get("preferences") if isinstance(pref_d, dict) and isinstance(pref_d.get("preferences"), dict) else {}
+        payload_d["layout"] = dashboard_layout(saved_layout, modules=modules_d)
+        payload_d["preferences"] = saved_prefs
         payload_d["preferences_saved"] = pref_d is not None
         if board_err:
             payload_d["warning"] = board_err
@@ -158,14 +161,30 @@ def data_routes(bridge: Any) -> list[Route]:
         if not sess["authenticated"]:
             return json_resp(bridge, {"error": "请先登录"}, status=401)
         req_dp = await read_json_body(request)
-        if not isinstance(req_dp, dict) or not isinstance(req_dp.get("layout"), list):
+        if not isinstance(req_dp, dict):
+            return json_resp(bridge, {"error": "看板配置格式无效"}, status=400)
+        has_layout = "layout" in req_dp
+        has_prefs = "preferences" in req_dp
+        if (not has_layout and not has_prefs) or (has_layout and not isinstance(req_dp.get("layout"), list)) or (has_prefs and not isinstance(req_dp.get("preferences"), dict)):
             return json_resp(bridge, {"error": "看板配置格式无效"}, status=400)
         acc_dp = sess.get("account") or {}
-        layout_dp = dashboard_layout(req_dp["layout"], modules=dashboard_modules(acc_dp, is_admin=sess["is_admin"]))
+        owner_dp = str(acc_dp.get("id") or "local_admin")
+        mods_dp = dashboard_modules(acc_dp, is_admin=sess["is_admin"])
         if bridge.storage is None or not hasattr(bridge.storage, "save_dashboard_preferences"):
             return json_resp(bridge, {"error": "偏好存储暂不可用"}, status=503)
-        bridge.storage.save_dashboard_preferences(str(acc_dp.get("id") or "local_admin"), layout_dp)
-        return json_resp(bridge, {"ok": True, "layout": layout_dp}, status=200)
+        existing_dp = bridge.storage.get_dashboard_preferences(owner_dp) if hasattr(bridge.storage, "get_dashboard_preferences") else None
+        prev_layout = existing_dp.get("layout") if isinstance(existing_dp, dict) else existing_dp
+        prev_prefs = dict(existing_dp.get("preferences")) if isinstance(existing_dp, dict) and isinstance(existing_dp.get("preferences"), dict) else {}
+        layout_dp = dashboard_layout(req_dp["layout"] if has_layout else prev_layout, modules=mods_dp)
+        if has_prefs:
+            for k_p, v_p in req_dp["preferences"].items():
+                if k_p in {"palette_id", "custom_colors", "kpi_style", "widgets"}:
+                    prev_prefs[k_p] = v_p
+        if has_prefs or isinstance(existing_dp, dict):
+            bridge.storage.save_dashboard_preferences(owner_dp, {"layout": layout_dp, "preferences": prev_prefs})
+        else:
+            bridge.storage.save_dashboard_preferences(owner_dp, layout_dp)
+        return json_resp(bridge, {"ok": True, "layout": layout_dp, "preferences": prev_prefs}, status=200)
 
     async def module_sheet(request: Request):
         sess = resolve_session(bridge, request)

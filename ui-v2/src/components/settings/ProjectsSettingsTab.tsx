@@ -154,17 +154,34 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
       const params: Record<string, string> = { task_id: editingProj.id };
       if (kind === 'table') params.role = 'reference';
       const res = await uploadProjectFile(file, kind, params);
-      const uploadedTable = res.table as { name?: string; path?: string; note?: string } | undefined;
+      const uploadedTable = res.table as { id?: string; name?: string; path?: string; note?: string; role?: string } | undefined;
+      const resLinked = (res as unknown as { linked_tables?: unknown[]; task?: { linked_tables?: unknown[]; master_file?: string } }).linked_tables
+        || (res as unknown as { task?: { linked_tables?: unknown[] } }).task?.linked_tables;
       const uploadedPath = String(res.path || uploadedTable?.path || '');
       setEditingProj((prev) => {
         if (!prev) return prev;
         if (kind === 'master') {
-          return { ...prev, master_file: uploadedPath || prev.master_file };
+          return {
+            ...prev,
+            master_file: uploadedPath || prev.master_file,
+            ...(Array.isArray(resLinked) ? { linked_tables: resLinked as typeof prev.linked_tables } : {}),
+          };
+        }
+        if (Array.isArray(resLinked)) {
+          return { ...prev, linked_tables: resLinked as typeof prev.linked_tables };
         }
         const curLinked = Array.isArray(prev.linked_tables) ? [...prev.linked_tables] : [];
-        if (uploadedTable && uploadedPath) {
+        if (uploadedPath) {
           const exists = curLinked.some((x) => (typeof x === 'string' ? x : x?.path) === uploadedPath);
-          if (!exists) curLinked.push({ name: uploadedTable.name || file.name, path: uploadedPath, note: uploadedTable.note || '' });
+          if (!exists) {
+            curLinked.push({
+              ...(uploadedTable || {}),
+              name: uploadedTable?.name || file.name,
+              path: uploadedPath,
+              note: uploadedTable?.note || '',
+              role: uploadedTable?.role || 'reference',
+            } as typeof curLinked[number]);
+          }
         }
         return { ...prev, linked_tables: curLinked };
       });

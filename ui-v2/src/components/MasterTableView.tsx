@@ -744,11 +744,15 @@ export function MasterTableView({
                   <Download className="h-3.5 w-3.5 opacity-75" />
                   <span>导出</span>
                 </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
-                <Archive className="h-3.5 w-3.5 opacity-75" />
-                <span>回收站</span>
-              </DropdownMenuItem>
+              {canEdit && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setArchiveOpen(true)}>
+                    <Archive className="h-3.5 w-3.5 opacity-75" />
+                    <span>回收站</span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -906,7 +910,7 @@ export function MasterTableView({
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-[var(--text-secondary)] tabular-nums">
                         {g.mobile && <span>手机：{g.mobile}</span>}
                         {g.id_card && <span>身份证：{g.id_card}</span>}
-                        {g.archive_reason && <span>原因：{g.archive_reason}</span>}
+                        {((g as unknown as { removed_reason?: string }).removed_reason || g.archive_reason) && <span>原因：{(g as unknown as { removed_reason?: string }).removed_reason || g.archive_reason}</span>}
                       </div>
                     </div>
                     {canEdit && (

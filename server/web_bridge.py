@@ -142,6 +142,7 @@ class LocalWebBridge:
         self._login_attempts: dict[str, deque] = {}
         self._global_login_attempts: deque = deque()
         self._revoked_sessions: dict[str, int] = {}
+        self._preview_sessions: dict[str, int] = {}
 
     def _record_audit(self, **kwargs: Any) -> None:
         if self._audit_log is None:
@@ -599,11 +600,31 @@ class LocalWebBridge:
                 pass
         return secrets.token_hex(32).encode("utf-8")
 
-    def _sign_session(self, account_id: str) -> str:
+    def _sign_session(self, account_id: str, *, is_preview: bool = False) -> str:
         exp = int(time.time()) + SESSION_TTL_SEC
         payload = f"{account_id}.{exp}.{secrets.token_hex(16)}"
         sig = hmac.new(self._session_key(account_id), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-        return f"{payload}.{sig}"
+        token = f"{payload}.{sig}"
+        if is_preview:
+            token_hash = hashlib.sha256(token.encode()).hexdigest()
+            if self._session_store is not None:
+                self._session_store.mark_preview(token_hash, exp)
+            else:
+                with self._login_lock:
+                    now = int(time.time())
+                    self._preview_sessions = {k: e for k, e in self._preview_sessions.items() if e >= now}
+                    self._preview_sessions[token_hash] = exp
+        return token
+
+    def _is_preview_session(self, token: str) -> bool:
+        if not token:
+            return False
+        token_hash = hashlib.sha256(str(token).encode()).hexdigest()
+        if self._session_store is not None:
+            return self._session_store.is_preview(token_hash)
+        with self._login_lock:
+            exp = self._preview_sessions.get(token_hash)
+            return bool(exp and exp >= int(time.time()))
 
     def _verify_session_token(self, token: str) -> str | None:
         try:

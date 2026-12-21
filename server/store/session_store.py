@@ -53,6 +53,17 @@ class SessionRevocationStore:
                 )
                 conn.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS preview_sessions (
+                        token_hash TEXT PRIMARY KEY,
+                        exp INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_preview_exp ON preview_sessions(exp)"
+                )
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS login_attempts (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         ip TEXT NOT NULL,
@@ -64,6 +75,7 @@ class SessionRevocationStore:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_login_attempts_ip ON login_attempts(ip, ts)")
                 now_f = time.time()
                 conn.execute("DELETE FROM revoked_sessions WHERE exp < ?", (int(now_f),))
+                conn.execute("DELETE FROM preview_sessions WHERE exp < ?", (int(now_f),))
                 conn.execute("DELETE FROM login_attempts WHERE ts < ?", (now_f - 300.0,))
         try:
             os.chmod(self.db_path, 0o600)
@@ -113,9 +125,30 @@ class SessionRevocationStore:
                 conn.execute("INSERT INTO login_attempts (ip, ts) VALUES (?, ?)", (ip_clean, now_f))
                 return True
 
+    def mark_preview(self, token_hash: str, exp: int, now: int | None = None) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM preview_sessions WHERE exp < ?", (ts,))
+                conn.execute(
+                    "INSERT OR REPLACE INTO preview_sessions (token_hash, exp) VALUES (?, ?)",
+                    (token_hash, int(exp)),
+                )
+
+    def is_preview(self, token_hash: str, now: int | None = None) -> bool:
+        ts = int(time.time()) if now is None else int(now)
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT 1 FROM preview_sessions WHERE token_hash = ? AND exp >= ? LIMIT 1",
+                    (token_hash, ts),
+                ).fetchone()
+                return row is not None
+
     def prune(self, now: int | None = None) -> int:
         ts = int(time.time()) if now is None else int(now)
         with self._lock:
             with self._connect() as conn:
+                conn.execute("DELETE FROM preview_sessions WHERE exp < ?", (ts,))
                 cur = conn.execute("DELETE FROM revoked_sessions WHERE exp < ?", (ts,))
                 return int(cur.rowcount or 0)

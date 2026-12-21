@@ -434,7 +434,8 @@ export function DashboardView({
     } catch {
       // ignore
     }
-  }, []);
+    saveDashboardPrefs({ widgets: next } as unknown as { palette_id?: string; custom_colors?: Record<string, string>; kpi_style?: string });
+  }, [saveDashboardPrefs]);
 
   const updateWidget = (id: WidgetId, patch: Partial<WidgetPref>) => {
     saveLayout(layout.map((w) => (w.id === id ? { ...w, ...patch } : w)));
@@ -457,6 +458,7 @@ export function DashboardView({
     } catch {
       // ignore
     }
+    saveDashboardPrefs({ kpi_style: next });
   };
 
   const query = useQuery({
@@ -464,6 +466,38 @@ export function DashboardView({
     queryFn: () => getProjectDashboard(projectId),
     staleTime: 20_000,
   });
+
+  const hydratedPrefsRef = React.useRef(false);
+  React.useEffect(() => {
+    if (hydratedPrefsRef.current || !query.data) return;
+    const srvPrefs = (query.data as unknown as { preferences?: Record<string, unknown> }).preferences;
+    if (!srvPrefs || typeof srvPrefs !== 'object') return;
+    hydratedPrefsRef.current = true;
+    if (typeof srvPrefs.palette_id === 'string' && srvPrefs.palette_id) {
+      setPaletteId(srvPrefs.palette_id);
+      try { localStorage.setItem(PALETTE_KEY, srvPrefs.palette_id); } catch { /* ignore */ }
+    }
+    if (srvPrefs.custom_colors && typeof srvPrefs.custom_colors === 'object') {
+      setCustomColors(srvPrefs.custom_colors as Partial<Omit<ChartPalette, 'id' | 'name'>>);
+      try { localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(srvPrefs.custom_colors)); } catch { /* ignore */ }
+    }
+    if (srvPrefs.kpi_style === 'bar' || srvPrefs.kpi_style === 'ring') {
+      setKpiStyle(srvPrefs.kpi_style);
+      try { localStorage.setItem(KPI_STYLE_KEY, srvPrefs.kpi_style); } catch { /* ignore */ }
+    }
+    if (Array.isArray(srvPrefs.widgets) && srvPrefs.widgets.length > 0) {
+      const merged: WidgetPref[] = [];
+      for (const p of srvPrefs.widgets as WidgetPref[]) {
+        const def = DEFAULT_LAYOUT.find((d) => d.id === p.id);
+        if (def) merged.push({ ...def, ...p });
+      }
+      for (const d of DEFAULT_LAYOUT) {
+        if (!merged.some((m) => m.id === d.id)) merged.push(d);
+      }
+      setLayout(merged);
+      try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(merged)); } catch { /* ignore */ }
+    }
+  }, [query.data]);
 
   React.useEffect(() => {
     if (!onUiContextChange || !query.data) return;

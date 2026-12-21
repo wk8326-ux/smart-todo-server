@@ -1252,12 +1252,6 @@ export function RoomsView({
   } | null>(null);
 
   const [selectedRoomIds, setSelectedRoomIds] = React.useState<string[]>([]);
-  const [dayCloseModal, setDayCloseModal] = React.useState<{
-    day: string;
-    hotelId: string;
-    unconfirmed: Array<{ stay_id: string; guest_id?: string; name?: string; guest_name?: string; room_no?: string; check_in?: string }>;
-    resolutions: Record<string, 'checkin' | 'defer_next_day' | 'release'>;
-  } | null>(null);
   const [feeModal, setFeeModal] = React.useState<{
     mode: 'room_nights' | 'closed_nights' | 'booked';
     discount: number;
@@ -1695,47 +1689,14 @@ export function RoomsView({
     }
     setBusyAction('close_day');
     try {
-      const res = (await logisticsRoomAction(projectId, 'close_day', {
+      await logisticsRoomAction(projectId, 'close_day', {
         hotel_id: activeHotel.id,
         day: effectiveDay,
-        force: true,
-      })) as { action_result?: { status?: string; unconfirmed?: Array<{ stay_id: string; guest_id?: string; name?: string; guest_name?: string; room_no?: string; check_in?: string }> } };
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
-      qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
-      const ar = res?.action_result || {};
-      if (ar.status === 'needs_audit' && Array.isArray(ar.unconfirmed) && ar.unconfirmed.length > 0) {
-        const initRes: Record<string, 'checkin' | 'defer_next_day' | 'release'> = {};
-        for (const u of ar.unconfirmed) initRes[u.stay_id] = 'checkin';
-        setDayCloseModal({
-          day: effectiveDay,
-          hotelId: activeHotel.id,
-          unconfirmed: ar.unconfirmed,
-          resolutions: initRes,
-        });
-      } else {
-        toast(`${shortMd(effectiveDay)} 已完成日结封账锁定`, 'success');
-      }
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '封账失败', 'error');
-    } finally {
-      setBusyAction('');
-    }
-  };
-
-  const handleConfirmDayClose = async () => {
-    if (!dayCloseModal) return;
-    setBusyAction('close_day');
-    try {
-      await logisticsRoomAction(projectId, 'close_day', {
-        day: dayCloseModal.day,
-        hotel_id: dayCloseModal.hotelId,
-        resolutions: dayCloseModal.resolutions,
         force: true,
       });
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
-      toast(`${shortMd(dayCloseModal.day)} 已核对并完成封账锁定`, 'success');
-      setDayCloseModal(null);
+      toast(`${shortMd(effectiveDay)} 已完成日结封账锁定`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : '封账失败', 'error');
     } finally {
@@ -1821,14 +1782,29 @@ export function RoomsView({
         activeStays.find(
           (st) => st.guest_id === guestId && st.room_id === sourceRoomId && st.check_in <= effectiveDay && effectiveDay < st.check_out,
         ) || activeStays.find((st) => st.guest_id === guestId && st.room_id === sourceRoomId);
-      if (matchStay?.stay_id) {
-        await runAction('remove_stay', { stay_id: matchStay.stay_id }, '已移出当前入住段');
+      const fallbackStay =
+        matchStay ||
+        (staysByRoom.get(sourceRoomId) || []).find((st) => st.guest_id === guestId);
+      if (fallbackStay?.stay_id) {
+        await runAction('remove_stay', { stay_id: fallbackStay.stay_id }, '已移出当前入住段');
       } else {
-        await runAction('remove_slot', { room_id: sourceRoomId, slot_index: 0 }, '已移出当前房间');
+        const srcRoom = (board?.rooms || []).find((r) => r.room_id === sourceRoomId);
+        const exactSlotIdx = Array.isArray(srcRoom?.slots)
+          ? srcRoom.slots.findIndex((sl) => sl && sl.guest_id === guestId)
+          : -1;
+        if (exactSlotIdx >= 0) {
+          await runAction('remove_slot', { room_id: sourceRoomId, slot_index: exactSlotIdx }, '已移出当前房间');
+        } else {
+          toast('未定位到该入住记录，请刷新页面后重试', 'error');
+        }
       }
       return;
     }
     if (overId.startsWith('gantt::')) {
+      if (otherHotelLockedGuests[guestId]) {
+        toast('该人员已在其他酒店锁房，不可跨店抢调', 'error');
+        return;
+      }
       const [, targetRoomId, targetDay] = overId.split('::');
       if (!targetRoomId) return;
       if (targetRoomId === sourceRoomId && (!targetDay || targetDay === effectiveDay)) return;
@@ -1840,6 +1816,10 @@ export function RoomsView({
       return;
     }
     if (overId.startsWith('room::')) {
+      if (otherHotelLockedGuests[guestId]) {
+        toast('该人员已在其他酒店锁房，不可跨店抢调', 'error');
+        return;
+      }
       const targetRoomId = overId.slice(6);
       if (targetRoomId === sourceRoomId) return;
       await runAction(
@@ -2574,7 +2554,7 @@ export function RoomsView({
                             windowInfo={tripWindows[g.guest_id]}
                             pref={resolveGuestPref(g, groupMembersMap)}
                             selectedDay={effectiveDay}
-                            canEdit={canEdit && !isClosedDay}
+                            canEdit={canEdit && !isClosedDay && !(poolScope === 'other' && Boolean(otherHotelLockedGuests[g.guest_id]))}
                             onClickPref={() => openPrefModal(g)}
                             extraAction={
                               activeHotel && poolScope === 'other' && Boolean(otherHotelLockedGuests[g.guest_id]) ? (
@@ -2841,11 +2821,23 @@ export function RoomsView({
                                 onRoomOp={(op, extra) =>
                                   runAction(op as RoomActionName, { room_id: rm.room_id, ...(extra || {}) }, '已更新房间状态')
                                 }
-                                onRemoveStay={(stayId, guestId) =>
-                                  stayId
-                                    ? runAction('remove_stay', { stay_id: stayId }, '已退回待分池')
-                                    : runAction('remove_guest_from_all', { guest_id: guestId }, '已退回待分池')
-                                }
+                                onRemoveStay={(stayId, guestId) => {
+                                  if (stayId) {
+                                    void runAction('remove_stay', { stay_id: stayId }, '已退回待分池');
+                                    return;
+                                  }
+                                  const foundStay = (staysByRoom.get(rm.room_id) || []).find((st) => st.guest_id === guestId);
+                                  if (foundStay?.stay_id) {
+                                    void runAction('remove_stay', { stay_id: foundStay.stay_id }, '已退回待分池');
+                                    return;
+                                  }
+                                  const slotIdx = Array.isArray(rm.slots) ? rm.slots.findIndex((sl) => sl && sl.guest_id === guestId) : -1;
+                                  if (slotIdx >= 0) {
+                                    void runAction('remove_slot', { room_id: rm.room_id, slot_index: slotIdx }, '已退回待分池');
+                                  } else {
+                                    toast('未定位到该入住记录，请刷新页面后重试', 'error');
+                                  }
+                                }}
                                 onOpenStayModal={openStayModal}
                                 onOpenPref={openPrefModal}
                                 onToggleStayCheckin={(stayId) =>
@@ -3037,11 +3029,17 @@ export function RoomsView({
                     .slice(0, 200)
                     .map((g) => {
                       const pr = resolveGuestPref(g, groupMembersMap);
+                      const isOtherLocked = Boolean(otherHotelLockedGuests[g.guest_id]);
                       return (
                         <Command.Item
                           key={`o_${g.guest_id}`}
                           value={`${g.name} ${g.dept || ''} ${g.mobile || ''} ${pr.roomTypePref}`}
+                          disabled={isOtherLocked}
                           onSelect={() => {
+                            if (isOtherLocked) {
+                              toast('该人员已在其他酒店锁房，不可跨店抢调', 'error');
+                              return;
+                            }
                             runAction(
                               'place_guest_stay',
                               { room_id: pickerRoom.room_id, guest_id: g.guest_id, from_day: effectiveDay, check_cap: true },
@@ -3049,7 +3047,10 @@ export function RoomsView({
                             );
                             setPickerRoom(null);
                           }}
-                          className="flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px]"
+                          className={cn(
+                            'flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-[12.5px]',
+                            isOtherLocked && 'opacity-50 pointer-events-none',
+                          )}
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className={cn('h-2 w-2 shrink-0 rounded-full', g.gender === '男' ? 'bg-sky-400' : 'bg-pink-400')} />
@@ -3681,74 +3682,6 @@ export function RoomsView({
         </DialogContent>
       </Dialog>
 
-      {/* 封账前未确认到达人员核查弹窗 */}
-      <Dialog open={Boolean(dayCloseModal)} onOpenChange={(o) => !o && setDayCloseModal(null)}>
-        <DialogContent
-          title={dayCloseModal ? `${shortMd(dayCloseModal.day)} 封账前未到人员核查（${dayCloseModal.unconfirmed.length} 人）` : '封账核查'}
-          description="以下今日预计入住人员尚未标记实际入住，请逐个确认处理方式后再完成封账锁定。"
-          className="w-[min(94vw,600px)]"
-        >
-          {dayCloseModal && (
-            <div className="p-4 space-y-3 max-h-[72vh] overflow-y-auto">
-              <div className="divide-y divide-[var(--border-hairline)] rounded-[8px] border border-[var(--border-default)]">
-                {dayCloseModal.unconfirmed.map((u) => {
-                  const cur = dayCloseModal.resolutions[u.stay_id] || 'checkin';
-                  return (
-                    <div key={u.stay_id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12.5px]">
-                      <div className="min-w-0">
-                        <span className="font-medium text-[var(--text-primary)]">
-                          {u.name || u.guest_name || guestMap.get(u.guest_id || '')?.name || u.stay_id}
-                        </span>
-                        {u.room_no && (
-                          <span className="ml-2 font-mono text-[11.5px] text-[var(--text-tertiary)]">{u.room_no}</span>
-                        )}
-                      </div>
-                      <div className="inline-flex rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5">
-                        {(
-                          [
-                            ['checkin', '确认已到'],
-                            ['defer_next_day', '顺延明日'],
-                            ['release', '取消释房'],
-                          ] as const
-                        ).map(([val, lbl]) => (
-                          <button
-                            key={val}
-                            type="button"
-                            onClick={() =>
-                              setDayCloseModal((prev) =>
-                                prev ? { ...prev, resolutions: { ...prev.resolutions, [u.stay_id]: val } } : null,
-                              )
-                            }
-                            className={cn(
-                              'rounded-[5px] px-2 py-0.5 text-[11.5px] transition-colors cursor-pointer',
-                              cur === val
-                                ? val === 'release'
-                                  ? 'bg-[var(--status-red)] text-white font-medium'
-                                  : 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-                            )}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex justify-end gap-2 pt-1">
-                <Button variant="ghost" onClick={() => setDayCloseModal(null)}>
-                  返回检查
-                </Button>
-                <Button variant="primary" disabled={busyAction === 'close_day'} onClick={handleConfirmDayClose}>
-                  <Check className="h-3.5 w-3.5" />
-                  <span>确认处理并封账</span>
-                </Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </DndContext>
   );
 }

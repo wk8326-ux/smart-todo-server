@@ -501,7 +501,7 @@ export function ChatWorkspace({
     setStreamText('');
     setLiveTools([]);
     setStreaming(true);
-    setStreamingThreadId(activeThread?.thread_id || '');
+    setStreamingThreadId(activeThread?.thread_id || '__new__');
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -524,6 +524,7 @@ export function ChatWorkspace({
           onMeta: (meta) => {
             if (meta.thread?.thread_id) {
               resolvedThreadId = meta.thread.thread_id;
+              setStreamingThreadId(meta.thread.thread_id);
               onThreadCreatedOrUpdated(meta.thread);
             }
           },

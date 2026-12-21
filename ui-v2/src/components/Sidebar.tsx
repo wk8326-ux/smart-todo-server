@@ -317,6 +317,7 @@ export function Sidebar({
       </div>
 
       {/* 主操作：新建临时对话 */}
+      {session.account?.ai_access !== 'none' && (
       <div className="px-2.5 pb-2">
         <button
           type="button"
@@ -335,6 +336,7 @@ export function Sidebar({
           <span>新建临时对话</span>
         </button>
       </div>
+      )}
 
       {/* 导航滚动区 */}
       <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">

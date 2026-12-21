@@ -328,6 +328,17 @@ function WorkbenchApp({
   React.useEffect(() => {
     const sess = authQuery.data;
     if (!sess?.authenticated) return;
+    if (sess.account?.ai_access === 'none') {
+      if (aiDrawerOpen) setAiDrawerOpen(false);
+      if (activeView.kind === 'chat' && projects.length > 0) {
+        const firstProj = projects[0];
+        const fallback = ALL_PROJECT_PAGES.find((pg) => canViewProjectPage(sess, pg));
+        if (firstProj && fallback) {
+          setActiveView({ kind: 'project_page', projectId: firstProj.id, page: fallback });
+          return;
+        }
+      }
+    }
     if (activeView.kind === 'todo' && !sess.is_admin) {
       setActiveView({ kind: 'chat' });
       return;
@@ -472,7 +483,11 @@ function WorkbenchApp({
         localStorage.removeItem(ACTIVE_THREAD_KEY);
         localStorage.removeItem('zywoo_v2_expanded_projects');
         localStorage.removeItem('zywoo_v2_dashboard_layout');
+        localStorage.removeItem('zywoo_v2_dashboard_layout_v1');
+        localStorage.removeItem('zywoo_v2_dashboard_kpi_style');
         localStorage.removeItem('zywoo_v2_dashboard_palette');
+        localStorage.removeItem('zywoo_v2_dashboard_custom_colors');
+        localStorage.removeItem('zywoo_v2_ai_drawer_open');
       } catch {
         // ignore
       }
@@ -730,7 +745,7 @@ function WorkbenchApp({
       ) : (
         /* 项目业务页面 + 右侧可自由拖宽 AI 同屏联动分栏 */
         <div className="flex min-w-0 flex-1 overflow-hidden">
-          {aiDrawerOpen && isDesktopLg ? (
+          {isDesktopLg ? (
             <Group
               orientation="horizontal"
               defaultLayout={aiSplitStorage.defaultLayout}
@@ -740,15 +755,17 @@ function WorkbenchApp({
               <Panel id="main-workspace" minSize="45%" className="flex min-w-0 flex-col overflow-hidden">
                 {renderProjectHeaderAndBody()}
               </Panel>
-              <ResizeSeparator />
-              <Panel
-                id="ai-drawer"
-                defaultSize={400}
-                minSize={300}
-                maxSize="52%"
-                groupResizeBehavior="preserve-pixel-size"
-                className="bg-[var(--bg-canvas)]"
-              >
+              {aiDrawerOpen && authQuery.data.account?.ai_access !== 'none' && (
+                <>
+                  <ResizeSeparator />
+                  <Panel
+                    id="ai-drawer"
+                    defaultSize={400}
+                    minSize={300}
+                    maxSize="52%"
+                    groupResizeBehavior="preserve-pixel-size"
+                    className="bg-[var(--bg-canvas)]"
+                  >
                 <div className="h-full w-full">
                   <ChatWorkspace
                     drawerMode
@@ -788,12 +805,14 @@ function WorkbenchApp({
                     onOpenSettings={() => setSettingsOpen(true)}
                   />
                 </div>
-              </Panel>
+                  </Panel>
+                </>
+              )}
             </Group>
           ) : (
             <>
               {renderProjectHeaderAndBody()}
-              {aiDrawerOpen && !isDesktopLg && (
+              {aiDrawerOpen && !isDesktopLg && authQuery.data.account?.ai_access !== 'none' && (
                 <div className="fixed inset-0 z-40 flex justify-end bg-black/30">
                   <div className="h-full w-[min(92vw,420px)] bg-[var(--bg-canvas)] shadow-2xl">
                     <ChatWorkspace

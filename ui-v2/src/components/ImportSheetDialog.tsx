@@ -251,7 +251,13 @@ export function ImportSheetDialog({
                         <div className="font-medium text-[var(--text-secondary)]">字段变更明细（前 {Math.min(updates.length, 10)} 条）</div>
                         {updates.slice(0, 10).map((u, idx) => {
                           const chText = Array.isArray(u.changes)
-                            ? u.changes.map((c) => `${c.field || ''}: ${c.before ?? '空'} → ${c.after ?? '空'}`).join('；')
+                            ? u.changes
+                                .map((c) =>
+                                  typeof c === 'string'
+                                    ? c
+                                    : `${c?.field || ''}: ${c?.before ?? '空'} → ${c?.after ?? '空'}`,
+                                )
+                                .join('；')
                             : u.changes && typeof u.changes === 'object'
                               ? Object.entries(u.changes).map(([k, v]) => `${k}: ${fmtCell(v)}`).join('；')
                               : '';

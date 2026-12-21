@@ -272,11 +272,13 @@ export function CollabView({
     const statusBadge =
       item.status === 'pending'
         ? { label: '待审批', tone: 'amber' as const }
-        : item.status === 'needs_followup'
-          ? { label: '待跟进', tone: 'blue' as const }
-          : item.status === 'rejected'
-            ? { label: '已驳回', tone: 'red' as const }
-            : { label: '已完结', tone: 'green' as const };
+        : item.status === 'needs_followup' || hasPendingFollowup(item)
+          ? { label: '待跟进', tone: 'amber' as const }
+          : item.status === 'rolled_back'
+            ? { label: '已回滚', tone: 'neutral' as const }
+            : item.status === 'rejected'
+              ? { label: '已驳回', tone: 'red' as const }
+              : { label: '已完结', tone: 'green' as const };
 
     return (
       <div
