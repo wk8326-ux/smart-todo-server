@@ -56,7 +56,7 @@ class ChatDisconnectAndStopTests(unittest.TestCase):
         import web.routes_chat as rc_mod
 
         thr = self.bridge._chat_store.create_thread(
-            owner_account_id="local_admin",
+            owner_account_id="acc_admin_chat",
             scope="ephemeral",
             title="断连与停止测试",
         )
