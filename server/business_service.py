@@ -532,7 +532,7 @@ class BusinessService:
                         aps=self.store._load_meta_json(conn,'mixed_gender_approvals',{})
                         aps[key]={'guest_ids':sorted(d['pair']),'room_id':d['room_id'],'check_in':d['check_in'],'check_out':d['check_out'],'approved_by':account.get('id','local_admin'),'approved_at':_now_iso(),'note':'人工审核同住计划'}
                         self.store._save_meta_json(conn,'mixed_gender_approvals',aps)
-                for op in plan['operations']:
+                for op in ([] if plan['kind'] == 'room_number_sync' else plan['operations']):
                     d=op['data']
                     if op['kind']=='master_upsert':
                         old = conn.execute('SELECT * FROM guests WHERE guest_id=?',(d.get('guest_id',''),)).fetchone()

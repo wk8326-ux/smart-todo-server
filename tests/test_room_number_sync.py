@@ -207,7 +207,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             is_admin=True,
         )
         self.assertEqual(len(plan_amb["preview_meta"]["ambiguous"]), 1)
-        self.assertEqual(len(plan_amb["operations"]), 0)
+        self.assertEqual(len(plan_amb["diffs"]), 0)
 
         # Swap cycle 301(标间) <-> 303(标间)
         plan_swap = svc.prepare(
@@ -249,7 +249,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         )
         pm = plan["preview_meta"]
         # 李明 has hotel h_sm & no room & 1534 doesn't exist -> create_and_assign
-        self.assertEqual(len(plan["operations"]), 1)
+        self.assertEqual(len(plan["diffs"]), 1)
         self.assertEqual(plan["operations"][0]["data"]["op_type"], "create_and_assign")
         # 孙七 has no hotel & 1999 not in any hotel -> need_hotel
         # 张伟 has 2 matches -> duplicate_guest_name with dept
@@ -281,7 +281,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_unpaired["operations"]), 0)
+        self.assertEqual(len(plan_unpaired["diffs"]), 0)
         self.assertTrue(any("大床房" in c["reason"] and "同住偏好" in c["reason"] for c in plan_unpaired["preview_meta"]["conflicts"]))
 
         # 2) Solo room 401 -> moving 路人甲 into it is blocked!
@@ -292,7 +292,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_solo["operations"]), 0)
+        self.assertEqual(len(plan_solo["diffs"]), 0)
         self.assertTrue(any("单住" in c["reason"] for c in plan_solo["preview_meta"]["conflicts"]))
 
         # 3) Bind paired preference for 李新梅 + 王家菁 + 王小宝 (couple + child) -> 2 guests allowed in 205 without extra_bed!
@@ -356,10 +356,13 @@ class RoomNumberSyncTests(unittest.TestCase):
         prompt_text = ar._build_runtime_instructions(
             ar.WorkdeskAgentDeps(
                 storage=self.storage,
-                project_id=self.project_id,
+                chat_store=None,
                 account=self.admin_acc,
+                account_id=self.admin_acc["id"],
+                username=self.admin_acc["username"],
                 is_admin=True,
                 ai_access="propose",
+                project_id=self.project_id,
             ),
             effort="balanced",
             project_context="",
@@ -402,10 +405,13 @@ class RoomNumberSyncTests(unittest.TestCase):
 
         deps = ar.WorkdeskAgentDeps(
             storage=self.storage,
-            project_id=self.project_id,
+            chat_store=None,
             account=self.admin_acc,
+            account_id=self.admin_acc["id"],
+            username=self.admin_acc["username"],
             is_admin=True,
             ai_access="propose",
+            project_id=self.project_id,
         )
         res = ar._WORKDESK_AGENT.run_sync(
             "把王裕改成1518，陈波改成1516",
