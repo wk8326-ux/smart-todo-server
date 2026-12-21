@@ -33,18 +33,29 @@ class Round4P0GateTests(unittest.TestCase):
         )
         self.bridge.server_mode = True
         self.app = self.bridge.create_asgi_app()
-        self.admin_acc = self.storage.create_lan_account(
-            username="admin_r4",
-            password="AdminPass!123",
-            display_name="管理员",
-            role="admin",
+        lan_cfg = self.storage.save_lan_access_config(
+            enabled=True,
+            accounts=[
+                {
+                    "id": "acc_admin_r4",
+                    "username": "admin_r4",
+                    "password": "AdminPass!123",
+                    "display_name": "管理员",
+                    "role": "admin",
+                    "enabled": True,
+                },
+                {
+                    "id": "acc_collab_r4",
+                    "username": "collab_r4",
+                    "password": "CollabPass!123",
+                    "display_name": "协作者",
+                    "role": "collaborator",
+                    "enabled": True,
+                },
+            ],
         )
-        self.collab_acc = self.storage.create_lan_account(
-            username="collab_r4",
-            password="CollabPass!123",
-            display_name="协作者",
-            role="collaborator",
-        )
+        self.admin_acc = next(a for a in lan_cfg["accounts"] if a["username"] == "admin_r4")
+        self.collab_acc = next(a for a in lan_cfg["accounts"] if a["username"] == "collab_r4")
         self.task = self.storage.create_task(title="黑河测试", workspace_dir=str(self.root))
 
     def tearDown(self) -> None:
