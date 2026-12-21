@@ -10002,7 +10002,7 @@ class LogisticsStore:
             d, err = cls._norm_import_date(raw, col_label)
             return ([d] if d else []), err
         if re.search(r"[；;、,，]|\s+/\s+", raw):
-            segs = [x.strip() for x in re.split(r"\s*(?:[；;、,，]|/)\s*", raw) if x.strip()]
+            segs = [x.strip() for x in re.split(r"\s*[；;、,，]+\s*|\s+/\s+", raw) if x.strip()]
             if len(segs) > 1:
                 out: list[str] = []
                 for seg in segs:
