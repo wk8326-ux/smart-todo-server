@@ -489,7 +489,7 @@ def chat_routes(bridge: Any) -> list[Route]:
                                     status="done",
                                 )
                                 final_status = "done"
-                        if stopped_by_user:
+                        if (stopped_by_user or deps.cancel_event.is_set()) and final_amsg is None:
                             partial = str((run_rec.get("partial_text") if runs_lock else "") or "").strip()
                             stop_txt = f"{partial}\n\n[已手动停止生成]" if partial else "[已手动停止生成]"
                             final_amsg = bridge._chat_store.add_message(
