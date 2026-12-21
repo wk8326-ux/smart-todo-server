@@ -63,7 +63,7 @@ class Round4P0GateTests(unittest.TestCase):
 
     def test_f1_preview_mode_false_on_normal_login_true_on_admin_preview(self) -> None:
         """F1: Normal password login must return preview_mode=False; admin preview must return preview_mode=True."""
-        client = TestClient(self.app)
+        client = TestClient(self.app, base_url="https://testserver")
         r_login = client.post(
             "/api/auth/login",
             json={"username": "admin_r4", "password": "AdminPass!123"},
@@ -88,7 +88,7 @@ class Round4P0GateTests(unittest.TestCase):
 
     def test_f4_dashboard_preferences_accepts_preferences_and_persists(self) -> None:
         """F4: POST /api/dashboard/preferences accepts preferences dict, returns 200, and GET returns it."""
-        client = TestClient(self.app)
+        client = TestClient(self.app, base_url="https://testserver")
         r_login = client.post(
             "/api/auth/login",
             json={"username": "admin_r4", "password": "AdminPass!123"},
@@ -124,10 +124,12 @@ class Round4P0GateTests(unittest.TestCase):
         self.storage.logistics.save_hotels_config(
             tid,
             [
-                {"id": "h_a", "name": "酒店A", "room_types": [{"type": "标间", "count": 2, "beds": 2, "price": 300}]},
-                {"id": "h_b", "name": "酒店B", "room_types": [{"type": "标间", "count": 2, "beds": 2, "price": 300}]},
+                {"id": "h_a", "name": "酒店A", "room_types": [{"name": "标间", "count": 2, "capacity": 2, "price": 300}]},
+                {"id": "h_b", "name": "酒店B", "room_types": [{"name": "标间", "count": 2, "capacity": 2, "price": 300}]},
             ],
         )
+        self.storage.logistics.room_action(tid, "add_one_room", {"hotel_id": "h_a", "room_type": "标间", "capacity": 2})
+        self.storage.logistics.room_action(tid, "add_one_room", {"hotel_id": "h_b", "room_type": "标间", "capacity": 2})
         self.storage.logistics.upsert_items(
             tid,
             "guests",
