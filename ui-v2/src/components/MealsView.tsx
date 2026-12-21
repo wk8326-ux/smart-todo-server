@@ -683,10 +683,13 @@ export function MealsView({
     }
     const out = [...calOut];
     const seen = new Set(seenCal);
+    const calMap = (boardRaw?.meal_calendar || {}) as Record<string, Record<string, { mode?: string; need_seating?: boolean }>>;
     for (const ml of board?.meals || []) {
       const d = String(ml.meal_date || '').slice(0, 10);
       const sl = String(ml.meal_slot || '晚餐');
       if (!d && calOut.length > 0) continue;
+      // 若日历已对该日期配置过方案且该餐次关闭了排桌，不再复活旧残留标签
+      if (d && calMap[d] && !(calMap[d][sl]?.mode === '统一桌餐' && calMap[d][sl]?.need_seating)) continue;
       const k = `${d}|${sl}`;
       if (!seen.has(k)) {
         seen.add(k);
@@ -1015,7 +1018,9 @@ export function MealsView({
   const handleDragStart = (ev: DragStartEvent) => {
     const id = String(ev.active.id);
     if (id.startsWith('mguest::')) {
-      const gid = id.split('::')[1];
+      const rest = id.slice('mguest::'.length);
+      const sep = rest.lastIndexOf('::');
+      const gid = sep >= 0 ? rest.slice(0, sep) : rest;
       const baseName = guestMap.get(gid)?.name || extMap.get(gid)?.name || gid;
       const cnt = selectedIdSet.has(gid) && validSelectedIds.length > 1 ? validSelectedIds.length : 1;
       setActiveDragLabel(cnt > 1 ? `${baseName} 等 ${cnt} 人` : baseName);
@@ -1045,9 +1050,12 @@ export function MealsView({
       return;
     }
 
-    // 2. 拖人名芯片
+    // 2. 拖人名芯片（guest_id 本身含 '::' 如 部门::姓名，必须按 lastIndexOf('::') 拆分）
     if (!activeId.startsWith('mguest::')) return;
-    const [, guestId, sourceTableId] = activeId.split('::');
+    const rest = activeId.slice('mguest::'.length);
+    const sep = rest.lastIndexOf('::');
+    const guestId = sep >= 0 ? rest.slice(0, sep) : rest;
+    const sourceTableId = sep >= 0 ? rest.slice(sep + 2) : '';
     const rawBatch = selectedIdSet.has(guestId) && validSelectedIds.length > 1 ? validSelectedIds : [guestId];
     const batchIds = rawBatch.filter((id) => guestMap.has(id) || extMap.has(id));
     if (batchIds.length === 0) return;

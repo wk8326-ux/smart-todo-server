@@ -1761,7 +1761,12 @@ export function RoomsView({
 
   const handleDragStart = (ev: DragStartEvent) => {
     const id = String(ev.active.id || '');
-    if (id.startsWith('guest::')) setActiveDragGuest(guestMap.get(id.split('::')[1]) || null);
+    if (id.startsWith('guest::')) {
+      const rest = id.slice('guest::'.length);
+      const sep = rest.lastIndexOf('::');
+      const gid = sep >= 0 ? rest.slice(0, sep) : rest;
+      setActiveDragGuest(guestMap.get(gid) || null);
+    }
   };
 
   const handleDragEnd = async (ev: DragEndEvent) => {
@@ -1770,7 +1775,10 @@ export function RoomsView({
     const activeId = String(ev.active.id || '');
     const overId = String(ev.over.id || '');
     if (!activeId.startsWith('guest::')) return;
-    const [, guestId, sourceRoomId] = activeId.split('::');
+    const rest = activeId.slice('guest::'.length);
+    const sep = rest.lastIndexOf('::');
+    const guestId = sep >= 0 ? rest.slice(0, sep) : rest;
+    const sourceRoomId = sep >= 0 ? rest.slice(sep + 2) : '';
     if (!guestId) return;
 
     if (overId === 'pool::unassign' && sourceRoomId) {

@@ -30,6 +30,7 @@ export interface GridColumnMeta<TData> {
   minWidth?: number;
   stickyLeft?: boolean;
   tabular?: boolean;
+  multiline?: boolean;
   editable?: boolean;
   editOptions?: string[];
   getValue: (row: TData) => string;
@@ -395,7 +396,7 @@ function InlineEditableCell<TData>({
 
   if (!canEdit || !meta.editable || !meta.onCommitEdit) {
     return (
-      <div className={cn('truncate', meta.tabular && 'tabular-nums')}>
+      <div className={cn(!meta.multiline && 'truncate', meta.tabular && 'tabular-nums')}>
         {meta.renderCell ? meta.renderCell(row, value) : value || <span className="text-[var(--text-tertiary)]">—</span>}
       </div>
     );
@@ -462,7 +463,7 @@ function InlineEditableCell<TData>({
         meta.tabular && 'tabular-nums',
       )}
     >
-      <div className="min-w-0 flex-1 truncate">
+      <div className={cn("min-w-0 flex-1", !meta.multiline && "truncate")}>
         {meta.renderCell ? meta.renderCell(row, value) : value || <span className="text-[var(--text-tertiary)]">—</span>}
       </div>
     </div>

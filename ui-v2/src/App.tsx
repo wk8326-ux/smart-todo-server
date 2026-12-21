@@ -133,7 +133,7 @@ function WorkbenchApp({
   // 右侧同屏抽屉按项目记忆独立会话 + 当前左侧画面实时上下文
   const [drawerThreadByProject, setDrawerThreadByProject] = React.useState<Record<string, string>>({});
   const [activeUiContext, setActiveUiContext] = React.useState('');
-  const [navFilterHint, setNavFilterHint] = React.useState<{ page: ProjectSubPage; filter?: 'conflict'; ts: number } | null>(null);
+  const [navFilterHint, setNavFilterHint] = React.useState<{ page: ProjectSubPage; filter?: 'conflict' | 'multileg'; ts: number } | null>(null);
 
   const setActiveView = React.useCallback((next: ActiveViewState) => {
     setActiveViewState(next);
@@ -527,6 +527,7 @@ function WorkbenchApp({
                     <TripsView
                       projectId={activeView.projectId}
                       session={authQuery.data}
+                      initialFilter={navFilterHint?.page === 'trips' && navFilterHint.filter === 'multileg' ? 'multileg' : undefined}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}
@@ -534,7 +535,7 @@ function WorkbenchApp({
                     <RoomsView
                       projectId={activeView.projectId}
                       session={authQuery.data}
-                      initialFocusFilter={navFilterHint?.page === 'rooms' ? navFilterHint.filter : undefined}
+                      initialFocusFilter={navFilterHint?.page === 'rooms' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}
@@ -542,7 +543,7 @@ function WorkbenchApp({
                     <TransfersView
                       projectId={activeView.projectId}
                       session={authQuery.data}
-                      initialFilter={navFilterHint?.page === 'transfers' ? navFilterHint.filter : undefined}
+                      initialFilter={navFilterHint?.page === 'transfers' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
                       onUiContextChange={setActiveUiContext}
                     />
                   )}

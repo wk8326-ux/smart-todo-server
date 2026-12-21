@@ -59,6 +59,7 @@ interface TransferBlock {
   time: string;
   station: string;
   guests: GuestRecord[];
+  guestConnecting: Record<string, string>;
   plan?: TransferPlan;
 }
 
@@ -194,7 +195,13 @@ function resolvePrimaryTransferLeg(
     else station = '待定站点';
   }
 
-  return { day, direction, code: code || '未填车次', effTime, station, isSelfTravel };
+  const isConnecting = legs.length > 1 || rawSegs.length > 1;
+  const connectingRaw = isConnecting
+    ? legs.length > 1
+      ? legs.map((l) => String(l?.code || '').trim().toUpperCase()).filter(Boolean).join(' → ')
+      : rawSegs.join(' → ')
+    : '';
+  return { day, direction, code: code || '未填车次', effTime, station, isSelfTravel, isConnecting, connectingRaw };
 }
 
 function buildAllBlocks(board: LogisticsBoard | undefined): {
@@ -275,12 +282,14 @@ function buildAllBlocks(board: LogisticsBoard | undefined): {
           time: leg.effTime,
           station: leg.station,
           guests: [],
+          guestConnecting: {},
           plan: matchedPlan,
         });
       }
       const blk = blockMap.get(blockId)!;
       if (!blk.time && leg.effTime) blk.time = leg.effTime;
       blk.guests.push(g);
+      if (leg.isConnecting && leg.connectingRaw) blk.guestConnecting[g.guest_id] = leg.connectingRaw;
     }
   }
 
@@ -1102,6 +1111,11 @@ export function TransfersView({
                                     <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
                                       {b.code}
                                     </span>
+                                    {Object.keys(b.guestConnecting).length > 0 && (
+                                      <span className="shrink-0 rounded bg-[var(--bg-hover)] px-1 py-0.2 text-[9.5px] font-medium text-[var(--text-secondary)]">
+                                        联程{Object.keys(b.guestConnecting).length}
+                                      </span>
+                                    )}
                                     {b.time && (
                                       <span className="shrink-0 text-[11px] text-[var(--text-tertiary)] tabular-nums">
                                         {b.time}
@@ -1303,15 +1317,24 @@ export function TransfersView({
                         乘车人名单（{selectedBlock.guests.length} 人）
                       </div>
                       <div className="flex flex-wrap gap-1.5 max-h-[168px] overflow-y-auto">
-                        {selectedBlock.guests.map((g) => (
-                          <span
-                            key={g.guest_id}
-                            className="rounded-[5px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 text-[11.5px] text-[var(--text-primary)]"
-                          >
-                            {g.name}
-                            {g.dept && <span className="ml-1 text-[10.5px] text-[var(--text-tertiary)]">{g.dept}</span>}
-                          </span>
-                        ))}
+                        {selectedBlock.guests.map((g) => {
+                          const conn = selectedBlock.guestConnecting[g.guest_id];
+                          return (
+                            <span
+                              key={g.guest_id}
+                              title={conn ? `联程：${conn}` : undefined}
+                              className="inline-flex items-center gap-1 rounded-[5px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)] px-2 py-0.5 text-[11.5px] text-[var(--text-primary)]"
+                            >
+                              <span>{g.name}</span>
+                              {g.dept && <span className="text-[10.5px] text-[var(--text-tertiary)]">{g.dept}</span>}
+                              {conn && (
+                                <span className="rounded bg-sky-500/15 px-1 font-mono text-[10px] text-sky-600 dark:text-sky-300">
+                                  {conn}
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
 

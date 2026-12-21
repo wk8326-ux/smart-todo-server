@@ -40,7 +40,7 @@ export type ProjectSubPage = 'dashboard' | 'master' | 'trips' | 'rooms' | 'trans
 
 interface DashboardViewProps {
   projectId: string;
-  onNavigatePage: (page: ProjectSubPage, opts?: { filter?: 'conflict' }) => void;
+  onNavigatePage: (page: ProjectSubPage, opts?: { filter?: 'conflict' | 'multileg' }) => void;
   onUiContextChange?: (ctx: string) => void;
 }
 
@@ -602,7 +602,7 @@ export function DashboardView({
                 },
               },
               { label: '缺手机号', count: kpi.missing_phone_count ?? 0, onClick: () => onNavigatePage('master') },
-              { label: '多航段待核', count: kpi.multileg_review_count ?? 0, onClick: () => onNavigatePage('trips') },
+              { label: '多航段待核', count: kpi.multileg_review_count ?? 0, onClick: () => onNavigatePage('trips', { filter: 'multileg' }) },
             ].map((item) => (
               <button
                 key={item.label}

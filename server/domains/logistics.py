@@ -3820,8 +3820,11 @@ class LogisticsStore:
                 staff_ids = {g["guest_id"] for g in staff_sep_guests}
                 rest = [g for g in rest if g["guest_id"] not in staff_ids]
 
-            # 2. Fill existing unlocked main-marked tables with VIPs first
-            vip_queue = list(vips)
+            # 2. VIPs ALWAYS seated first: fill existing main-marked tables, then allocate front tables (1号/2号/3号桌...)
+            vip_queue = sorted(
+                vips,
+                key=lambda x: (str(x.get("dept") or "未分部门"), str(x.get("name") or "")),
+            )
             main_work = [t for t in work_tables if t["is_main"]]
             for mt in main_work:
                 if not vip_queue:
@@ -3830,8 +3833,37 @@ class LogisticsStore:
                 if rc > 0:
                     _add_guests_to_table(mt, vip_queue[:rc])
                     vip_queue = vip_queue[rc:]
+
+            def _next_std_table_for_vip() -> dict[str, Any]:
+                cand = next(
+                    (t for t in work_tables if not t["is_main"] and t["kind"] == "standard" and not t["used"] and _rem_cap(t) > 0),
+                    None,
+                )
+                if cand is not None:
+                    return cand
+                return _make_new_table(kind_val="standard", cap_val=std_cap)
+
             if vip_queue:
-                rest = vip_queue + rest
+                if balanced_split and len(vip_queue) > std_cap:
+                    v_cnt = (len(vip_queue) + std_cap - 1) // std_cap
+                    v_base = len(vip_queue) // v_cnt
+                    v_rem = len(vip_queue) % v_cnt
+                    v_idx = 0
+                    for k in range(v_cnt):
+                        sz = v_base + (1 if k < v_rem else 0)
+                        chunk = vip_queue[v_idx : v_idx + sz]
+                        v_idx += sz
+                        vtbl = _next_std_table_for_vip()
+                        rc = _rem_cap(vtbl)
+                        _add_guests_to_table(vtbl, chunk[:rc])
+                else:
+                    while vip_queue:
+                        vtbl = _next_std_table_for_vip()
+                        rc = _rem_cap(vtbl)
+                        if rc <= 0:
+                            break
+                        _add_guests_to_table(vtbl, vip_queue[:rc])
+                        vip_queue = vip_queue[rc:]
 
             # 3. Halal guests: reuse unlocked halal tables or empty standard tables, else create new
             if halal_guests:
@@ -4063,6 +4095,12 @@ class LogisticsStore:
                     cal = {}
                 cal[day] = cleaned
                 self._save_meta_json(conn, "meal_calendar", cal)
+                for sl_name, cfg_sl in cleaned.items():
+                    if not cfg_sl.get("need_seating"):
+                        conn.execute(
+                            "DELETE FROM meals WHERE meal_date = ? AND meal_slot = ?",
+                            (day, sl_name),
+                        )
             return {"date": day, "slots": cleaned}
 
         if act == "auto_assign":

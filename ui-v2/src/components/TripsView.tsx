@@ -9,6 +9,7 @@ import {
   type AuthSession,
   type LogisticsBoard,
 } from '../lib/api';
+import { parseTripLegs, type ParsedTripLeg, type RawTripLeg } from '../lib/tripLegs';
 import { cn } from '../lib/utils';
 import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
@@ -27,6 +28,9 @@ interface TripRow {
   is_self_travel: boolean;
   is_missing: boolean;
   is_cross_day: boolean;
+  legs: ParsedTripLeg[];
+  has_multileg: boolean;
+  needs_multileg_review: boolean;
 }
 
 function isSelfTravelText(raw: string): boolean {
@@ -64,7 +68,18 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
     const tripTime = String(tr?.trip_time || fallbackTime || '').trim();
     const selfTravel = isSelfTravelText(transportNo) || isSelfTravelText(String(tr?.remark || ''));
     const missing = !selfTravel && (!tripDate || !transportNo);
-    const crossDay = /\+1|次日|\+2/.test(tripTime);
+    const routeStr = String(tr?.route || fallbackRoute || '').trim();
+    const rawLegs = (tr as unknown as { legs?: RawTripLeg[] })?.legs;
+    const { legs, hasMulti } = parseTripLegs({
+      baseDate: tripDate,
+      transportNo,
+      tripTime,
+      route: routeStr,
+      direction: dir,
+      rawLegs,
+    });
+    const crossDay = /\+1|次日|\+2/.test(tripTime) || legs.some((l) => l.dayOffset > 0);
+    const revState = String((tr as unknown as { review_state?: string })?.review_state || '');
     out.push({
       guest_id: g.guest_id,
       name: String(g.name || '').trim(),
@@ -72,12 +87,15 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
       trip_date: tripDate,
       transport_no: transportNo,
       trip_time: tripTime,
-      route: String(tr?.route || fallbackRoute || '').trim(),
+      route: routeStr,
       transfer_status: selfTravel ? '自理交通' : assignedSet.has(g.guest_id) ? '已排接送' : '待排接送',
       remark: String(tr?.remark || '').trim(),
       is_self_travel: selfTravel,
       is_missing: missing,
       is_cross_day: crossDay,
+      legs,
+      has_multileg: hasMulti,
+      needs_multileg_review: hasMulti && revState !== 'confirmed',
     });
   }
   return out;
@@ -86,10 +104,12 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
 export function TripsView({
   projectId,
   session,
+  initialFilter,
   onUiContextChange,
 }: {
   projectId: string;
   session: AuthSession;
+  initialFilter?: 'all' | 'missing' | 'self' | 'multileg';
   onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
@@ -98,7 +118,11 @@ export function TripsView({
   const [search, setSearch] = React.useState('');
   const [syncing, setSyncing] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
-  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self'>('all');
+  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self' | 'multileg'>(initialFilter || 'all');
+
+  React.useEffect(() => {
+    if (initialFilter) setQuickFilter(initialFilter);
+  }, [initialFilter]);
 
   const canEdit = React.useMemo(() => {
     if (session.is_admin && !session.account?.allowed_hotels?.length) return true;
@@ -115,9 +139,11 @@ export function TripsView({
   const allRows = React.useMemo(() => buildTripRows(boardQuery.data, dir), [boardQuery.data, dir]);
   const missingCount = React.useMemo(() => allRows.filter((r) => r.is_missing).length, [allRows]);
   const selfCount = React.useMemo(() => allRows.filter((r) => r.is_self_travel).length, [allRows]);
+  const multilegCount = React.useMemo(() => allRows.filter((r) => r.has_multileg).length, [allRows]);
   const rows = React.useMemo(() => {
     if (quickFilter === 'missing') return allRows.filter((r) => r.is_missing);
     if (quickFilter === 'self') return allRows.filter((r) => r.is_self_travel);
+    if (quickFilter === 'multileg') return allRows.filter((r) => r.has_multileg);
     return allRows;
   }, [allRows, quickFilter]);
 
@@ -160,25 +186,85 @@ export function TripsView({
       {
         key: 'trip_date',
         label: dir === 'departure' ? '返程日期' : '去程日期',
-        width: 118,
+        width: 124,
         tabular: true,
+        multiline: true,
         editable: true,
         getValue: (r) => r.trip_date,
+        renderCell: (r) => {
+          if (r.has_multileg) {
+            return (
+              <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+                {r.legs.map((lg, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'flex items-center gap-1 text-[12px]',
+                      lg.isPrimary ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    <span>{lg.date || '—'}</span>
+                    {lg.dayOffset > 0 && (
+                      <span className="rounded bg-amber-500/15 px-1 text-[10px] font-semibold text-amber-500">
+                        +{lg.dayOffset}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          const lg0 = r.legs[0];
+          return (
+            <span className="inline-flex items-center gap-1">
+              <span>{lg0?.date || r.trip_date || '—'}</span>
+              {lg0 && lg0.dayOffset > 0 && (
+                <span className="rounded bg-amber-500/15 px-1 text-[10px] font-semibold text-amber-500">
+                  +{lg0.dayOffset}
+                </span>
+              )}
+            </span>
+          );
+        },
         onCommitEdit: (r, v) => commitField(r, 'trip_date', v),
       },
       {
         key: 'transport_no',
         label: '航班 / 车次',
-        width: 126,
+        width: 132,
         tabular: true,
+        multiline: true,
         editable: true,
         getValue: (r) => r.transport_no,
-        renderCell: (_r, v) =>
-          v ? (
+        renderCell: (r, v) => {
+          if (r.has_multileg) {
+            return (
+              <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+                {r.legs.map((lg, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'flex items-center gap-1 font-mono text-[12px]',
+                      lg.isPrimary ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    <span>{lg.code || '—'}</span>
+                    {!lg.isPrimary && (
+                      <span className="rounded bg-[var(--bg-hover)] px-1 font-sans text-[9.5px] text-[var(--text-tertiary)]">
+                        转
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          return v ? (
             <span className="font-mono font-medium">{v}</span>
           ) : (
             <span className="text-[var(--status-amber)] text-[12px]">待补</span>
-          ),
+          );
+        },
         onCommitEdit: (r, v) => commitField(r, 'transport_no', v),
       },
       {
@@ -186,16 +272,59 @@ export function TripsView({
         label: '时刻',
         width: 136,
         tabular: true,
+        multiline: true,
         editable: true,
         getValue: (r) => r.trip_time,
+        renderCell: (r, v) => {
+          if (r.has_multileg) {
+            return (
+              <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+                {r.legs.map((lg, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'text-[12px]',
+                      lg.isPrimary ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {lg.time || '—'}
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          return <span>{v || '—'}</span>;
+        },
         onCommitEdit: (r, v) => commitField(r, 'trip_time', v),
       },
       {
         key: 'route',
         label: '航段 / 站点',
-        width: 190,
+        width: 205,
+        multiline: true,
         editable: true,
         getValue: (r) => r.route,
+        renderCell: (r, v) => {
+          if (r.has_multileg) {
+            return (
+              <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+                {r.legs.map((lg, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      'truncate text-[12px]',
+                      lg.isPrimary ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                    title={lg.route}
+                  >
+                    {lg.route || '—'}
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          return <span className="truncate">{v || '—'}</span>;
+        },
         onCommitEdit: (r, v) => commitField(r, 'route', v),
       },
       {
@@ -278,6 +407,21 @@ export function TripsView({
               >
                 <span>自理</span>
                 <span>{selfCount}</span>
+              </button>
+            )}
+            {multilegCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuickFilter(quickFilter === 'multileg' ? 'all' : 'multileg')}
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+                  quickFilter === 'multileg'
+                    ? 'border-sky-400 bg-sky-500/15 text-sky-500 dark:text-sky-300'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                <span>多航段</span>
+                <span>{multilegCount}</span>
               </button>
             )}
           </div>

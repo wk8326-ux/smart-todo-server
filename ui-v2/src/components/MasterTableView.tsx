@@ -25,6 +25,7 @@ import {
   type GuestRecord,
   type LogisticsBoard,
 } from '../lib/api';
+import { parseTripLegs } from '../lib/tripLegs';
 import { cn } from '../lib/utils';
 import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
@@ -342,66 +343,129 @@ export function MasterTableView({
     }
 
     if (activeGroups.trips) {
+      const renderLegStack = (
+        r: MasterRow,
+        dir: 'arrival' | 'departure',
+        kind: 'date' | 'flight' | 'time',
+      ) => {
+        const { legs, hasMulti } = parseTripLegs({
+          baseDate: dir === 'departure' ? r.dep_date : r.arr_date,
+          transportNo: dir === 'departure' ? r.dep_flight : r.arr_flight,
+          tripTime: dir === 'departure' ? r.dep_time : r.arr_time,
+          direction: dir,
+        });
+        if (!hasMulti) {
+          const lg = legs[0];
+          if (kind === 'date') {
+            return (
+              <span className="inline-flex items-center gap-1">
+                <span>{lg?.date || '—'}</span>
+                {lg && lg.dayOffset > 0 && (
+                  <span className="rounded bg-amber-500/15 px-1 text-[10px] font-semibold text-amber-500">
+                    +{lg.dayOffset}
+                  </span>
+                )}
+              </span>
+            );
+          }
+          if (kind === 'flight') {
+            if (lg?.code) return <span className="font-mono font-medium">{lg.code}</span>;
+            return dir === 'arrival' && r.attendance_status !== 'cancelled' ? (
+              <span className="text-[var(--status-amber)] text-[12px]">待补</span>
+            ) : (
+              <span className="text-[var(--text-tertiary)]">—</span>
+            );
+          }
+          return <span>{lg?.time || '—'}</span>;
+        }
+        return (
+          <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+            {legs.map((lg, idx) => (
+              <div
+                key={idx}
+                className={cn(
+                  'flex items-center gap-1 text-[11.5px]',
+                  kind === 'flight' && 'font-mono',
+                  lg.isPrimary ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                )}
+              >
+                <span>{kind === 'date' ? lg.date || '—' : kind === 'flight' ? lg.code || '—' : lg.time || '—'}</span>
+                {kind === 'date' && lg.dayOffset > 0 && (
+                  <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-500">
+                    +{lg.dayOffset}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      };
+
       cols.push(
         {
           key: 'arr_date',
           label: '去程日期',
-          width: 108,
+          width: 112,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.arr_date,
+          renderCell: (r) => renderLegStack(r, 'arrival', 'date'),
           onCommitEdit: (r, v) => commitInlineField(r, 'arr_date', v),
         },
         {
           key: 'arr_flight',
           label: '去程班次',
-          width: 110,
+          width: 112,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.arr_flight,
-          renderCell: (_r, v) =>
-            v ? (
-              <span className="font-mono font-medium">{v}</span>
-            ) : (
-              <span className="text-[var(--status-amber)] text-[12px]">待补</span>
-            ),
+          renderCell: (r) => renderLegStack(r, 'arrival', 'flight'),
           onCommitEdit: (r, v) => commitInlineField(r, 'arr_flight', v),
         },
         {
           key: 'arr_time',
           label: '去程时刻',
-          width: 120,
+          width: 126,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.arr_time,
+          renderCell: (r) => renderLegStack(r, 'arrival', 'time'),
           onCommitEdit: (r, v) => commitInlineField(r, 'arr_time', v),
         },
         {
           key: 'dep_date',
           label: '返程日期',
-          width: 108,
+          width: 112,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.dep_date,
+          renderCell: (r) => renderLegStack(r, 'departure', 'date'),
           onCommitEdit: (r, v) => commitInlineField(r, 'dep_date', v),
         },
         {
           key: 'dep_flight',
           label: '返程班次',
-          width: 110,
+          width: 112,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.dep_flight,
-          renderCell: (_r, v) => (v ? <span className="font-mono font-medium">{v}</span> : <span className="text-[var(--text-tertiary)]">—</span>),
+          renderCell: (r) => renderLegStack(r, 'departure', 'flight'),
           onCommitEdit: (r, v) => commitInlineField(r, 'dep_flight', v),
         },
         {
           key: 'dep_time',
           label: '返程时刻',
-          width: 120,
+          width: 126,
           tabular: true,
+          multiline: true,
           editable: true,
           getValue: (r) => r.dep_time,
+          renderCell: (r) => renderLegStack(r, 'departure', 'time'),
           onCommitEdit: (r, v) => commitInlineField(r, 'dep_time', v),
         },
       );
