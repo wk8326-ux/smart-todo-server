@@ -167,6 +167,7 @@ export function OpsAuditSettingsTab() {
                     <th className="px-3 py-2 font-medium text-right">今日</th>
                     <th className="px-3 py-2 font-medium text-right">近 7 天</th>
                     <th className="px-3 py-2 font-medium text-right">累计</th>
+                    <th className="px-3 py-2 font-medium text-right">关注阈值</th>
                     <th className="px-3 py-2 font-medium text-right">日硬上限</th>
                   </tr>
                 </thead>
@@ -191,6 +192,15 @@ export function OpsAuditSettingsTab() {
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {Number(u.total_tokens || 0).toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {Number((u as unknown as Record<string, number>).daily_token_warn || 0) > 0 ? (
+                          <span className={Number(u.today_tokens || 0) >= Number((u as unknown as Record<string, number>).daily_token_warn || 0) ? 'font-semibold text-[var(--status-amber)]' : ''}>
+                            {Number((u as unknown as Record<string, number>).daily_token_warn || 0).toLocaleString()}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--text-tertiary)]">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums">
                         {Number(u.daily_token_limit) > 0 ? Number(u.daily_token_limit).toLocaleString() : '关闭'}

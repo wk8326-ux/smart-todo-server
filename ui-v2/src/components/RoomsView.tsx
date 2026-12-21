@@ -978,10 +978,10 @@ function GanttStayBar({
       className={cn(
         'group/bar absolute z-10 flex items-center gap-1 rounded-[5px] border px-2 text-[11px] font-medium select-none transition-shadow',
         isStaff
-          ? 'border-amber-500/45 bg-amber-500/20 text-amber-200'
+          ? 'border-amber-500/45 bg-amber-500/20 text-amber-900 dark:text-amber-200'
           : isMale
-            ? 'border-sky-500/45 bg-sky-500/20 text-sky-200'
-            : 'border-pink-500/45 bg-pink-500/20 text-pink-200',
+            ? 'border-sky-500/45 bg-sky-500/20 text-sky-900 dark:text-sky-200'
+            : 'border-pink-500/45 bg-pink-500/20 text-pink-900 dark:text-pink-200',
         mismatch && 'ring-1 ring-rose-500/80',
         isSearchHit && 'ring-2 ring-amber-400',
         isDragging && 'opacity-35',
@@ -1002,13 +1002,13 @@ function GanttStayBar({
       {isStaff && <StaffIcon />}
       <span className="truncate font-semibold">{guest.name}</span>
       {pref.mode === 'solo' && (
-        <span className="shrink-0 rounded bg-amber-500/30 px-1 text-[9.5px] text-amber-200">单</span>
+        <span className="shrink-0 rounded bg-amber-500/25 px-1 text-[9.5px] text-amber-900 dark:text-amber-200">单</span>
       )}
       {pref.mode === 'paired' && (
-        <span className="shrink-0 rounded bg-violet-500/35 px-1 text-[9.5px] text-violet-200">合</span>
+        <span className="shrink-0 rounded bg-violet-500/25 px-1 text-[9.5px] text-violet-900 dark:text-violet-200">合</span>
       )}
       {mismatch && (
-        <span className="shrink-0 rounded bg-rose-500/35 px-1 text-[9.5px] text-rose-200">偏{pref.roomTypePref}</span>
+        <span className="shrink-0 rounded bg-rose-500/25 px-1 text-[9.5px] text-rose-900 dark:text-rose-200">偏{pref.roomTypePref}</span>
       )}
       {guest.dept && widthPx >= 150 && (
         <span className="ml-auto truncate text-[10px] opacity-70">{guest.dept}</span>
@@ -2183,7 +2183,12 @@ export function RoomsView({
                     </DropdownMenuItem>
                   )}
                   {canEdit && (
-                    <DropdownMenuItem onSelect={() => setFeeModal({ mode: 'room_nights', discount: 1 })}>
+                    <DropdownMenuItem onSelect={() => {
+                      const rawH = activeHotel as unknown as { billing_mode?: string; discount?: number };
+                      const bm = rawH.billing_mode === 'closed_nights' || rawH.billing_mode === 'booked' ? rawH.billing_mode : 'room_nights';
+                      const disc = Number(rawH.discount);
+                      setFeeModal({ mode: bm, discount: Number.isFinite(disc) && disc >= 0.1 && disc <= 1 ? disc : 1 });
+                    }}>
                       <Calculator className="h-3.5 w-3.5 opacity-75" />
                       <span>核算</span>
                     </DropdownMenuItem>
@@ -3029,7 +3034,7 @@ export function RoomsView({
                 <Command.Group heading="其他在册人员">
                   {activeGuests
                     .filter((g) => !pools.hotel.some((h) => h.guest_id === g.guest_id))
-                    .slice(0, 80)
+                    .slice(0, 200)
                     .map((g) => {
                       const pr = resolveGuestPref(g, groupMembersMap);
                       return (
@@ -3133,7 +3138,7 @@ export function RoomsView({
                           }
                           className={cn(
                             'flex w-full items-center justify-between px-2.5 py-1.5 text-[12.5px] cursor-pointer',
-                            sel ? 'bg-violet-500/15 text-violet-200' : 'hover:bg-[var(--bg-hover)]',
+                            sel ? 'bg-violet-500/15 text-violet-800 dark:text-violet-200' : 'hover:bg-[var(--bg-hover)]',
                           )}
                         >
                           <span className="flex items-center gap-1.5">

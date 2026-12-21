@@ -109,7 +109,7 @@ export function TripsConfigSettingsTab({
         train_worker_url: trainWorkerUrl.trim(),
         train_worker_token: trainWorkerToken.trim() ? trainWorkerToken.trim() : '__KEEP__',
         proxy_url: proxyUrl.trim(),
-        enable_12306: false,
+        enable_12306: Boolean(trainWorkerUrl.trim()),
         insecure_ssl: insecureSsl,
       });
       setWorkerToken('');

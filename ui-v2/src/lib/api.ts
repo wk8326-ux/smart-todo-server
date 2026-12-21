@@ -538,7 +538,7 @@ export async function login(username: string, password: string): Promise<{ ok: b
 }
 
 export async function logout(): Promise<{ ok: boolean }> {
-  return fetchJson('/api/auth/logout', { method: 'POST' });
+  return fetchJson('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
 }
 
 export async function callAppTool<T = Record<string, unknown>>(
@@ -1123,6 +1123,7 @@ export async function saveLanAccess(accounts: LanAccountRecord[]): Promise<Recor
 export async function previewLanAccount(accountId: string): Promise<{ ok: boolean; error?: string }> {
   return fetchJson('/api/auth/preview', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ account_id: accountId }),
   });
 }
@@ -1234,6 +1235,7 @@ export async function rollbackBusinessPlan(payload: {
 }> {
   return fetchJson('/api/business/rollback', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 }
@@ -1245,6 +1247,7 @@ export async function forceCloseBusinessPlan(payload: {
 }): Promise<{ ok?: boolean; error?: string }> {
   return fetchJson('/api/business/force_close', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 }
@@ -1255,6 +1258,7 @@ export async function optimizeChatPrompt(
 ): Promise<{ ok?: boolean; optimized?: string; error?: string }> {
   return fetchJson('/api/chat/optimize_prompt', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, context_hint: contextHint }),
   });
 }
@@ -1299,6 +1303,7 @@ export async function previewModuleImport(payload: {
   });
   return fetchJson<ModuleImportPreview>('/api/module/sheet/import_preview', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       project_id: payload.project_id,
       module: payload.module,
@@ -1322,10 +1327,22 @@ export async function commitModuleImport(payload: {
 }> {
   return fetchJson('/api/module/sheet/import_commit', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
 }
 
 export function downloadProjectZipUrl(projectId: string): string {
   return `/api/download/project?task_id=${encodeURIComponent(projectId)}`;
+}
+
+export async function saveDashboardPreferences(payload: {
+  project_id: string;
+  preferences: Record<string, unknown>;
+}): Promise<{ ok?: boolean }> {
+  return fetchJson('/api/dashboard/preferences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }

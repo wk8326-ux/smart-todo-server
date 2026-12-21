@@ -436,7 +436,10 @@ function InlineEditableCell<TData>({
         onCompositionEnd={() => {
           composingRef.current = false;
         }}
-        onBlur={() => commit()}
+        onBlur={() => {
+          if (composingRef.current) return;
+          commit();
+        }}
         onKeyDown={(e) => {
           if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') {
@@ -455,8 +458,8 @@ function InlineEditableCell<TData>({
 
   return (
     <div
-      onClick={() => setEditing(true)}
-      title="点击直接编辑"
+      onDoubleClick={() => setEditing(true)}
+      title="双击直接编辑"
       className={cn(
         'group/cell -mx-1.5 flex min-h-[24px] items-center rounded-[4px] px-1.5 transition-colors cursor-text hover:bg-[var(--bg-hover)]',
         saving && 'opacity-50',

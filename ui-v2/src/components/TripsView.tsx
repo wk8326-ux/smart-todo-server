@@ -4,6 +4,7 @@ import { Download, Loader2, RefreshCw, Upload, MoreHorizontal } from 'lucide-rea
 import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
+  syncTripsAllSteps,
   syncTripsFromMaster,
   updateTripCell,
   type AuthSession,
@@ -169,9 +170,10 @@ export function TripsView({
   const handleSync = async () => {
     setSyncing(true);
     try {
-      await syncTripsFromMaster(projectId);
-      toast('已从总表同步最新行程', 'success');
+      await syncTripsAllSteps(projectId, {});
+      toast('已完成总表同步、航班查询与解析', 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
       toast(err instanceof Error ? err.message : '同步失败', 'error');
     } finally {

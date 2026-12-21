@@ -22,17 +22,19 @@ import {
 } from './lib/api';
 import { cn } from './lib/utils';
 import { ChatWorkspace } from './components/ChatWorkspace';
-import { CollabView } from './components/CollabView';
-import { DashboardView, type ProjectSubPage } from './components/DashboardView';
+import type { ProjectSubPage } from './components/DashboardView';
 import { LoginView } from './components/LoginView';
-import { MasterTableView } from './components/MasterTableView';
-import { MealsView } from './components/MealsView';
-import { RoomsView } from './components/RoomsView';
-import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type ActiveViewState } from './components/Sidebar';
-import { TodoView } from './components/TodoView';
-import { TransfersView } from './components/TransfersView';
-import { TripsView } from './components/TripsView';
+
+const DashboardView = React.lazy(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })));
+const MasterTableView = React.lazy(() => import('./components/MasterTableView').then((m) => ({ default: m.MasterTableView })));
+const TripsView = React.lazy(() => import('./components/TripsView').then((m) => ({ default: m.TripsView })));
+const RoomsView = React.lazy(() => import('./components/RoomsView').then((m) => ({ default: m.RoomsView })));
+const TransfersView = React.lazy(() => import('./components/TransfersView').then((m) => ({ default: m.TransfersView })));
+const MealsView = React.lazy(() => import('./components/MealsView').then((m) => ({ default: m.MealsView })));
+const CollabView = React.lazy(() => import('./components/CollabView').then((m) => ({ default: m.CollabView })));
+const TodoView = React.lazy(() => import('./components/TodoView').then((m) => ({ default: m.TodoView })));
+const SettingsDialog = React.lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
 import { Group, Panel, useDefaultLayout } from 'react-resizable-panels';
 import { ResizeSeparator, ToastProvider, Tooltip, TooltipProvider, useToast } from './components/ui/primitives';
 
@@ -553,6 +555,7 @@ function WorkbenchApp({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {authQuery.data.account?.ai_access !== 'none' && (
             <button
               type="button"
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
@@ -566,10 +569,19 @@ function WorkbenchApp({
               <Sparkles className="h-3.5 w-3.5" />
               <span>AI 助手</span>
             </button>
+            )}
           </div>
         </header>
 
         <AppErrorBoundary label={`${PAGE_LABELS[page]}渲染异常`}>
+          <React.Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center gap-2 text-[12.5px] text-[var(--text-tertiary)]">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>正在加载模块…</span>
+              </div>
+            }
+          >
           {page === 'dashboard' && (
             <DashboardView
               projectId={pid}
@@ -613,6 +625,7 @@ function WorkbenchApp({
           {page === 'collab' && (
             <CollabView projectId={pid} session={authQuery.data} onUiContextChange={setActiveUiContext} />
           )}
+          </React.Suspense>
         </AppErrorBoundary>
       </div>
     );
@@ -674,13 +687,13 @@ function WorkbenchApp({
       />
 
       {activeView.kind === 'todo' ? (
-        <TodoView
+        <React.Suspense fallback={null}><TodoView
           tasks={snapshotQuery.data?.tasks || []}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={toggleSidebarCollapse}
           onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
           onMutated={() => qc.invalidateQueries({ queryKey: ['app-snapshot'] })}
-        />
+        /></React.Suspense>
       ) : activeView.kind === 'chat' ? (
         <ChatWorkspace
           session={authQuery.data}
@@ -830,7 +843,8 @@ function WorkbenchApp({
 
       </div>
 
-      {authQuery.data.is_admin && (
+      {authQuery.data.is_admin && settingsOpen && (
+        <React.Suspense fallback={null}>
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -846,6 +860,7 @@ function WorkbenchApp({
             qc.invalidateQueries({ queryKey: ['chat-threads'] });
           }}
         />
+        </React.Suspense>
       )}
     </div>
   );

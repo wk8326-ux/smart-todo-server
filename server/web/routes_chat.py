@@ -32,6 +32,26 @@ def _format_sse(ev_name: str, payload: dict[str, Any]) -> bytes:
     return f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
+def _compose_chat_prompt(
+    content_txt: str,
+    *,
+    ui_context: str = "",
+    att_ctx: str = "",
+    attachment_names: list[str] | None = None,
+) -> str:
+    """Compose final user prompt preserving both ui_context and attachment context."""
+    prompt = str(content_txt or "")
+    raw_ui_ctx = str(ui_context or "").strip()
+    if raw_ui_ctx:
+        safe_ui_ctx = raw_ui_ctx[:1200]
+        prompt = f"[用户当前同屏画面上下文]\n{safe_ui_ctx}\n\n[用户指令]\n{prompt}".strip()
+    if att_ctx:
+        prompt = f"{prompt}\n\n{att_ctx}".strip()
+    elif attachment_names:
+        prompt = f"{prompt}\n[附件: {', '.join(attachment_names)}]".strip()
+    return prompt
+
+
 def chat_routes(bridge: Any) -> list[Route]:
     async def list_threads(request: Request):
         sess = resolve_session(bridge, request)
@@ -283,19 +303,18 @@ def chat_routes(bridge: Any) -> list[Route]:
             effort=thr.get("effort") or effort_v,
             status="done",
         )
-        prompt_with_att = content_txt
-        raw_ui_ctx = str(req_s.get("ui_context") or "").strip()
-        if raw_ui_ctx:
-            safe_ui_ctx = raw_ui_ctx[:1200]
-            prompt_with_att = f"[用户当前同屏画面上下文]\n{safe_ui_ctx}\n\n[用户指令]\n{prompt_with_att}".strip()
+        att_ctx = ""
+        anames: list[str] = []
         if attachments:
             att_ctx = build_chat_attachment_prompt_context(bridge.storage, attachments)
-            if att_ctx:
-                prompt_with_att = f"{content_txt}\n\n{att_ctx}".strip()
-            else:
+            if not att_ctx:
                 anames = [str(a.get("name") or "") for a in attachments if isinstance(a, dict) and a.get("name")]
-                if anames:
-                    prompt_with_att = f"{content_txt}\n[附件: {', '.join(anames)}]".strip()
+        prompt_with_att = _compose_chat_prompt(
+            content_txt,
+            ui_context=str(req_s.get("ui_context") or ""),
+            att_ctx=att_ctx,
+            attachment_names=anames,
+        )
         proj_ctx = ""
         if thr.get("scope") == "project" and thr.get("project_id"):
             proj_ctx = bridge._build_project_context(thr["project_id"], sess_cs)

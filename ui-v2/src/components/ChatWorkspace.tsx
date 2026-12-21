@@ -92,10 +92,14 @@ const EFFORT_OPTIONS = [
 
 const WRITE_TOOL_NAMES = new Set([
   'batch_upsert_master_guests',
+  'batch_upsert_master_guests_tool',
+  'upsert_master_guest_tool',
   'remove_master_guest_tool',
   'apply_reconcile_job',
   'set_guest_room_preferences',
   'propose_change_request',
+  'prepare_business_plan',
+  'execute_business_plan',
   'record_field_report',
 ]);
 
@@ -153,7 +157,7 @@ function extractDownloads(msg: ChatMessage): DownloadFileInfo[] {
 function groupToolCalls(toolCalls: ChatToolCallCard[]) {
   const usage = toolCalls.find((t) => t.kind === 'usage') || null;
   const jobs = toolCalls.filter((t) => t.kind === 'agent_job');
-  const rawTools = toolCalls.filter((t) => !t.kind && t.tool);
+  const rawTools = toolCalls.filter((t) => (t.kind === 'tool_call' || !t.kind) && t.tool);
   const grouped: Array<{ tool: string; count: number; ok: boolean; totalMs: number }> = [];
   for (const tc of rawTools) {
     const name = String(tc.tool || '');
@@ -312,6 +316,7 @@ export function ChatWorkspace({
 
   // 流式状态
   const [streaming, setStreaming] = React.useState(false);
+  const [streamingThreadId, setStreamingThreadId] = React.useState('');
   const [optimisticUserMsg, setOptimisticUserMsg] = React.useState<ChatMessage | null>(null);
   const [streamText, setStreamText] = React.useState('');
   const [liveTools, setLiveTools] = React.useState<LiveToolItem[]>([]);
@@ -493,6 +498,7 @@ export function ChatWorkspace({
     setStreamText('');
     setLiveTools([]);
     setStreaming(true);
+    setStreamingThreadId(activeThread?.thread_id || '__new__');
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -581,6 +587,7 @@ export function ChatWorkspace({
     } finally {
       abortRef.current = null;
       setStreaming(false);
+      setStreamingThreadId('');
       setOptimisticUserMsg(null);
       setStreamText('');
       setLiveTools([]);
@@ -1054,7 +1061,7 @@ export function ChatWorkspace({
               });
               })()}
 
-              {streaming && (
+              {streaming && (!streamingThreadId || streamingThreadId === (activeThread?.thread_id || '__new__')) && (
                 <div>
                   <div className="mb-1.5 flex items-center gap-2">
                     <span className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] bg-[var(--accent-soft)]">

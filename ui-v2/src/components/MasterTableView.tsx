@@ -585,6 +585,9 @@ export function MasterTableView({
   };
 
   const handleArchiveGuest = async (row: MasterRow) => {
+    if (!window.confirm(`确定将「${row.name}」移入回收站吗？移出后将同步清理该人员未封账的排房/排车/排餐记录（可在回收站随时恢复）。`)) {
+      return;
+    }
     try {
       const res = await removeMasterGuests(projectId, [row.guest_id]);
       toast(res.needs_review ? '已提交移出申请' : `已将「${row.name}」移入回收站`, 'success');

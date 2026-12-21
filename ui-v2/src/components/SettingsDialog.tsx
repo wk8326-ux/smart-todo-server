@@ -230,19 +230,27 @@ export function SettingsDialog({
         tavily_api_key: tavilyKey.trim() || (clearTavilyKey ? '' : '__KEEP__'),
         searxng_url: searxngUrl.trim(),
       });
+      const det = (res as unknown as {
+        details?: {
+          tavily?: { ok?: boolean; latency_ms?: number; count?: number; error?: string };
+          searxng?: { ok?: boolean; latency_ms?: number; count?: number; error?: string };
+        };
+      }).details;
+      const tav = det?.tavily || res.tavily;
+      const sx = det?.searxng || res.searxng;
       const parts: string[] = [];
-      if (res.tavily) {
+      if (tav) {
         parts.push(
-          res.tavily.ok
-            ? `Tavily OK (${res.tavily.latency_ms || 0}ms / ${res.tavily.count || 0}条)`
-            : `Tavily 失败: ${res.tavily.error || '异常'}`,
+          tav.ok
+            ? `Tavily OK (${tav.latency_ms || 0}ms / ${tav.count || 0}条)`
+            : `Tavily 失败: ${tav.error || '异常'}`,
         );
       }
-      if (res.searxng) {
+      if (sx) {
         parts.push(
-          res.searxng.ok
-            ? `SearXNG OK (${res.searxng.latency_ms || 0}ms / ${res.searxng.count || 0}条)`
-            : `SearXNG 失败: ${res.searxng.error || '异常'}`,
+          sx.ok
+            ? `SearXNG OK (${sx.latency_ms || 0}ms / ${sx.count || 0}条)`
+            : `SearXNG 失败: ${sx.error || '异常'}`,
         );
       }
       const text = parts.length ? parts.join('  |  ') : String(res.summary || res.error || (res.ok ? '连通正常' : '测试失败'));

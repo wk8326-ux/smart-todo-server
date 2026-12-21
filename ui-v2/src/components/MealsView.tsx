@@ -1569,6 +1569,11 @@ export function MealsView({
                       onSelect={(e) => handleSelectItem(g.guest_id, poolScopeIds, e)}
                     />
                   ))}
+                  {unseatedGuests.length > 100 && (
+                    <span className="inline-flex items-center rounded bg-[var(--bg-hover)] px-2 py-0.5 text-[11px] text-[var(--text-tertiary)]">
+                      另有 {unseatedGuests.length - 100} 人未展开，请搜索姓名定位
+                    </span>
+                  )}
                   {unseatedGuests.length === 0 && visibleUnseatedExt.length === 0 && (
                     <span className="text-[12px] text-[var(--text-tertiary)]">当前已全部排桌</span>
                   )}
