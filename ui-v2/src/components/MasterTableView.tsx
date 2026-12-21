@@ -161,7 +161,7 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
       dep_flight: String(dep?.transport_no || g.dep_flight || '').trim(),
       dep_time: String(dep?.trip_time || g.dep_time || '').trim(),
       hotel_room: roomByGuest.get(g.guest_id) || '',
-      diet: String(g.diet || g.dietary || '').trim(),
+      diet: String((g as unknown as Record<string, string>).diet_note || g.diet || g.dietary || '').trim(),
       note: String(g.note || g.source_note || '').trim(),
       attendance_status: String(g.attendance_status || 'confirmed'),
       extra: extraObj,
@@ -487,7 +487,7 @@ export function MasterTableView({
           width: 112,
           editable: true,
           getValue: (r) => r.diet,
-          onCommitEdit: (r, v) => commitInlineField(r, 'diet', v),
+          onCommitEdit: (r, v) => commitInlineField(r, 'diet_note', v),
         },
         {
           key: 'note',
@@ -495,7 +495,7 @@ export function MasterTableView({
           width: 196,
           editable: true,
           getValue: (r) => r.note,
-          onCommitEdit: (r, v) => commitInlineField(r, 'note', v),
+          onCommitEdit: (r, v) => commitInlineField(r, 'source_note', v),
         },
       );
     }
@@ -564,7 +564,13 @@ export function MasterTableView({
     }
     setSubmitting(true);
     try {
-      const payload: Record<string, unknown> = { ...formState, name: formState.name.trim() };
+      const { diet: _dietVal, note: _noteVal, ...restForm } = formState;
+      const payload: Record<string, unknown> = {
+        ...restForm,
+        name: formState.name.trim(),
+        diet_note: _dietVal ?? '',
+        source_note: _noteVal ?? '',
+      };
       if (editGuest) payload.guest_id = editGuest.guest_id;
       const res = await upsertMasterGuest(projectId, payload);
       toast(res.needs_review ? '已提交协同审批' : editGuest ? '已保存修改' : '已新增人员', 'success');

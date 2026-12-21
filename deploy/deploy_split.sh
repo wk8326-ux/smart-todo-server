@@ -36,6 +36,7 @@ case "$MODE" in
     git reset --hard HEAD
     git clean -fd dist/
     git checkout -B main origin/main
+    test -f "$APP/dist/v2/index.html" || { echo "[deploy_split] missing dist/v2/index.html" >&2; exit 1; }
     chown -R root:caddy "$APP/dist" 2>/dev/null || chown -R root:workdesk "$APP/dist"
     find "$APP/dist" -type d -exec chmod 755 {} +
     find "$APP/dist" -type f -exec chmod 644 {} +

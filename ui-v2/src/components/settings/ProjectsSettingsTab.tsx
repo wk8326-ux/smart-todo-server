@@ -151,7 +151,23 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
     if (!editingProj || !file) return;
     setUploadingKind(kind);
     try {
-      await uploadProjectFile(file, kind, { task_id: editingProj.id });
+      const params: Record<string, string> = { task_id: editingProj.id };
+      if (kind === 'table') params.role = 'reference';
+      const res = await uploadProjectFile(file, kind, params);
+      const uploadedTable = res.table as { name?: string; path?: string; note?: string } | undefined;
+      const uploadedPath = String(res.path || uploadedTable?.path || '');
+      setEditingProj((prev) => {
+        if (!prev) return prev;
+        if (kind === 'master') {
+          return { ...prev, master_file: uploadedPath || prev.master_file };
+        }
+        const curLinked = Array.isArray(prev.linked_tables) ? [...prev.linked_tables] : [];
+        if (uploadedTable && uploadedPath) {
+          const exists = curLinked.some((x) => (typeof x === 'string' ? x : x?.path) === uploadedPath);
+          if (!exists) curLinked.push({ name: uploadedTable.name || file.name, path: uploadedPath, note: uploadedTable.note || '' });
+        }
+        return { ...prev, linked_tables: curLinked };
+      });
       toast(kind === 'master' ? '总表文件已上传' : '参考表已上传', 'success');
       onMutated();
     } catch (err) {

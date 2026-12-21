@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
+  Eye,
   FolderKanban,
   Loader2,
   Menu,
@@ -87,6 +89,91 @@ function useIsDesktopLg(): boolean {
     return () => mq.removeEventListener('change', onChange);
   }, []);
   return ok;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode; label?: string; onReset?: () => void },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode; label?: string; onReset?: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error || '页面渲染发生异常'),
+    };
+  }
+
+  componentDidCatch(error: unknown) {
+    // eslint-disable-next-line no-console
+    console.error('[ui-v2 ErrorBoundary]', error);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center bg-[var(--bg-canvas)]">
+          <AlertTriangle className="h-8 w-8 text-[var(--status-red)]" />
+          <div className="text-[14px] font-semibold text-[var(--text-primary)]">
+            {this.props.label || '页面渲染异常'}
+          </div>
+          <div className="max-w-[460px] rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px] text-[var(--text-secondary)] break-words">
+            {this.state.message}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                this.props.onReset?.();
+              }}
+              className="rounded-full bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] cursor-pointer"
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-full border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[12.5px] text-[var(--text-primary)] cursor-pointer"
+            >
+              刷新页面
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const ALL_PROJECT_PAGES: ProjectSubPage[] = ['dashboard', 'master', 'trips', 'rooms', 'transfers', 'meals', 'collab'];
+
+function canViewProjectPage(
+  session: {
+    is_admin?: boolean;
+    account?: { system_only?: boolean; permissions?: Record<string, string> } | null;
+    capabilities?: { modules?: string[] };
+  } | null | undefined,
+  page: ProjectSubPage,
+): boolean {
+  if (!session) return false;
+  if (session.is_admin) return true;
+  if (session.account?.system_only) return false;
+  const mods = session.capabilities?.modules;
+  if (Array.isArray(mods) && mods.length > 0) {
+    if (page === 'dashboard') return true;
+    if (page === 'collab') return mods.includes('collab') || mods.includes('collaboration') || mods.length > 0;
+    return mods.includes(page);
+  }
+  const perms = session.account?.permissions;
+  if (perms && typeof perms === 'object') {
+    if (page === 'dashboard') return true;
+    if (perms[page] === 'none') return false;
+  }
+  return true;
 }
 
 function WorkbenchApp({
@@ -203,21 +290,61 @@ function WorkbenchApp({
 
   const projects = React.useMemo(() => {
     const raw = snapshotQuery.data?.tasks || [];
-    return raw.filter((t) => t && t.id && t.mode !== 'quick' && t.status !== 'archived');
+    return raw.filter((t) => {
+      if (!t || !t.id) return false;
+      const m = String(t.task_mode || t.mode || '').toLowerCase();
+      return (m === 'dedicated' || m === 'project') && t.status !== 'done' && t.status !== 'archived';
+    });
   }, [snapshotQuery.data]);
 
   const threads = React.useMemo(() => threadsQuery.data?.threads || [], [threadsQuery.data]);
 
-  // 验证持久化的项目视图依然有效
+  // 全局 401 自动登出（防止会话过期假死）
+  const unauthToastAtRef = React.useRef(0);
   React.useEffect(() => {
-    if (
-      snapshotQuery.isSuccess &&
-      activeView.kind === 'project_page' &&
-      !projects.some((p) => p.id === activeView.projectId)
-    ) {
+    const onUnauth = () => {
+      qc.setQueryData(['auth-me'], {
+        ok: true,
+        authenticated: false,
+        is_local: false,
+        server_mode: true,
+        is_admin: false,
+        account: null,
+      });
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
+      const nowTs = Date.now();
+      if (nowTs - unauthToastAtRef.current > 4000) {
+        unauthToastAtRef.current = nowTs;
+        toast('登录会话已过期，请重新登录', 'error');
+      }
+    };
+    window.addEventListener('zywoo:unauthorized', onUnauth);
+    return () => window.removeEventListener('zywoo:unauthorized', onUnauth);
+  }, [qc, toast]);
+
+  // 全局权限与路由守卫：验证持久化的项目/页面/随笔视图依然有效且有权访问
+  React.useEffect(() => {
+    const sess = authQuery.data;
+    if (!sess?.authenticated) return;
+    if (activeView.kind === 'todo' && !sess.is_admin) {
       setActiveView({ kind: 'chat' });
+      return;
     }
-  }, [snapshotQuery.isSuccess, activeView, projects, setActiveView]);
+    if (activeView.kind === 'project_page') {
+      if (snapshotQuery.isSuccess && !projects.some((p) => p.id === activeView.projectId)) {
+        setActiveView({ kind: 'chat' });
+        return;
+      }
+      if (!canViewProjectPage(sess, activeView.page)) {
+        const fallback = ALL_PROJECT_PAGES.find((pg) => canViewProjectPage(sess, pg));
+        if (fallback) {
+          setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: fallback });
+        } else {
+          setActiveView({ kind: 'chat' });
+        }
+      }
+    }
+  }, [authQuery.data, snapshotQuery.isSuccess, activeView, projects, setActiveView]);
 
   const activeThread = React.useMemo(
     () => threads.find((t) => t.thread_id === activeThreadId) || null,
@@ -338,6 +465,20 @@ function WorkbenchApp({
   const handleLogout = async () => {
     try {
       await logout();
+      try {
+        localStorage.removeItem(ACTIVE_VIEW_KEY);
+        localStorage.removeItem(ACTIVE_THREAD_KEY);
+        localStorage.removeItem('zywoo_v2_expanded_projects');
+        localStorage.removeItem('zywoo_v2_dashboard_layout');
+        localStorage.removeItem('zywoo_v2_dashboard_palette');
+      } catch {
+        // ignore
+      }
+      setActiveViewState({ kind: 'chat' });
+      setActiveThreadId('');
+      setNavFilterHint(null);
+      setActiveUiContext('');
+      setDrawerThreadByProject({});
       qc.clear();
       await qc.invalidateQueries({ queryKey: ['auth-me'] });
     } catch (err) {
@@ -366,8 +507,141 @@ function WorkbenchApp({
     );
   }
 
+  const isPreviewMode = Boolean(
+    (authQuery.data.is_local && authQuery.data.account) ||
+      (authQuery.data as unknown as Record<string, unknown>).preview_mode,
+  );
+
+  const renderProjectHeaderAndBody = () => {
+    if (activeView.kind !== 'project_page') return null;
+    const pid = activeView.projectId;
+    const page = activeView.page;
+    return (
+      <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="打开菜单"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            {sidebarCollapsed && (
+              <Tooltip content="展开侧边栏" side="bottom">
+                <button
+                  type="button"
+                  onClick={toggleSidebarCollapse}
+                  aria-label="展开侧边栏"
+                  className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <PanelLeftOpen className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+
+            <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
+                <FolderKanban className="h-3.5 w-3.5 opacity-75" />
+                <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
+              </span>
+              <span className="text-[var(--text-tertiary)]">/</span>
+              <span className="truncate font-medium text-[var(--text-primary)]">{PAGE_LABELS[page]}</span>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
+                aiDrawerOpen
+                  ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>AI 助手</span>
+            </button>
+          </div>
+        </header>
+
+        <AppErrorBoundary label={`${PAGE_LABELS[page]}渲染异常`}>
+          {page === 'dashboard' && (
+            <DashboardView
+              projectId={pid}
+              onNavigatePage={(pg, opts) => {
+                setNavFilterHint(opts?.filter ? { page: pg, filter: opts.filter, ts: Date.now() } : null);
+                setActiveView({ kind: 'project_page', projectId: pid, page: pg });
+              }}
+              onUiContextChange={setActiveUiContext}
+            />
+          )}
+          {page === 'master' && (
+            <MasterTableView projectId={pid} session={authQuery.data} onUiContextChange={setActiveUiContext} />
+          )}
+          {page === 'trips' && (
+            <TripsView
+              projectId={pid}
+              session={authQuery.data}
+              initialFilter={navFilterHint?.page === 'trips' && navFilterHint.filter === 'multileg' ? 'multileg' : undefined}
+              onUiContextChange={setActiveUiContext}
+            />
+          )}
+          {page === 'rooms' && (
+            <RoomsView
+              projectId={pid}
+              session={authQuery.data}
+              initialFocusFilter={navFilterHint?.page === 'rooms' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
+              onUiContextChange={setActiveUiContext}
+            />
+          )}
+          {page === 'transfers' && (
+            <TransfersView
+              projectId={pid}
+              session={authQuery.data}
+              initialFilter={navFilterHint?.page === 'transfers' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
+              onUiContextChange={setActiveUiContext}
+            />
+          )}
+          {page === 'meals' && (
+            <MealsView projectId={pid} session={authQuery.data} onUiContextChange={setActiveUiContext} />
+          )}
+          {page === 'collab' && (
+            <CollabView projectId={pid} session={authQuery.data} onUiContextChange={setActiveUiContext} />
+          )}
+        </AppErrorBoundary>
+      </div>
+    );
+  };
+
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {isPreviewMode && authQuery.data.account && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/15 px-4 py-1.5 text-[12px] text-amber-700 dark:text-amber-300">
+          <div className="flex items-center gap-1.5 truncate">
+            <Eye className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              正在预览账号：
+              <strong>{authQuery.data.account.display_name || authQuery.data.account.username}</strong>
+              {authQuery.data.account.allowed_hotels?.length
+                ? `（限定 ${authQuery.data.account.allowed_hotels.length} 家酒店）`
+                : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/20 px-2.5 py-0.5 text-[11.5px] font-medium hover:bg-amber-500/30 cursor-pointer"
+          >
+            退出预览
+          </button>
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 w-full overflow-hidden">
       <Sidebar
         session={authQuery.data}
         projects={projects}
@@ -383,7 +657,7 @@ function WorkbenchApp({
         onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
         todoCount={(snapshotQuery.data?.tasks || []).filter((t) => {
           const m = String(t.task_mode || t.mode || '').toLowerCase();
-          return m !== 'dedicated' && m !== 'project' && t.status !== 'done';
+          return (m === 'personal' || m === 'todo' || m === 'note') && t.status !== 'done' && t.status !== 'archived';
         }).length}
         onSelectTodo={() => setActiveView({ kind: 'todo' })}
         onSelectProjectPage={(projectId, page) => setActiveView({ kind: 'project_page', projectId, page })}
@@ -451,117 +725,7 @@ function WorkbenchApp({
               className="flex min-w-0 flex-1 overflow-hidden"
             >
               <Panel id="main-workspace" minSize="45%" className="flex min-w-0 flex-col overflow-hidden">
-                <div className="flex h-full min-w-0 flex-col overflow-hidden">
-                  {/* 统一 44px Notion 业务面包屑顶栏 */}
-                  <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setMobileSidebarOpen(true)}
-                        aria-label="打开菜单"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
-                      >
-                        <Menu className="h-4 w-4" />
-                      </button>
-
-                      {sidebarCollapsed && (
-                        <Tooltip content="展开侧边栏" side="bottom">
-                          <button
-                            type="button"
-                            onClick={toggleSidebarCollapse}
-                            aria-label="展开侧边栏"
-                            className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                          >
-                            <PanelLeftOpen className="h-4 w-4" />
-                          </button>
-                        </Tooltip>
-                      )}
-
-                      <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-                        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
-                          <FolderKanban className="h-3.5 w-3.5 opacity-75" />
-                          <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
-                        </span>
-                        <span className="text-[var(--text-tertiary)]">/</span>
-                        <span className="truncate font-medium text-[var(--text-primary)]">
-                          {PAGE_LABELS[activeView.page]}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
-                        className={cn(
-                          'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
-                          aiDrawerOpen
-                            ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                            : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
-                        )}
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>AI 助手</span>
-                      </button>
-                    </div>
-                  </header>
-
-                  {activeView.page === 'dashboard' && (
-                    <DashboardView
-                      projectId={activeView.projectId}
-                      onNavigatePage={(pg, opts) => {
-                        setNavFilterHint(opts?.filter ? { page: pg, filter: opts.filter, ts: Date.now() } : null);
-                        setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg });
-                      }}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'master' && (
-                    <MasterTableView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'trips' && (
-                    <TripsView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      initialFilter={navFilterHint?.page === 'trips' && navFilterHint.filter === 'multileg' ? 'multileg' : undefined}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'rooms' && (
-                    <RoomsView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      initialFocusFilter={navFilterHint?.page === 'rooms' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'transfers' && (
-                    <TransfersView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      initialFilter={navFilterHint?.page === 'transfers' && navFilterHint.filter === 'conflict' ? 'conflict' : undefined}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'meals' && (
-                    <MealsView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                  {activeView.page === 'collab' && (
-                    <CollabView
-                      projectId={activeView.projectId}
-                      session={authQuery.data}
-                      onUiContextChange={setActiveUiContext}
-                    />
-                  )}
-                </div>
+                {renderProjectHeaderAndBody()}
               </Panel>
               <ResizeSeparator />
               <Panel
@@ -615,112 +779,7 @@ function WorkbenchApp({
             </Group>
           ) : (
             <>
-              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-                {/* 统一 44px Notion 业务面包屑顶栏 */}
-                <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-3 md:px-4">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setMobileSidebarOpen(true)}
-                      aria-label="打开菜单"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] md:hidden cursor-pointer"
-                    >
-                      <Menu className="h-4 w-4" />
-                    </button>
-
-                    {sidebarCollapsed && (
-                      <Tooltip content="展开侧边栏" side="bottom">
-                        <button
-                          type="button"
-                          onClick={toggleSidebarCollapse}
-                          aria-label="展开侧边栏"
-                          className="hidden md:inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                        >
-                          <PanelLeftOpen className="h-4 w-4" />
-                        </button>
-                      </Tooltip>
-                    )}
-
-                    <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
-                      <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0">
-                        <FolderKanban className="h-3.5 w-3.5 opacity-75" />
-                        <span className="max-w-[160px] truncate">{currentProject?.title || '项目'}</span>
-                      </span>
-                      <span className="text-[var(--text-tertiary)]">/</span>
-                      <span className="truncate font-medium text-[var(--text-primary)]">
-                        {PAGE_LABELS[activeView.page]}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
-                      className={cn(
-                        'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer',
-                        aiDrawerOpen
-                          ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
-                          : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
-                      )}
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>AI 助手</span>
-                    </button>
-                  </div>
-                </header>
-
-                {activeView.page === 'dashboard' && (
-                  <DashboardView
-                    projectId={activeView.projectId}
-                    onNavigatePage={(pg) => setActiveView({ kind: 'project_page', projectId: activeView.projectId, page: pg })}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'master' && (
-                  <MasterTableView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'trips' && (
-                  <TripsView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'rooms' && (
-                  <RoomsView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'transfers' && (
-                  <TransfersView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'meals' && (
-                  <MealsView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-                {activeView.page === 'collab' && (
-                  <CollabView
-                    projectId={activeView.projectId}
-                    session={authQuery.data}
-                    onUiContextChange={setActiveUiContext}
-                  />
-                )}
-              </div>
-
+              {renderProjectHeaderAndBody()}
               {aiDrawerOpen && !isDesktopLg && (
                 <div className="fixed inset-0 z-40 flex justify-end bg-black/30">
                   <div className="h-full w-[min(92vw,420px)] bg-[var(--bg-canvas)] shadow-2xl">
@@ -769,6 +828,8 @@ function WorkbenchApp({
         </div>
       )}
 
+      </div>
+
       {authQuery.data.is_admin && (
         <SettingsDialog
           open={settingsOpen}
@@ -810,7 +871,7 @@ export default function App() {
   return (
     <TooltipProvider>
       <ToastProvider theme={theme}>
-        <WorkbenchApp theme={theme} onSetTheme={handleSetTheme} />
+        <AppErrorBoundary label="工作台加载异常"><WorkbenchApp theme={theme} onSetTheme={handleSetTheme} /></AppErrorBoundary>
       </ToastProvider>
     </TooltipProvider>
   );

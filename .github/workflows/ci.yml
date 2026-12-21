@@ -35,3 +35,9 @@ jobs:
           npm ci --prefix ui
           npm run build --prefix ui
           node ui/smoke.mjs
+
+      - name: Build V2 UI (TypeScript + Vite)
+        run: |
+          npm ci --prefix ui-v2
+          npm run build --prefix ui-v2
+          test -f dist/v2/index.html

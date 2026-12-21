@@ -143,13 +143,26 @@ export function CollabView({
     staleTime: 12_000,
   });
 
+  const hasPendingFollowup = (r: CollabRequestItem): boolean => {
+    if (r.status !== 'applied') return false;
+    const fups = r.followups;
+    if (fups && Object.keys(fups).length > 0) {
+      return Object.values(fups).some((st) => st !== 'completed' && st !== 'acknowledged');
+    }
+    const apps = r.approvals;
+    if (Array.isArray(apps) && apps.length > 0) {
+      return apps.some((a) => a.status !== 'approved' && a.status !== 'completed' && a.status !== 'acknowledged');
+    }
+    return false;
+  };
+
   const allReqs = React.useMemo(() => reqQuery.data?.requests || [], [reqQuery.data]);
   const todoReqs = React.useMemo(
-    () => allReqs.filter((r) => r.status === 'pending' || r.status === 'needs_followup'),
+    () => allReqs.filter((r) => r.status === 'pending' || hasPendingFollowup(r)),
     [allReqs],
   );
   const doneReqs = React.useMemo(
-    () => allReqs.filter((r) => r.status !== 'pending' && r.status !== 'needs_followup'),
+    () => allReqs.filter((r) => r.status !== 'pending' && !hasPendingFollowup(r)),
     [allReqs],
   );
   const visible = tab === 'todo' ? todoReqs : doneReqs;
@@ -186,7 +199,7 @@ export function CollabView({
   const handleFollowup = async (planId: string, mod: string) => {
     setBusyId(`${planId}_${mod}`);
     try {
-      await followupBusinessPlan({ project_id: projectId, plan_id: planId, module: mod, state: 'done' });
+      await followupBusinessPlan({ project_id: projectId, plan_id: planId, module: mod, state: 'completed' });
       toast(`已确认「${MOD_LABELS[mod] || mod}」完成跟进`, 'success');
       refreshAll();
     } catch (err) {
@@ -299,12 +312,12 @@ export function CollabView({
                 </Button>
               )}
 
-              {item.status === 'pending' && session.is_admin && (
+              {item.status === 'pending' && (item.can_review ?? session.is_admin) && (
                 <>
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={busyId === cid}
+                    disabled={busyId === cid || item.can_execute === false}
                     onClick={() => handleReviewPlan(cid, 'approve')}
                   >
                     <Check className="h-3.5 w-3.5" />
@@ -322,7 +335,7 @@ export function CollabView({
                 </>
               )}
 
-              {session.is_admin && (item.status === 'applied' || item.status === 'executed' || item.status === 'approved' || item.status === 'needs_followup') && (
+              {(item.can_rollback ?? (session.is_admin && item.status === 'applied')) && (
                 <Button
                   size="sm"
                   variant="danger"
@@ -334,7 +347,7 @@ export function CollabView({
                 </Button>
               )}
 
-              {session.is_admin && (item.status === 'pending' || item.status === 'needs_followup') && (
+              {session.is_admin && hasPendingFollowup(item) && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -410,7 +423,7 @@ export function CollabView({
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-hairline)]">
             <span className="text-[11.5px] text-[var(--text-tertiary)]">下游跟进：</span>
             {Object.entries(item.followups).map(([mod, st]) => {
-              const done = st === 'done' || st === 'acknowledged';
+              const done = st === 'completed' || st === 'acknowledged';
               return (
                 <button
                   key={mod}

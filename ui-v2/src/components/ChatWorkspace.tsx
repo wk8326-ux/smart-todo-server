@@ -506,7 +506,7 @@ export function ChatWorkspace({
           scope: effectiveScope,
           project_id: effectiveScope === 'project' ? effectiveProjectId : '',
           content: textToSend,
-          ui_context: drawerMode && uiContext ? uiContext : undefined,
+          ui_context: drawerMode && effectiveScope === 'project' && uiContext ? uiContext : undefined,
           attachments: cleanAtts,
           model: selectedModel || defaultModel,
           effort: selectedEffort,
@@ -882,10 +882,12 @@ export function ChatWorkspace({
             </div>
           ) : (
             <div className="space-y-6 pb-6">
-              {displayedMessages.map((msg) => {
+              {(() => {
+                const lastUserMsgId = [...displayedMessages].reverse().find((m) => m.role === 'user' && !m.msg_id.startsWith('local_'))?.msg_id || '';
+                return displayedMessages.map((msg) => {
                 if (msg.role === 'user') {
                   return (
-                    <div key={msg.msg_id} className="flex justify-end">
+                    <div key={msg.msg_id} className="group flex justify-end">
                       <div className="max-w-[88%] space-y-1.5">
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap justify-end gap-1.5">
@@ -911,6 +913,18 @@ export function ChatWorkspace({
                         {msg.content && (
                           <div className="rounded-[12px] bg-[var(--bg-user-bubble)] px-3.5 py-2 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
                             {msg.content}
+                          </div>
+                        )}
+                        {activeThread && !streaming && msg.msg_id === lastUserMsgId && (
+                          <div className="mt-1 flex justify-end opacity-0 group-hover:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() => handleRetry(msg)}
+                              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              <span>重试</span>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -1032,22 +1046,13 @@ export function ChatWorkspace({
                             </a>
                           )}
 
-                          {activeThread && !streaming && !msg.msg_id.startsWith('local_') && (
-                            <button
-                              type="button"
-                              onClick={() => handleRetry(msg)}
-                              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              <span>重试</span>
-                            </button>
-                          )}
                         </div>
                       </div>
                     </div>
                   </div>
                 );
-              })}
+              });
+              })()}
 
               {streaming && (
                 <div>

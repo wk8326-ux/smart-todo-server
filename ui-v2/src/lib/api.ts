@@ -3,6 +3,7 @@ export interface AccountInfo {
   username?: string;
   display_name?: string;
   role?: string;
+  system_only?: boolean;
   ai_access?: string;
   allowed_projects?: string[];
   allowed_hotels?: string[];
@@ -478,6 +479,9 @@ export interface CollabRequestItem {
   kind?: string;
   diffs?: Array<Record<string, unknown>>;
   followups?: Record<string, string>;
+  can_review?: boolean;
+  can_execute?: boolean;
+  can_rollback?: boolean;
 }
 
 export class ApiError extends Error {
@@ -486,6 +490,12 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function notifyUnauthorized(url: string) {
+  if (typeof window === 'undefined') return;
+  if (url.includes('/api/auth/login') || url.includes('/api/auth/me')) return;
+  window.dispatchEvent(new CustomEvent('zywoo:unauthorized'));
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -504,6 +514,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     data = null;
   }
   if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized(url);
     const rawErr =
       data && typeof data === 'object' && 'error' in data ? (data as { error?: unknown }).error : undefined;
     const errMsg = rawErr ? String(rawErr) : `请求失败 (${resp.status})`;
@@ -711,7 +722,7 @@ export async function followupBusinessPlan(payload: {
   project_id: string;
   plan_id: string;
   module: string;
-  state: 'done' | 'acknowledged';
+  state: 'completed' | 'acknowledged';
 }): Promise<{ ok: boolean }> {
   return fetchJson('/api/business/followup', {
     method: 'POST',
@@ -734,9 +745,17 @@ export async function adminApproveAllCollab(projectId: string): Promise<{
 }
 
 export function exportMasterExcelUrl(projectId: string, columns?: string[]): string {
-  const qs = new URLSearchParams({ project_id: projectId, task_id: projectId });
+  const qs = new URLSearchParams({ project_id: projectId, module: 'master' });
   if (columns && columns.length > 0) qs.set('columns', columns.join(','));
-  return `/api/download/master?${qs.toString()}`;
+  return `/api/module/sheet/export?${qs.toString()}`;
+}
+
+export function exportModuleSheetUrl(
+  projectId: string,
+  module: 'master' | 'trips' | 'rooms' | 'transfers' | 'meals',
+): string {
+  const qs = new URLSearchParams({ project_id: projectId, module });
+  return `/api/module/sheet/export?${qs.toString()}`;
 }
 
 export function exportLogisticsExcelUrl(projectId: string, kind: 'trips' | 'rooms' | 'transfers' | 'meals' | 'all'): string {
@@ -820,6 +839,7 @@ export async function uploadStageFile(file: File, taskId = ''): Promise<ChatAtta
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || !data?.ok) {
+    if (resp.status === 401) notifyUnauthorized('/api/upload/stage');
     throw new ApiError(data?.error || `上传失败 (${resp.status})`, resp.status);
   }
   const isImg = file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
@@ -867,6 +887,7 @@ export async function sendChatStream(
     signal,
   });
   if (!resp.ok) {
+    if (resp.status === 401) notifyUnauthorized('/api/chat/send_stream');
     const data = await resp.json().catch(() => ({}));
     throw new ApiError(data?.error || `发送失败 (${resp.status})`, resp.status);
   }
@@ -1028,8 +1049,13 @@ export interface ModuleImportPreview {
   added_count?: number;
   updated_count?: number;
   unchanged_count?: number;
-  errors?: string[];
-  warnings?: string[];
+  to_add_count?: number;
+  to_update_count?: number;
+  error_count?: number;
+  warning_count?: number;
+  to_update?: Array<{ name?: string; dept?: string; changes?: Record<string, unknown> | Array<Record<string, unknown>> }>;
+  errors?: Array<string | { row?: number; name?: string; dept?: string; reasons?: string[]; msg?: string }>;
+  warnings?: Array<string | { row?: number; name?: string; msg?: string; reasons?: string[] }>;
   preview_rows?: Array<Record<string, unknown>>;
   normalized_rows?: Array<Record<string, unknown>>;
   [key: string]: unknown;
@@ -1248,6 +1274,7 @@ export async function uploadProjectFile(
   });
   const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
   if (!resp.ok || data.ok === false) {
+    if (resp.status === 401) notifyUnauthorized(`/api/upload/${purpose}`);
     throw new Error(String(data.error || `上传失败 (${resp.status})`));
   }
   return data;

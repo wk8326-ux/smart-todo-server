@@ -198,7 +198,7 @@ export function AccountsSettingsTab({
         toast(res.error || '切换预览失败', 'error');
         return;
       }
-      window.location.href = '/v2';
+      window.location.href = import.meta.env.BASE_URL;
     } catch (err) {
       toast(err instanceof Error ? err.message : '切换预览失败', 'error');
     } finally {
@@ -637,7 +637,7 @@ export function AccountsSettingsTab({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  {isServerMode && a.role !== 'admin' && a.enabled !== false && (
+                  {a.role !== 'admin' && a.enabled !== false && (
                     <Button
                       size="sm"
                       variant="ghost"

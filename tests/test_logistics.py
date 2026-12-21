@@ -1748,6 +1748,7 @@ class LogisticsEngineTests(unittest.TestCase):
         tid = t_p["id"]
         self.storage.update_task_meta(tid, master_file=str(master_p))
         self.storage.sync_logistics_guests(tid)
+        self.storage.sync_logistics_trips_from_master(tid)
         self.storage.save_logistics_hotels_config(
             tid,
             [
@@ -1839,6 +1840,7 @@ class LogisticsEngineTests(unittest.TestCase):
         tid = t_rt["id"]
         self.storage.update_task_meta(tid, master_file=str(master_rt))
         self.storage.sync_logistics_guests(tid)
+        self.storage.sync_logistics_trips_from_master(tid)
         self.storage.save_logistics_hotels_config(
             tid,
             [

@@ -40,8 +40,8 @@ interface TodoViewProps {
 
 function isTodoRecord(t: ProjectItem): boolean {
   const mode = String(t.task_mode || t.mode || '').toLowerCase();
-  if (mode === 'dedicated' || mode === 'project') return false;
-  return true;
+  if (mode === 'dedicated' || mode === 'project' || mode === 'quick') return false;
+  return mode === 'personal' || mode === 'todo' || mode === 'note';
 }
 
 function getItemType(t: TodoItem): 'todo' | 'note' | 'link' {

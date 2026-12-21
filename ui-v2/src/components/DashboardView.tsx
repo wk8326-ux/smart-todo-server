@@ -491,16 +491,27 @@ export function DashboardView({
   }
 
   const d = query.data;
-  const kpi = d.kpi;
+  const kpi = d.kpi || ({} as typeof d.kpi);
+  const allowedMods = Array.isArray((d as unknown as { modules?: string[] }).modules)
+    ? new Set((d as unknown as { modules?: string[] }).modules)
+    : null;
+  const hasMod = (m: string) => !allowedMods || allowedMods.has(m);
+  const safeNum = (v: unknown, fb = 0): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fb;
+  };
   const flightData = buildFlightSeries(d, flightDir);
   const transferData = buildTransferSeries(d);
   const roomDonut = buildRoomDonut(d, pal);
   const roomBars = buildRoomTimelineSeries(d);
   const totalRoomBeds = roomDonut.reduce((acc, cur) => acc + cur.value, 0);
   const maxDept = Math.max(1, ...(d.demographics?.top_depts || []).map((x) => x.count));
-  const tripPct = kpi.roundtrip_ready_pct ?? kpi.trip_ready_pct;
-  const transferPct =
-    kpi.transfer_coverage_pct ?? Math.round((kpi.transfer_assigned_count / Math.max(1, kpi.total_guests)) * 100);
+  const tripPct = safeNum(kpi.roundtrip_ready_pct ?? kpi.trip_ready_pct, 0);
+  const roomPct = safeNum(kpi.room_assigned_pct, 0);
+  const transferPct = safeNum(
+    kpi.transfer_coverage_pct ?? Math.round((safeNum(kpi.transfer_assigned_count) / Math.max(1, safeNum(kpi.total_guests, 1))) * 100),
+    0,
+  );
   const totalInvRooms = (d.hotels || []).reduce((s, h) => s + Number(h.inventory_rooms || 0), 0);
 
   const renderWidget = (w: WidgetPref) => {
@@ -519,50 +530,58 @@ export function DashboardView({
             </button>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <KpiCard
-              label="在册人数"
-              value={kpi.total_guests}
-              unit="人"
-              sub={`嘉宾 ${kpi.client_count} · 员工 ${kpi.staff_count} · VIP ${kpi.vip_count}`}
-              pct={100}
-              styleMode={kpiStyle}
-              accentColor={pal.c1}
-              onClick={() => onNavigatePage('master')}
-            />
-            <KpiCard
-              label="行程齐备"
-              value={tripPct}
-              unit="%"
-              sub={`去缺 ${kpi.missing_trip_count} · 返缺 ${kpi.missing_dep_trip_count ?? 0}`}
-              pct={tripPct}
-              styleMode={kpiStyle}
-              accentColor={tripPct >= 95 ? pal.ok : pal.warn}
-              onClick={() => onNavigatePage('trips')}
-            />
-            <KpiCard
-              label="住宿分房"
-              value={kpi.room_assigned_pct}
-              unit="%"
-              sub={`${kpi.room_assigned_count}/${kpi.needs_room_count ?? kpi.total_guests} 人 · ${totalInvRooms} 房`}
-              pct={kpi.room_assigned_pct}
-              styleMode={kpiStyle}
-              accentColor={kpi.room_assigned_pct >= 95 ? pal.ok : pal.c2}
-              onClick={() => onNavigatePage('rooms')}
-            />
-            <KpiCard
-              label="接送覆盖"
-              value={transferPct}
-              unit="%"
-              sub={
-                kpi.transfer_batch_count
-                  ? `${kpi.transfer_assigned_batch_count ?? 0}/${kpi.transfer_batch_count} 批 · 待并 ${kpi.scatter_people_count ?? 0} 人`
-                  : `已排 ${kpi.transfer_assigned_count} 人`
-              }
-              pct={transferPct}
-              styleMode={kpiStyle}
-              accentColor={transferPct >= 90 ? pal.ok : pal.c1}
-              onClick={() => onNavigatePage('transfers')}
-            />
+            {hasMod('master') && (
+              <KpiCard
+                label="在册人数"
+                value={safeNum(kpi.total_guests)}
+                unit="人"
+                sub={`嘉宾 ${safeNum(kpi.client_count)} · 员工 ${safeNum(kpi.staff_count)} · VIP ${safeNum(kpi.vip_count)}`}
+                pct={100}
+                styleMode={kpiStyle}
+                accentColor={pal.c1}
+                onClick={() => onNavigatePage('master')}
+              />
+            )}
+            {hasMod('trips') && (
+              <KpiCard
+                label="行程齐备"
+                value={tripPct}
+                unit="%"
+                sub={`去缺 ${safeNum(kpi.missing_trip_count)} · 返缺 ${safeNum(kpi.missing_dep_trip_count)}`}
+                pct={tripPct}
+                styleMode={kpiStyle}
+                accentColor={tripPct >= 95 ? pal.ok : pal.warn}
+                onClick={() => onNavigatePage('trips')}
+              />
+            )}
+            {hasMod('rooms') && (
+              <KpiCard
+                label="住宿分房"
+                value={roomPct}
+                unit="%"
+                sub={`${safeNum(kpi.room_assigned_count)}/${safeNum(kpi.needs_room_count ?? kpi.total_guests)} 人 · ${totalInvRooms} 房`}
+                pct={roomPct}
+                styleMode={kpiStyle}
+                accentColor={roomPct >= 95 ? pal.ok : pal.c2}
+                onClick={() => onNavigatePage('rooms')}
+              />
+            )}
+            {hasMod('transfers') && (
+              <KpiCard
+                label="接送覆盖"
+                value={transferPct}
+                unit="%"
+                sub={
+                  kpi.transfer_batch_count
+                    ? `${safeNum(kpi.transfer_assigned_batch_count)}/${safeNum(kpi.transfer_batch_count)} 批 · 待并 ${safeNum(kpi.scatter_people_count)} 人`
+                    : `已排 ${safeNum(kpi.transfer_assigned_count)} 人`
+                }
+                pct={transferPct}
+                styleMode={kpiStyle}
+                accentColor={transferPct >= 90 ? pal.ok : pal.c1}
+                onClick={() => onNavigatePage('transfers')}
+              />
+            )}
           </div>
         </div>
       );
@@ -588,22 +607,23 @@ export function DashboardView({
           </div>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {[
-              { label: '待审协同', count: kpi.pending_collab_count, onClick: () => onNavigatePage('collab') },
+              { show: true, label: '待审协同', count: safeNum(kpi.pending_collab_count), onClick: () => onNavigatePage('collab') },
               {
+                show: true,
                 label: '数据冲突',
-                count: kpi.conflicts_count,
+                count: safeNum(kpi.conflicts_count),
                 onClick: () => {
                   const list = d.conflict_details || [];
                   if (list.length > 0) {
                     setShowAllConflicts((v) => !v);
-                  } else {
+                  } else if (hasMod('rooms')) {
                     onNavigatePage('rooms');
                   }
                 },
               },
-              { label: '缺手机号', count: kpi.missing_phone_count ?? 0, onClick: () => onNavigatePage('master') },
-              { label: '多航段待核', count: kpi.multileg_review_count ?? 0, onClick: () => onNavigatePage('trips', { filter: 'multileg' }) },
-            ].map((item) => (
+              { show: hasMod('master'), label: '缺手机号', count: safeNum(kpi.missing_phone_count), onClick: () => onNavigatePage('master') },
+              { show: hasMod('trips'), label: '多航段待核', count: safeNum(kpi.multileg_review_count), onClick: () => onNavigatePage('trips', { filter: 'multileg' }) },
+            ].filter((x) => x.show).map((item) => (
               <button
                 key={item.label}
                 type="button"
@@ -676,6 +696,7 @@ export function DashboardView({
     }
 
     if (w.id === 'flights') {
+      if (!hasMod('trips')) return null;
       const kind = w.chart || 'area';
       return (
         <section
@@ -786,6 +807,7 @@ export function DashboardView({
     }
 
     if (w.id === 'rooms') {
+      if (!hasMod('rooms')) return null;
       const kind = w.chart || 'donut';
       return (
         <section
@@ -902,6 +924,7 @@ export function DashboardView({
     }
 
     if (w.id === 'transfers') {
+      if (!hasMod('transfers')) return null;
       const kind = w.chart || 'bar';
       return (
         <section

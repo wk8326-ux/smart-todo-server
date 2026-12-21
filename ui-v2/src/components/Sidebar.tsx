@@ -522,10 +522,10 @@ export function Sidebar({
                 <ArrowUpRight className="h-3.5 w-3.5 opacity-70" />
                 <span>切换回老版工作台</span>
               </DropdownMenuItem>
-              {!session.is_local && (
+              {(!session.is_local || Boolean(session.account)) && (
                 <DropdownMenuItem danger onSelect={onLogout}>
                   <LogOut className="h-3.5 w-3.5" />
-                  <span>退出登录</span>
+                  <span>{session.is_local && session.account ? '退出预览并返回管理员' : '退出登录'}</span>
                 </DropdownMenuItem>
               )}
             </DropdownMenuContent>
