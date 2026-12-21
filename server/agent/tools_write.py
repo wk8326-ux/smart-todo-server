@@ -587,3 +587,60 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             "results": results,
             "errors": errors,
         }
+
+    @agent.tool(prepare=_prep_rooms_assign_tool)
+    def plan_room_number_sync(
+        ctx: RunContext[WorkdeskAgentDeps],
+        items: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """【修改真实房号 / 按真实房号落位首选】根据住客当前房态自动判定原地改房号、迁入已有房间、落位已有房或新建真实房号并落位，生成「原房号 -> 现房号 / 在住人员」映射预览待管理员点击「确认执行」原子落库（支持一键回滚）。
+        - items 每条支持字段：
+          - `guest_name` / `guest_id`（按人匹配）或 `from_room_no` / `room_id`（按房原地改号）
+          - `target_room_no`（必填，真实房号如 "1516"）
+          - `hotel_name` / `hotel_id`（可选，未分店人员在多酒店歧义时指定）
+          - `room_type`（可选，如 "标间"/"大床"/"套房"，用于同号异型消歧或建房）
+          - `dept`（可选，重名消歧）
+          - `extra_bed`（可选 bool，是否加床 +1）
+        - 护栏：若返回 `need_clarify`（重名带部门/未分店需选酒店）、`ambiguous`（同酒店同房号不同房型）或 `conflicts`（撞号/破坏单住或同住/大床未绑同住），请先向用户清晰呈现并确认，严禁猜改。
+        """
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, "")
+        if err:
+            return {"error": err}
+        if not deps.is_admin and deps.ai_access != "propose":
+            return {"error": "AI 仅可只读查询，无法提交房号同步计划"}
+        caps = set(capabilities(deps.account, is_admin=deps.is_admin)["actions"])
+        if "rooms.assign" not in caps:
+            return {"error": "当前账号缺少住宿分配权限（rooms.assign），请改用 propose_change_request 发送协同建议。"}
+        try:
+            _ensure_active(deps)
+            p = BusinessService(deps.storage).prepare(
+                pid,
+                "room_number_sync",
+                {"items": items},
+                account=deps.account,
+                is_admin=deps.is_admin,
+                notification_mode="notify",
+                origin="agent",
+            )
+            pm = p.get("preview_meta") or {}
+            ops = p.get("operations") or []
+            if ops:
+                deps.tool_events.append({
+                    "kind": "business_plan",
+                    "plan_id": p["id"],
+                    "status": p["status"],
+                })
+            out = _compact_business_plan_for_llm(p)
+            out["mapping_rows"] = pm.get("mapping_rows") or []
+            out["need_clarify"] = pm.get("need_clarify") or []
+            out["ambiguous"] = pm.get("ambiguous") or []
+            out["conflicts"] = pm.get("conflicts") or []
+            out["unresolved"] = pm.get("unresolved") or []
+            out["has_executable_plan"] = bool(ops)
+            return out
+        except PermissionError as exc:
+            return {"error": str(exc)}
+        except (ValueError, TypeError) as exc:
+            return {"error": str(exc)}
+

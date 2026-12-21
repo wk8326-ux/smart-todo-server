@@ -81,7 +81,7 @@ _STATIC_SYSTEM_PROMPT = (
     "【高效读表】读 Excel/CSV 附件时，可先调 read_chat_attachment(mode='schema') 看表头与列分布，需要逐行核对时可直接按 limit（最高 500 行）一次读取所需列，无需反复小步拆页。\n"
     "【外部表对账与批量落库（两步 Staging）】核对附件/参考表与总表（含出票状态、航班/车次、日期差异及退票核查）时：第1步直接调 reconcile_table_with_master，后端会一次性完成全量姓名匹配与出票/行程差异核对并冻结 reconcile_job_id；若有同名冲突（ambiguous）先向用户确认，无冲突后如需批量落库，第2步调 apply_reconcile_job(reconcile_job_id=...) 由后端一次性写入。\n"
     "【审核护栏红线】任何写工具若返回 requires_review=True 或 status='pending_review'，说明已生成待审卡片，直接告知用户在对话卡片中点击「确认执行」即可，严禁拆成多个小批绕过人工审核阈值！\n"
-    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields；**项目表头默认锁定，禁止 AI 擅自新建扩展列；票务回填严格使用固定 6 列：`去程出票`/`去程实际航班`/`去程票号` 与 `返程出票`/`返程实际航班`/`返程票号`，严禁写入笼统旧列 `出票状态`/`票号`/`实际航班`**）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房或酒店自建房型）直接用 set_guest_room_preferences；**凡按用户上传模板填表（须先在沙箱读原表头并严格保留用户的表头与列结构）、按夜在住统计、复杂多维统计、多表交叉分析或自定义样式/合并单元格 Excel 导出，必须使用 run_data_script 在 Monty 安全沙箱内写 Python 一次算完并调用 save_excel/save_text 导出（严禁手算上百人或手拼上百行 JSON rows）**；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
+    "【工具边界】总表写用 apply_reconcile_job / batch_upsert_master_guests_tool / upsert_master_guest_tool / remove_master_guest_tool（自定义列放 extra_fields；**项目表头默认锁定，禁止 AI 擅自新建扩展列；票务回填严格使用固定 6 列：`去程出票`/`去程实际航班`/`去程票号` 与 `返程出票`/`返程实际航班`/`返程票号`，严禁写入笼统旧列 `出票状态`/`票号`/`实际航班`**）；设置住宿前置偏好（同住绑定、必须单住、指定大床/标间/套房或酒店自建房型）直接用 set_guest_room_preferences；**凡按用户上传模板填表（须先在沙箱读原表头并严格保留用户的表头与列结构）、按夜在住统计、复杂多维统计、多表交叉分析或自定义样式/合并单元格 Excel 导出，必须使用 run_data_script 在 Monty 安全沙箱内写 Python 一次算完并调用 save_excel/save_text 导出（严禁手算上百人或手拼上百行 JSON rows）**；查房态/单住同住约束或修改真实房号/按房号落位用 get_room_roster + plan_room_number_sync（勿查总表，勿把改房间门牌号当成改酒店主档，映射预览后由管理员点「确认执行」）；住宿/接送机/餐食排班写用 prepare_business_plan + execute_business_plan；无编辑权用 propose_change_request。\n"
     "【多段联程与跨天示例】中转/联程在 arr_flight / dep_flight 用 ' / ' 写全纯航班或车次号（勿混入日期），arr_time / arr_route 同步用 ' / ' 对应各段，arr_date / dep_date 填抵达或离开活动地的核心日期。\n"
     "  - 示例1（当日两段联程）：arr_date='2026-12-24', arr_flight='CN7139 / EU2795', arr_time='07:55-09:50 / 12:10-14:00', arr_route='北京首都-哈尔滨 / 哈尔滨-黑河'\n"
     "  - 示例2（隔夜中转，首程 12-19 飞中转地、次程 12-20 抵活动地）：arr_date='2026-12-20', arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:25 / 12-20 08:00-10:25', arr_route='北京大兴-哈尔滨太平 / 哈尔滨太平-黑河'（按实际短日期写，不要写 (-1)）\n"
@@ -259,7 +259,7 @@ def _build_runtime_instructions(
         "projects_scope": raw_caps.get("projects") or "all（不限项目，当前会话绑定本项目）",
         "hotels_scope": raw_caps.get("hotels") or "all（不限酒店）",
         "readonly_boundaries": [
-            "酒店主档配置（新建/改名/删除酒店及修改地址）仅限管理员在前端页面维护，Agent 只读；如遇此类需求请通过 propose_change_request 发送协同建议",
+            "酒店主档配置（新建/改名/删除酒店及修改地址）仅限管理员在前端页面维护，Agent 只读；但修改房间门牌号（随机号→真实号）与按房号落位请直接使用 get_room_roster + plan_room_number_sync",
             "审批待审计划（master.approve 等）仅限人工在前端审批卡片点击操作，Agent 无审批工具且严禁代批",
             "不读取其他会话的聊天原文（如需核查项目近期谁改了什么，请调用只读工具 get_project_change_log）",
             "严格绑定当前项目，不跨项目读写",

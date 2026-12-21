@@ -1815,6 +1815,29 @@ def _lookup_train_12306(train_code: str, trip_date: str) -> dict[str, Any] | Non
         return None
 
 
+
+def _effective_room_capacity(
+    room: dict[str, Any],
+    guest_rows: list[dict[str, Any]],
+) -> int:
+    """Compute effective capacity for a room given its active occupants on a day.
+
+    Big-bed rooms (capacity == 1 and '大床' in room_type) allow 2 + extra_cap
+    ONLY when all active occupants share the same non-empty room_group_id with
+    room_pref_mode == 'paired' (e.g. couples/family with paired preference; 3
+    people with extra_cap >= 1). Unpaired guests in a 1-capacity big-bed room
+    remain capped at 1 + extra_cap so unrelated guests trigger overcap.
+    """
+    base_cap = int(room.get("capacity") or 2)
+    extra_cap = int(room.get("extra_cap") or 0)
+    rtype = str(room.get("room_type") or "")
+    if base_cap == 1 and "大床" in rtype and len(guest_rows) >= 2:
+        grp_ids = {str(g.get("room_group_id") or "").strip() for g in guest_rows}
+        modes = {str(g.get("room_pref_mode") or "").strip() for g in guest_rows}
+        if len(grp_ids) == 1 and "" not in grp_ids and modes == {"paired"}:
+            return 2 + extra_cap
+    return base_cap + extra_cap
+
 class LogisticsStore:
     """Single-file SQLite logistics store per project (`data/logistics/<task_id>.db`)."""
 
@@ -6362,11 +6385,12 @@ class LogisticsStore:
             rm_stays = stays_by_room.get(rid) or []
             if not rm_stays:
                 continue
-            max_cap = int(rm.get("capacity") or 2) + int(rm.get("extra_cap") or 0)
             for day in timeline_days:
                 active = [s for s in rm_stays if s["check_in"] <= day < s["check_out"]]
                 if not active:
                     continue
+                active_guests = [guest_map.get(s["guest_id"]) or {} for s in active]
+                max_cap = _effective_room_capacity(rm, active_guests)
                 if len(active) > max_cap:
                     conflicts.append({
                         "conflict_id": f"{rid}_{day}_overcap",
@@ -6737,14 +6761,25 @@ class LogisticsStore:
                 for r in conn.execute("SELECT * FROM room_stays WHERE room_id = ? AND guest_id != ?", (target_room_id, guest_id)).fetchall()
             ]
             in_g_row = conn.execute("SELECT name, room_pref_mode, room_group_id FROM guests WHERE guest_id = ?", (guest_id,)).fetchone()
-            in_solo = bool(in_g_row and str(in_g_row["room_pref_mode"] or "").strip() == "solo")
-            in_name = str(in_g_row["name"] or guest_id) if in_g_row else guest_id
+            in_g_dict = {
+                "name": str(in_g_row["name"] or guest_id) if in_g_row else guest_id,
+                "room_pref_mode": str(in_g_row["room_pref_mode"] or "").strip() if in_g_row else "",
+                "room_group_id": str(in_g_row["room_group_id"] or "").strip() if in_g_row else "",
+            }
+            in_solo = in_g_dict["room_pref_mode"] == "solo"
+            in_name = in_g_dict["name"]
             occ_gids = {s["guest_id"] for s in tgt_stays}
             occ_meta: dict[str, dict[str, str]] = {}
             if occ_gids:
                 ph_q = ",".join("?" for _ in occ_gids)
-                for gr in conn.execute(f"SELECT guest_id, name, room_pref_mode FROM guests WHERE guest_id IN ({ph_q})", tuple(occ_gids)).fetchall():
-                    occ_meta[gr["guest_id"]] = {"name": str(gr["name"] or gr["guest_id"]), "mode": str(gr["room_pref_mode"] or "").strip()}
+                for gr in conn.execute(f"SELECT guest_id, name, room_pref_mode, room_group_id FROM guests WHERE guest_id IN ({ph_q})", tuple(occ_gids)).fetchall():
+                    occ_meta[gr["guest_id"]] = {
+                        "name": str(gr["name"] or gr["guest_id"]),
+                        "mode": str(gr["room_pref_mode"] or "").strip(),
+                        "room_pref_mode": str(gr["room_pref_mode"] or "").strip(),
+                        "room_group_id": str(gr["room_group_id"] or "").strip(),
+                    }
+            rm_dict = dict(rm)
             for d in _iter_iso_dates(new_ci, new_co):
                 day_stays = [s for s in tgt_stays if s["check_in"] <= d < s["check_out"]]
                 for s_occ in day_stays:
@@ -6753,9 +6788,13 @@ class LogisticsStore:
                         raise ValueError(f"房间 {rm['room_no'] or target_room_id} 在 {d} 已被「{om.get('name') or s_occ['guest_id']}」设为单住独享，无法拼入其他人")
                 if in_solo and (day_stays or ph_cnt > 0):
                     raise ValueError(f"「{in_name}」已设为必须单住，无法排入 {d} 已有占用的房间 {rm['room_no'] or target_room_id}")
+                day_guest_rows = [in_g_dict] + [occ_meta.get(s_occ["guest_id"], {}) for s_occ in day_stays]
+                eff_cap = _effective_room_capacity(rm_dict, day_guest_rows)
                 occ = len(day_stays) + ph_cnt
-                if occ >= max_cap:
-                    raise ValueError(f"房间 {rm['room_no'] or target_room_id} 在 {d} 晚已满（{occ}/{max_cap}），如需加床请选中房间后加床")
+                if occ >= eff_cap:
+                    if int(rm_dict.get("capacity") or 2) == 1 and "大床" in str(rm_dict.get("room_type") or "") and len(day_guest_rows) >= 2:
+                        raise ValueError(f"房间 {rm['room_no'] or target_room_id} 为大床房，在 {d} 晚仅允许已绑定同住偏好的人员同住（当前有效上限 {eff_cap}）")
+                    raise ValueError(f"房间 {rm['room_no'] or target_room_id} 在 {d} 晚已满（{occ}/{eff_cap}），如需加床请选中房间后加床")
 
         touched_rids: set[str] = {target_room_id}
         tgt_lbl = f"{(rm['hotel_name'] or '')[:4]} {rm['room_no'] or target_room_id}".strip()
@@ -8637,12 +8676,26 @@ class LogisticsStore:
                         eff_s = max(mci, from_day) if (from_day and _parse_iso_ymd(from_day) and from_day < mco) else mci
                         move_windows[mgid] = (mci, mco, eff_s)
                     all_chk_days = sorted({d for (_, mco, eff_s) in move_windows.values() for d in _iter_iso_dates(eff_s, mco)})
+                    all_rel_gids = list(dict.fromkeys(list(move_gids) + [s["guest_id"] for s in existing_other]))
+                    g_pref_map: dict[str, dict[str, str]] = {}
+                    if all_rel_gids:
+                        ph_g = ",".join("?" for _ in all_rel_gids)
+                        for gr in conn.execute(
+                            f"SELECT guest_id, room_pref_mode, room_group_id FROM guests WHERE guest_id IN ({ph_g})",
+                            tuple(all_rel_gids),
+                        ).fetchall():
+                            g_pref_map[gr["guest_id"]] = {
+                                "room_pref_mode": str(gr["room_pref_mode"] or "").strip(),
+                                "room_group_id": str(gr["room_group_id"] or "").strip(),
+                            }
                     for d in all_chk_days:
-                        occ_other = sum(1 for s in existing_other if s["check_in"] <= d < s["check_out"])
-                        occ_grp = sum(1 for (_, mco, eff_s) in move_windows.values() if eff_s <= d < mco)
-                        if occ_other + occ_grp + ph_cnt > max_cap:
+                        occ_other_ids = [s["guest_id"] for s in existing_other if s["check_in"] <= d < s["check_out"]]
+                        occ_grp_ids = [mgid for mgid, (_, mco, eff_s) in move_windows.items() if eff_s <= d < mco]
+                        day_rows = [g_pref_map.get(x, {}) for x in (occ_other_ids + occ_grp_ids)]
+                        eff_cap = _effective_room_capacity(rm_obj, day_rows)
+                        if len(occ_other_ids) + len(occ_grp_ids) + ph_cnt > eff_cap:
                             raise ValueError(
-                                f"同住组共 {len(move_gids)} 人，目标房 {rm_obj.get('room_no') or rid} 在 {d} 剩余床位不足（上限 {max_cap} 床）"
+                                f"同住组共 {len(move_gids)} 人，目标房 {rm_obj.get('room_no') or rid} 在 {d} 剩余床位不足（上限 {eff_cap} 床）"
                             )
 
                 last_res = {}

@@ -15,6 +15,11 @@ from typing import Any
 
 from business_policy import capabilities, require
 from domains.logistics import _iter_iso_dates, _normalize_slots, _now_iso
+from domains.room_number_sync import (
+    execute_room_number_sync,
+    plan_room_number_sync,
+    rollback_room_number_sync,
+)
 
 
 def _guest_row_hash(row: dict | None) -> str:
@@ -89,12 +94,12 @@ class BusinessService:
         allow_agent_new_extra = bool((task_meta or {}).get('allow_agent_new_extra_cols', False))
         if notification_mode not in {'notify', 'silent'}:
             raise ValueError('通知选项必须为 notify 或 silent')
-        if kind not in {'master_upsert', 'master_remove', 'room_assign', 'transfer_action', 'meal_update'}:
+        if kind not in {'master_upsert', 'master_remove', 'room_assign', 'room_number_sync', 'transfer_action', 'meal_update'}:
             raise ValueError('不支持的业务操作')
         if account.get('allowed_hotels') and kind in {'transfer_action','meal_update'}:
             raise PermissionError('单酒店账号不具备全局车次或餐次调配范围')
-        mod = 'master' if kind.startswith('master_') else ('rooms' if kind == 'room_assign' else ('transfers' if kind == 'transfer_action' else 'meals'))
-        action = {'master_upsert': 'master.update', 'master_remove': 'master.remove', 'room_assign': 'rooms.assign', 'transfer_action': 'transfers.edit', 'meal_update': 'meals.edit'}[kind]
+        mod = 'master' if kind.startswith('master_') else ('rooms' if kind in {'room_assign', 'room_number_sync'} else ('transfers' if kind == 'transfer_action' else 'meals'))
+        action = {'master_upsert': 'master.update', 'master_remove': 'master.remove', 'room_assign': 'rooms.assign', 'room_number_sync': 'rooms.assign', 'transfer_action': 'transfers.edit', 'meal_update': 'meals.edit'}[kind]
         caps = set(capabilities(account, is_admin=is_admin)['actions'])
         proposal = mod == 'master' and not ({'master.create','master.update'} & caps) if kind == 'master_upsert' else mod == 'master' and action not in caps
         # An explicit deny is never converted into a proposal/approval bypass.
@@ -108,7 +113,7 @@ class BusinessService:
                 hotels = set(account['allowed_hotels'])
                 scoped_ids = {g['guest_id'] for g in guests.values() if g.get('assigned_hotel_id') in hotels}
                 scoped_ids.update(r['guest_id'] for r in conn.execute('SELECT s.guest_id,r.hotel_id FROM room_stays s JOIN rooms r ON r.room_id=s.room_id') if r['hotel_id'] in hotels)
-            operations, diffs, reasons, issues, before_hashes = [], [], [], [], {}
+            operations, diffs, reasons, issues, before_hashes, extra_preview = [], [], [], [], {}, {}
             if kind == 'master_upsert':
                 rows = data.get('rows') or [data.get('guest', data)]
                 if not isinstance(rows, list) or not 1 <= len(rows) <= 200:
@@ -252,6 +257,10 @@ class BusinessService:
                 reasons.append('移出人员并释放行程、住宿、接送及餐食')
             elif kind == 'room_assign':
                 operations, diffs, reasons, issues = self._plan_rooms(conn, {**data, '_project_id': project_id}, account, is_admin)
+            elif kind == 'room_number_sync':
+                operations, diffs, reasons, issues, extra_preview = plan_room_number_sync(
+                    self.store, conn, data, account=account, is_admin=is_admin
+                )
             elif kind == 'transfer_action':
                 if data.get('action') not in {'save_block_plan','set_guest_override','batch_guest_override'}:
                     raise ValueError('Agent 仅可操作派车方案及人员安排；车队删除等须人工维护')
@@ -288,7 +297,13 @@ class BusinessService:
             if proposal:
                 reasons.append('总表负责人确认后生效')
             if issues:
-                reasons.extend(issues)
+                for _iss in issues:
+                    if isinstance(_iss, str):
+                        reasons.append(_iss)
+                    elif isinstance(_iss, dict):
+                        _msg = str(_iss.get('reason') or _iss.get('message') or '').strip()
+                        if _msg:
+                            reasons.append(_msg)
             origin_mod = ''
             if not is_admin:
                 perms_map = account.get('permissions') or {}
@@ -315,7 +330,7 @@ class BusinessService:
                         for c in (df.get('changes') or [])
                     )
                     imp_tier = 'medium' if has_sched_change else 'fyi'
-            elif kind == 'room_assign':
+            elif kind in {'room_assign', 'room_number_sync'}:
                 act_type = 'room'
                 imp_tier = 'medium'
             elif kind == 'transfer_action':
@@ -331,6 +346,8 @@ class BusinessService:
                     'review_reasons':reasons,'issues':issues,'diffs':diffs,'operations':operations,
                     'revision':self._revision(conn),'before_hashes':before_hashes,'notification_mode':notification_mode,'origin':origin,
                     'overwrite_count': sum(1 for df in diffs if isinstance(df, dict) and df.get('has_overwrite')), 'expires_at': 0, 'created_at':int(time.time()),'updated_at':int(time.time()),'results':[]}
+            if extra_preview:
+                plan['preview_meta'] = extra_preview
             self._save(conn, plan)
         return self._public(plan)
 
@@ -496,7 +513,19 @@ class BusinessService:
                 undo_snapshot=[]
                 before_guard = self.store._room_guard_state(conn)
                 # Authorize pairing only via the trusted human review endpoint.
-                for op in plan['operations']:
+                if plan['kind'] == 'room_number_sync':
+                    require(account, project_id, 'rooms.assign', is_admin=is_admin)
+                    sync_results, sync_snap = execute_room_number_sync(
+                        self.store,
+                        conn,
+                        project_id,
+                        plan['operations'],
+                        account=account,
+                        is_admin=is_admin,
+                    )
+                    results.extend(sync_results)
+                    undo_snapshot.extend(sync_snap)
+                for op in ([] if plan['kind'] == 'room_number_sync' else plan['operations']):
                     d=op['data']
                     if op['kind']=='room_assign' and d.get('pair'):
                         key=self.store._mixed_pair_key(d['room_id'],d['pair'])
@@ -775,10 +804,10 @@ class BusinessService:
                 tier = 'fyi'
                 modes['trips'] = 'fyi'
                 details['trips'] = '基础档案字段已更新，无需调整排期'
-        elif kind == 'room_assign':
+        elif kind in {'room_assign', 'room_number_sync'}:
             tier = 'medium'
             modes['rooms'] = 'fyi'
-            details['rooms'] = f'已完成 {len(diffs)} 项排房同步'
+            details['rooms'] = f'已完成 {len(diffs)} 项真实房号/排房同步'
         elif kind == 'transfer_action':
             tier = 'medium'
             modes['transfers'] = 'fyi'
@@ -991,9 +1020,12 @@ class BusinessService:
         account, is_admin = self._actor(account, is_admin)
         with self.store.transaction(project_id) as conn:
             plan = self._read_plan(conn, plan_id)
-            require(account, project_id, 'master.update', is_admin=is_admin)
-            if not is_admin and str(account.get('id') or 'local_admin') != plan.get('owner'):
-                require(account, project_id, 'master.approve', is_admin=is_admin)
+            if plan.get('kind') == 'room_number_sync':
+                require(account, project_id, 'rooms.assign', is_admin=is_admin)
+            else:
+                require(account, project_id, 'master.update', is_admin=is_admin)
+                if not is_admin and str(account.get('id') or 'local_admin') != plan.get('owner'):
+                    require(account, project_id, 'master.approve', is_admin=is_admin)
             if plan.get('status') == 'rolled_back':
                 return {**self._public(plan), 'already_rolled_back': True, 'rollback_summary': plan.get('rollback_summary') or {}}
             if plan.get('status') != 'applied':
@@ -1001,6 +1033,14 @@ class BusinessService:
             snap = plan.get('undo_snapshot')
             if not isinstance(snap, list) or not snap:
                 raise ValueError('该计划未保存撤销快照，无法回滚')
+            if plan.get('kind') == 'room_number_sync':
+                summary = rollback_room_number_sync(self.store, conn, snap)
+                plan['status'] = 'rolled_back'
+                plan['rolled_back_at'] = int(time.time())
+                plan['rollback_summary'] = summary
+                plan['updated_at'] = int(time.time())
+                self._save(conn, plan)
+                return {**self._public(plan), 'rollback_summary': summary}
             restored = 0
             skipped_dirty_names: list[str] = []
             now_iso = _now_iso()

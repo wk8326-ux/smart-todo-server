@@ -24,6 +24,7 @@ from agent.shared import (
 )
 from agent.summary import _get_module_summary_impl
 from business_service import BusinessService
+from domains.room_number_sync import build_room_roster
 from domains.schemas import extract_hotel_name_map, normalize_trip_leg
 
 try:
@@ -1227,3 +1228,32 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             include_codeshare=False,
             limit=limit,
         )
+
+    @agent.tool
+    def get_room_roster(
+        ctx: RunContext[WorkdeskAgentDeps],
+        hotel_name: str = "",
+        room_nos: list[str] | None = None,
+        guest_names: list[str] | None = None,
+        only_occupied: bool = False,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """【查房态与住宿约束首选，勿查总表】直接查询当前已排房间、在住人员与入住时段、房间锁定状态、加床数，以及每位住客的必须单住(solo)/绑定同住(paired)/房型偏好，并自动列出同酒店同房号异房型预警(duplicate_room_nos)。
+        - 当用户要求修改真实房号、核对某人/某房的当前安排、或发来「姓名->房号」映射表时，先调本工具定位现状，无需查询总表大字段。
+        """
+        deps = ctx.deps
+        pid, err = _resolve_project_id(deps, "")
+        if err:
+            return {"error": err}
+        allowed = _allowed_hotel_set(deps)
+        return build_room_roster(
+            deps.storage,
+            pid,
+            hotel_name=hotel_name,
+            room_nos=room_nos,
+            guest_names=guest_names,
+            only_occupied=only_occupied,
+            allowed_hotels=allowed if allowed else None,
+            limit=limit,
+        )
+
