@@ -42,6 +42,15 @@ class RoomNumberSyncTests(unittest.TestCase):
             "allowed_projects": [self.project_id],
             "permissions": {"rooms": "view", "master": "view"},
         }
+        lan_cfg = self.storage.save_lan_access_config(
+            enabled=True,
+            accounts=[
+                {**self.admin_acc, "password": "AdminPass!123"},
+                {**self.readonly_acc, "password": "ViewerPass!123"},
+            ],
+        )
+        self.admin_acc = lan_cfg["accounts"][0]
+        self.readonly_acc = lan_cfg["accounts"][1]
         self.storage.logistics.save_hotels_config(
             self.project_id,
             [
@@ -344,14 +353,16 @@ class RoomNumberSyncTests(unittest.TestCase):
         self.assertIn("plan_room_number_sync", tool_names)
 
         # Verify prompt boundaries no longer tell Agent to refuse room number renames
-        prompt_text = ar._build_dynamic_system_prompt(
+        prompt_text = ar._build_runtime_instructions(
             ar.WorkdeskAgentDeps(
                 storage=self.storage,
                 project_id=self.project_id,
                 account=self.admin_acc,
                 is_admin=True,
                 ai_access="propose",
-            )
+            ),
+            effort="balanced",
+            project_context="",
         )
         self.assertIn("get_room_roster", prompt_text)
         self.assertIn("plan_room_number_sync", prompt_text)
