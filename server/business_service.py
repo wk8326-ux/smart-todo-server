@@ -170,6 +170,11 @@ class BusinessService:
                                             previous = ' / '.join(leg_ds)
                                 except Exception:
                                     pass
+                        if key in {'arr_date', 'dep_date'} and ' / ' in str(previous or '') and ' / ' not in str(val or ''):
+                            prev_parts = [x.strip() for x in str(previous).split('/') if x.strip()]
+                            prev_primary = prev_parts[0] if key.startswith('dep_') else (prev_parts[-1] if prev_parts else '')
+                            if prev_primary == str(val or '').strip():
+                                continue
                         if str(previous or '') != str(val or ''):
                             ov = bool(str(previous or '').strip())
                             if ov:

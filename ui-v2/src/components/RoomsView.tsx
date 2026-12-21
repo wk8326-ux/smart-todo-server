@@ -1698,7 +1698,7 @@ export function RoomsView({
       const res = (await logisticsRoomAction(projectId, 'close_day', {
         hotel_id: activeHotel.id,
         day: effectiveDay,
-        force: false,
+        force: true,
       })) as { action_result?: { status?: string; unconfirmed?: Array<{ stay_id: string; guest_id?: string; name?: string; guest_name?: string; room_no?: string; check_in?: string }> } };
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
@@ -1824,7 +1824,7 @@ export function RoomsView({
       if (matchStay?.stay_id) {
         await runAction('remove_stay', { stay_id: matchStay.stay_id }, '已移出当前入住段');
       } else {
-        await runAction('remove_slot', { room_id: sourceRoomId, guest_id: guestId }, '已移出当前房间');
+        await runAction('remove_slot', { room_id: sourceRoomId, slot_index: 0 }, '已移出当前房间');
       }
       return;
     }

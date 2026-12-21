@@ -324,6 +324,7 @@ def authorize_lan_tool_call(
         "app_human_update_logistics",
         "app_update_guest_attendance",
         "app_sync_trips_from_master",
+        "app_sync_logistics_guests",
         "app_select_flight_segment",
         "app_refresh_cached_flight",
         "app_apply_flight_templates",
@@ -504,6 +505,7 @@ def auth_routes(bridge: Any) -> list[Route]:
             "lan_urls": bridge.get_lan_urls() if sess["is_local"] else [],
             "port": bridge.port,
             "account": sess["account"],
+            "preview_mode": bool(sess["authenticated"] and (not sess["is_local"]) and sess.get("account")),
             "capabilities": capabilities(sess.get("account") or {}, is_admin=sess["is_admin"]) if sess["authenticated"] else {},
         })
 
@@ -537,7 +539,7 @@ def auth_routes(bridge: Any) -> list[Route]:
             ip=ip,
         )
         cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {cookie_flags(bridge, request)}; Max-Age={SESSION_TTL_SEC}"
-        return json_resp(bridge, {"ok": True, "account": acc}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
+        return json_resp(bridge, {"ok": True, "account": acc, "preview_mode": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
 
     async def auth_preview(request: Request):
         sess_prev = resolve_session(bridge, request)

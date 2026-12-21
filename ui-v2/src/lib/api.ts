@@ -1212,7 +1212,7 @@ export async function getAiUsage(): Promise<AiUsageResponse> {
 }
 
 export async function cleanupUploads(): Promise<{ ok?: boolean; removed?: number; freed_mb?: number; message?: string }> {
-  return fetchJson('/api/admin/cleanup_uploads', { method: 'POST', body: JSON.stringify({}) });
+  return fetchJson('/api/admin/cleanup_uploads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
 }
 
 export async function previewBusinessPlan(

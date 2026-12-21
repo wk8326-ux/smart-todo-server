@@ -501,7 +501,7 @@ export function ChatWorkspace({
     setStreamText('');
     setLiveTools([]);
     setStreaming(true);
-    setStreamingThreadId(activeThread?.thread_id || '__new__');
+    setStreamingThreadId(activeThread?.thread_id || '');
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;

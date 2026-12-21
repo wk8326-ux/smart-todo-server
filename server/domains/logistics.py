@@ -3338,9 +3338,11 @@ class LogisticsStore:
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
                     t_no_in = str(item.get("transport_no") or "").strip()
                     eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
-                    date_segs = [x.strip() for x in re.split(r"[/；;、,，]+", t_date) if x.strip()] if t_date else []
+                    date_segs, _d_err = cls._norm_import_dates_multi(t_date, "行程日期") if t_date else ([], "")
                     if len(date_segs) > 1:
                         primary_date_in = date_segs[0] if direction == "departure" else date_segs[-1]
+                    elif len(date_segs) == 1:
+                        primary_date_in = date_segs[0]
                     else:
                         primary_date_in = t_date
                     eff_t_date = primary_date_in or (str(cur["trip_date"] or "").strip() if cur else "")
@@ -3357,6 +3359,16 @@ class LogisticsStore:
                             if idx_l < len(rebuilt_legs) and seg_d:
                                 rebuilt_legs[idx_l]["date"] = seg_d
                         t_date = primary_date_in
+                    elif len(date_segs) == 1 and rebuilt_legs:
+                        if len(rebuilt_legs) == 1:
+                            rebuilt_legs[0]["date"] = primary_date_in
+                        elif cur is None or str(cur["trip_date"] or "").strip() != primary_date_in:
+                            for lg_it in rebuilt_legs:
+                                if lg_it.get("is_primary"):
+                                    lg_it["date"] = primary_date_in
+                        t_date = primary_date_in
+                    if t_date or t_time:
+                        eta_val = f"{t_date} {t_time}".strip()
                     legs_json_val = json.dumps(rebuilt_legs, ensure_ascii=False)
                     conn.execute(
                         """
@@ -9980,9 +9992,12 @@ class LogisticsStore:
         raw = str(val).strip()
         if not raw or raw in {"-", "—", "/", "待定"}:
             return [], ""
-        # Detect explicit multi-leg date separator: "2026-12-19 / 2026-12-20" or "2026-12-19；2026-12-20"
-        if re.search(r"\d\s*[/；;、,，]\s*\d{2,4}", raw) and not re.match(r"^\d{4}/\d{1,2}/\d{1,2}$", raw):
-            segs = [x.strip() for x in re.split(r"\s*[/；;、,，]+\s*", raw) if x.strip()]
+        # Single date in YYYY/MM/DD or MM/DD form must NOT be split by '/'
+        if re.match(r"^(?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2}$", raw):
+            d, err = cls._norm_import_date(raw, col_label)
+            return ([d] if d else []), err
+        if re.search(r"[；;、,，]|\s+/\s+", raw):
+            segs = [x.strip() for x in re.split(r"\s*(?:[；;、,，]|/)\s*", raw) if x.strip()]
             if len(segs) > 1:
                 out: list[str] = []
                 for seg in segs:

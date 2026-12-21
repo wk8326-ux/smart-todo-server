@@ -32,7 +32,9 @@ import {
   Users,
   Utensils,
 } from 'lucide-react';
-import { getProjectDashboard, type DashboardData } from '../lib/api';
+import { getProjectDashboard, type DashboardData,
+  saveDashboardPreferences,
+} from '../lib/api';
 import { cn } from '../lib/utils';
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, SegmentedPills } from './ui/primitives';
 
@@ -393,14 +395,10 @@ export function DashboardView({
     };
   }, [paletteId, customColors]);
 
-  const saveDashboardPrefs = React.useCallback((prefs: Record<string, unknown>) => {
-    fetch('/api/dashboard/preferences', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ preferences: prefs }),
-    }).catch(() => {});
-  }, []);
+  const saveDashboardPrefs = React.useCallback((prefs: { palette_id?: string; custom_colors?: Record<string, string>; kpi_style?: string }) => {
+    if (!projectId) return;
+    saveDashboardPreferences({ project_id: projectId, preferences: prefs as Record<string, unknown> }).catch(() => {});
+  }, [projectId]);
 
   const selectPalette = (id: string) => {
     setPaletteId(id);
@@ -411,7 +409,7 @@ export function DashboardView({
     } catch {
       // ignore
     }
-    saveDashboardPrefs({ paletteId: id, customColors: {} });
+    saveDashboardPrefs({ palette_id: id, custom_colors: {} });
   };
 
   const updateCustomColor = (key: keyof Omit<ChartPalette, 'id' | 'name'>, hex: string) => {
@@ -423,7 +421,7 @@ export function DashboardView({
         // ignore
       }
       if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
-        saveDashboardPrefs({ paletteId, customColors: next });
+        saveDashboardPrefs({ palette_id: paletteId, custom_colors: next });
       }
       return next;
     });
