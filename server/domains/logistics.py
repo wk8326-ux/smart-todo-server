@@ -4700,9 +4700,9 @@ class LogisticsStore:
         if not name_col:
             raise ValueError("主表中未找到「姓名」列")
         dept_col = _find_col(headers, ("部门", "部局"))
-        arr_time_h, arr_time_lt = _resolve_header("arr_time_col", ("去程时间", "到达时间", "落地时间", "来程时间"))
+        arr_time_h, arr_time_lt = _resolve_header("arr_time_col", ("去程时间", "到达时间", "落地时间", "来程时间", "去程日期", "抵达日期", "到达日期", "来程日期"))
         arr_no_h, arr_no_lt = _resolve_header("arr_no_col", ("去程航班", "去程车次", "来程航班", "航班号"))
-        dep_time_h, dep_time_lt = _resolve_header("dep_time_col", ("返程时间", "回程时间", "离开时间"))
+        dep_time_h, dep_time_lt = _resolve_header("dep_time_col", ("返程时间", "回程时间", "离开时间", "返程日期", "离程日期", "回程日期", "离开日期"))
         dep_no_h, dep_no_lt = _resolve_header("dep_no_col", ("返程航班", "返程车次", "回程航班"))
         remark_h, remark_lt = _resolve_header("remark_col", ("备注", "说明", "行程备注"))
 
