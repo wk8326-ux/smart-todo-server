@@ -3332,9 +3332,12 @@ class LogisticsStore:
                         "SELECT review_state, transport_no, trip_date, legs_json FROM trips WHERE trip_id = ?",
                         (tid,),
                     ).fetchone()
+                    eff_state = state_val
                     if cur and cur["review_state"] == "human_edited" and actor != "human":
-                        skipped_locked.append(tid)
-                        continue
+                        if actor == "agent":
+                            skipped_locked.append(tid)
+                            continue
+                        eff_state = "human_edited"
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
                     t_no_in = str(item.get("transport_no") or "").strip()
                     eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
@@ -3406,7 +3409,7 @@ class LogisticsStore:
                             remark_val,
                             legs_json_val,
                             str(item.get("status") or "ontime").strip(),
-                            state_val,
+                            eff_state,
                             str(item.get("source_note") or "").strip(),
                             now,
                         ),
