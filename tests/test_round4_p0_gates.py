@@ -139,7 +139,6 @@ class Round4P0GateTests(unittest.TestCase):
             "permissions": {"rooms": "edit"},
         }
         err = authorize_lan_tool_call(
-            hotel_b_acc,
             "app_logistics_room_action",
             {
                 "task_id": tid,
@@ -150,6 +149,7 @@ class Round4P0GateTests(unittest.TestCase):
                     "from_day": "2026-12-24",
                 }),
             },
+            hotel_b_acc,
             storage=self.storage,
         )
         self.assertIsNotNone(err)
