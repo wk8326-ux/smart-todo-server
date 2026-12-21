@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+import hmac
 import json
 import mimetypes
+import os
 import re
 from typing import Any
 
@@ -49,6 +51,44 @@ def system_routes(bridge: Any) -> list[Route]:
         if not sess["is_admin"]:
             return json_resp(bridge, {"error": "仅管理员可查看运行指标"}, status=HTTPStatus.FORBIDDEN)
         return json_resp(bridge, bridge._collect_metrics(), status=200)
+
+    async def ops_nodes(request: Request):
+        sess = resolve_session(bridge, request)
+        if not sess["authenticated"]:
+            return json_resp(bridge, {"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+        if not sess["is_admin"]:
+            return json_resp(bridge, {"error": "仅管理员可查看服务器节点状态"}, status=HTTPStatus.FORBIDDEN)
+        mon = getattr(bridge, "_node_monitor", None)
+        nodes = mon.snapshot() if mon is not None else []
+        return json_resp(bridge, {"ok": True, "nodes": nodes}, status=200)
+
+    async def ops_node_heartbeat(request: Request):
+        expected_tok = os.environ.get("WORKDESK_PROBE_TOKEN", "").strip()
+        got_tok = str(request.headers.get("x-workdesk-probe-token") or "").strip()
+        if not expected_tok or not got_tok or not hmac.compare_digest(got_tok, expected_tok):
+            return json_resp(bridge, {"error": "探针鉴权失败"}, status=HTTPStatus.FORBIDDEN)
+        body = await read_json_body(request)
+        if not isinstance(body, dict):
+            return json_resp(bridge, {"error": "请求 JSON 格式无效"}, status=HTTPStatus.BAD_REQUEST)
+        mon = getattr(bridge, "_node_monitor", None)
+        if mon is None:
+            return json_resp(bridge, {"error": "探针监控未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+        try:
+            rec = mon.record_heartbeat(
+                node_id=str(body.get("node_id") or "").strip(),
+                name=str(body.get("name") or "").strip(),
+                role=str(body.get("role") or "frontend").strip(),
+                region=str(body.get("region") or "").strip(),
+                ip_masked=str(body.get("ip_masked") or "").strip(),
+                cpu_pct=float(body.get("cpu_pct") or 0.0),
+                mem_pct=float(body.get("mem_pct") or 0.0),
+                mem_used_mb=float(body.get("mem_used_mb") or 0.0),
+                mem_total_mb=float(body.get("mem_total_mb") or 0.0),
+                load1=float(body.get("load1") or 0.0),
+            )
+            return json_resp(bridge, {"ok": True, "node": rec}, status=200)
+        except (ValueError, TypeError) as exc:
+            return json_resp(bridge, {"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 
     async def api_ai_usage(request: Request):
         sess = resolve_session(bridge, request)
@@ -391,6 +431,8 @@ def system_routes(bridge: Any) -> list[Route]:
         Route("/api/health", api_health, methods=["GET"]),
         Route("/healthz", healthz, methods=["GET"]),
         Route("/api/metrics", api_metrics, methods=["GET"]),
+        Route("/api/ops/nodes", ops_nodes, methods=["GET"]),
+        Route("/api/ops/node-heartbeat", ops_node_heartbeat, methods=["POST"]),
         Route("/api/ai/usage", api_ai_usage, methods=["GET"]),
         Route("/api/audit", api_audit, methods=["GET"]),
         Route("/api/ops/agent-eval", ops_agent_eval, methods=["GET"]),

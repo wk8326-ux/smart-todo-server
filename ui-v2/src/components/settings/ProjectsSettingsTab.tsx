@@ -61,6 +61,7 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
   const [editDue, setEditDue] = React.useState('');
   const [editSessionLabel, setEditSessionLabel] = React.useState('');
   const [editWorkspaceDir, setEditWorkspaceDir] = React.useState('');
+  const [editAllowAgentNewExtra, setEditAllowAgentNewExtra] = React.useState(false);
   const [savingEdit, setSavingEdit] = React.useState(false);
   const [uploadingKind, setUploadingKind] = React.useState<'' | 'master' | 'table'>('');
   const [confirmDeleteId, setConfirmDeleteId] = React.useState('');
@@ -78,6 +79,7 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
     setEditDue((pr.due_at || '').slice(0, 10));
     setEditSessionLabel(pr.session_label || '');
     setEditWorkspaceDir(pr.workspace_dir || '');
+    setEditAllowAgentNewExtra(Boolean(pr.allow_agent_new_extra_cols));
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -136,6 +138,7 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
         rename_field_regex: editingProj.rename_field_regex || '',
         session_label: editSessionLabel.trim(),
         stage_columns: editingProj.stage_columns,
+        allow_agent_new_extra_cols: editAllowAgentNewExtra,
       });
       toast('项目配置已保存', 'success');
       setEditingProj(null);
@@ -356,6 +359,29 @@ export function ProjectsSettingsTab({ tasks, isServerMode, onMutated }: Projects
               <span className="text-[11.5px] text-[var(--text-secondary)]">会话标签</span>
               <Input value={editSessionLabel} onChange={(e) => setEditSessionLabel(e.target.value)} />
             </label>
+            <div className="flex items-center justify-between gap-3 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5 sm:col-span-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-[var(--text-primary)]">允许 AI 自动新增扩展列</div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-tertiary)]">
+                  默认关闭以锁定总表表头；关闭时 AI 仅可写入已有扩展列与标准 6 个出票列，无法擅自建新列
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={editAllowAgentNewExtra}
+                onClick={() => setEditAllowAgentNewExtra((v) => !v)}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  editAllowAgentNewExtra ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                    editAllowAgentNewExtra ? 'translate-x-4.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
             {!isServerMode && (
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-[11.5px] text-[var(--text-secondary)]">本地工作目录</span>

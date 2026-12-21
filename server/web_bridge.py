@@ -33,6 +33,7 @@ from store.agent_jobs import AgentJobStore
 from store.audit_log import AuditLogStore
 from store.chat_store import ChatStore
 from store.net_guard import NoRedirectHandler, read_bounded, validate_outbound_url
+from store.node_monitor import NodeMonitor
 from store.session_store import SessionRevocationStore
 
 # Re-export public & semi-public helpers for 100% backward compatibility
@@ -145,6 +146,7 @@ class LocalWebBridge:
         self._global_login_attempts: deque = deque()
         self._revoked_sessions: dict[str, int] = {}
         self._preview_sessions: dict[str, int] = {}
+        self._node_monitor = NodeMonitor(sample_interval_sec=15.0, offline_after_sec=45.0, max_points=24)
 
     def _record_audit(self, **kwargs: Any) -> None:
         if self._audit_log is None:
@@ -771,6 +773,10 @@ class LocalWebBridge:
                 self._port = 0
                 self._thread = None
                 raise startup_error[0]
+            try:
+                self._node_monitor.start()
+            except Exception:
+                pass
             return self.base_url
 
     def open_in_browser(self, *, project_id: str = "", subtab: str = "") -> str:
@@ -782,6 +788,10 @@ class LocalWebBridge:
         return url
 
     def stop(self) -> None:
+        try:
+            self._node_monitor.stop()
+        except Exception:
+            pass
         with self._lock:
             server = self._httpd
             th = self._thread

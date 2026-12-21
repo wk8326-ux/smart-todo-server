@@ -526,7 +526,8 @@ DEFAULT_SOP_PLAYBOOKS: list[dict[str, Any]] = [
         ),
         "input_spec": (
             "标准写法示例（可直接在技能库中修改本段以更新全员规范）：\n"
-            "- 示例1（直飞单段）：arr_date='2026-12-24', arr_flight='CZ6657', arr_time='07:00-11:35', extra_fields={'去程出票': '已出票'}\n"
+            "- 票务扩展列固定 6 列（严禁自造笼统的「出票状态」「票号」「实际航班」）：去程=`去程出票`/`去程实际航班`/`去程票号`；返程=`返程出票`/`返程实际航班`/`返程票号`。\n"
+            "- 示例1（直飞单段）：arr_date='2026-12-24', arr_flight='CZ6657', arr_time='07:00-11:35', extra_fields={'去程出票': '已出票', '去程实际航班': 'CZ6657 12-24 07:00-11:35', '去程票号': '784-xxxx'}\n"
             "- 示例2（同日两段联程）：arr_date='2026-12-24', arr_flight='MU5101 / CZ6657', arr_time='07:10-09:00 / 10:30-12:15'\n"
             "- 示例3（去程隔夜跨天两段，前一天出发次日抵黑河）：arr_date='2026-12-20'（以抵黑河日为准）, arr_flight='CA8383 / MU5613', arr_time='12-19 07:40-09:50 / 12-20 08:10-10:05'\n"
             "- 示例4（返程隔夜跨天两段，当日离黑河次日抵目的地）：dep_date='2026-12-25'（以离黑河日为准）, dep_flight='CZ6658 / CA1644', dep_time='12-25 13:00-15:00 / 12-26 08:30-10:40'\n"
@@ -547,7 +548,8 @@ DEFAULT_SOP_PLAYBOOKS: list[dict[str, Any]] = [
         "guardrail": (
             "1. 严禁对同一附件重复调用 read_chat_attachment(mode='schema') 或重复全量分页读取。\n"
             "2. 严禁在 reconcile_table_with_master 返回比对结果后，又把整张附件和总表全量重读一遍。\n"
-            "3. 同一轮内不要用相同参数重复调用 search_guests(group_by=...)。"
+            "3. 同一轮内不要用相同参数重复调用 search_guests(group_by=...)。\n"
+            "4. 票务回填严格写入固定 6 列（去程出票/去程实际航班/去程票号、返程出票/返程实际航班/返程票号），严禁写入笼统旧列「出票状态」「票号」「实际航班」或擅自新建扩展列。"
         ),
         "input_spec": "对话中上传的机票出票表 / 航班核对 Excel 附件。",
         "steps": [
@@ -1466,6 +1468,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
             "master_file": master_file,
             "linked_tables": linked_tables,
             "auto_rename_enabled": auto_rename,
+            "allow_agent_new_extra_cols": bool(raw.get("allow_agent_new_extra_cols", False)),
             "rename_template": str(raw.get("rename_template") or "{部门}{时间}").strip() or "{部门}{时间}",
             "rename_field_regex": str(raw.get("rename_field_regex") or "").strip(),
             "stats_delta": stats_delta,
@@ -2336,6 +2339,7 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
         remind_at: str | None = None,
         reminded: bool | None = None,
         stage_columns: dict[str, list[str]] | None = None,
+        allow_agent_new_extra_cols: bool | None = None,
     ) -> dict[str, Any]:
         with self._tasks_lock():
             tasks = self._load_tasks()
@@ -2440,6 +2444,8 @@ class WorkdeskStorage(ExcelDomainMixin, DispatchMixin, InterruptsMixin, PromptsM
                 target["conversation_id"] = conversation_id.strip() or None
             if file_route is not None:
                 target["file_route"] = "inplace" if file_route == "inplace" else "copy"
+            if allow_agent_new_extra_cols is not None:
+                target["allow_agent_new_extra_cols"] = bool(allow_agent_new_extra_cols)
             if stage_columns is not None:
                 target["stage_columns"] = normalize_stage_columns(stage_columns)
             elif not any(normalize_stage_columns(target.get("stage_columns")).values()):

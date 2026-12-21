@@ -45,6 +45,7 @@ export interface ProjectItem {
   rename_field_regex?: string;
   session_label?: string;
   stage_columns?: unknown;
+  allow_agent_new_extra_cols?: boolean;
   updated_at?: string;
   created_at?: string;
 }
@@ -1123,6 +1124,7 @@ export async function updateProjectMeta(payload: {
   rename_field_regex?: string;
   session_label?: string;
   stage_columns?: unknown;
+  allow_agent_new_extra_cols?: boolean;
   body?: string;
   item_type?: string;
   remind_at?: string;
@@ -1271,8 +1273,30 @@ export async function syncTripsAllSteps(
   };
 }
 
+export interface NodeProbeItem {
+  node_id: string;
+  name: string;
+  role: 'frontend' | 'backend' | string;
+  region: string;
+  ip_masked: string;
+  online: boolean;
+  age_sec: number;
+  last_seen: number;
+  cpu_pct: number;
+  mem_pct: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  load1: number;
+  cpu_history: number[];
+  mem_history: number[];
+}
+
 export async function getServerMetrics(): Promise<ServerMetrics> {
   return fetchJson<ServerMetrics>('/api/metrics');
+}
+
+export async function getOpsNodes(): Promise<{ ok: boolean; nodes: NodeProbeItem[] }> {
+  return fetchJson<{ ok: boolean; nodes: NodeProbeItem[] }>('/api/ops/nodes');
 }
 
 export async function getAuditLogs(limit = 40): Promise<{ ok?: boolean; events?: AuditEvent[]; total?: number }> {

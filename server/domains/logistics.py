@@ -103,6 +103,48 @@ _SELF_TRAVEL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 _SELF_TRAVEL_LABELS = {lbl for lbl, _ in _SELF_TRAVEL_RULES} | {"自行安排", "无需接送"}
 _PERIOD_RE = re.compile(r"(清晨|凌晨|上午|早上|早间|中午|午间|下午|午后|傍晚|晚上|晚间|夜间)")
 
+STANDARD_TICKET_EXTRA_COLS: tuple[str, ...] = (
+    "去程出票",
+    "去程实际航班",
+    "去程票号",
+    "返程出票",
+    "返程实际航班",
+    "返程票号",
+)
+DEPRECATED_TICKET_EXTRA_KEYS: frozenset[str] = frozenset({"出票状态", "机票状态", "票号", "实际航班"})
+DUPLICATE_CORE_EXTRA_KEYS: frozenset[str] = frozenset(
+    {"手机号", "手机", "手机号码", "电话", "联系电话", "身份证号", "身份证", "证件号", "证件号码"}
+)
+_SPECIAL_TRIP_EXTRA_COLS: tuple[str, ...] = ("是否特殊去程", "是否特殊返程")
+
+
+def order_master_extra_columns(cols: list[str] | Any) -> list[str]:
+    """Deterministically group & order master_extra_columns:
+    1) Standard 6 ticket columns (arrival 3 + departure 3)
+    2) Special trip flags
+    3) Other profile columns (preserving original order, excluding duplicate core keys)
+    4) Note/remark columns
+    """
+    if not isinstance(cols, list):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in cols:
+        c = str(raw or "").strip()
+        if not c or c in seen or c in DUPLICATE_CORE_EXTRA_KEYS:
+            continue
+        seen.add(c)
+        cleaned.append(c)
+    ticket_grp = [c for c in STANDARD_TICKET_EXTRA_COLS if c in seen]
+    special_grp = [c for c in _SPECIAL_TRIP_EXTRA_COLS if c in seen]
+    used = set(ticket_grp) | set(special_grp)
+    note_grp = [c for c in cleaned if c not in used and ("备注" in c or c.startswith("邀请人"))]
+    used |= set(note_grp)
+    # Keep inviter ahead of remarks inside contact/remark group
+    note_grp.sort(key=lambda x: (0 if x.startswith("邀请人") else (2 if x == "备注" else 1)))
+    other_grp = [c for c in cleaned if c not in used]
+    return ticket_grp + special_grp + other_grp + note_grp
+
 
 def _norm_gender_bucket(gender: Any) -> str:
     g = str(gender or "").strip()
@@ -9319,7 +9361,7 @@ class LogisticsStore:
             master_extra_columns = self._load_meta_json(conn, "master_extra_columns", [])
             if not isinstance(master_extra_columns, list):
                 master_extra_columns = []
-            master_extra_columns = [str(c).strip() for c in master_extra_columns if str(c).strip()]
+            master_extra_columns = order_master_extra_columns(master_extra_columns)
             raw_import_cols = self._load_meta_json(conn, "master_import_columns_v2", [])
             master_import_columns: list[dict[str, str]] = []
             if isinstance(raw_import_cols, list):
@@ -10077,7 +10119,13 @@ class LogisticsStore:
         return cleaned, ""
 
     def upsert_master_guest(
-        self, task_id: str, payload: dict[str, Any], *, actor: str = "汇总表权威维护", origin: str = "human"
+        self,
+        task_id: str,
+        payload: dict[str, Any],
+        *,
+        actor: str = "汇总表权威维护",
+        origin: str = "human",
+        allow_new_extra_cols: bool = True,
     ) -> dict[str, Any]:
         """Partial updates never clear fields that the caller did not supply."""
         with self.transaction(task_id) as conn:
@@ -10092,7 +10140,13 @@ class LogisticsStore:
                     for key, column in {'date': 'trip_date', 'flight': 'transport_no', 'time': 'trip_time', 'route': 'route', 'remark': 'remark'}.items():
                         merged[f'{prefix}_{key}'] = tr[column]
             merged.update(incoming)
-            result = self._upsert_master_guest(task_id, merged, actor=actor, origin=origin)
+            result = self._upsert_master_guest(
+                task_id,
+                merged,
+                actor=actor,
+                origin=origin,
+                allow_new_extra_cols=allow_new_extra_cols,
+            )
             return result
 
     @classmethod
@@ -10130,6 +10184,7 @@ class LogisticsStore:
         *,
         actor: str = "汇总表权威维护",
         origin: str = "human",
+        allow_new_extra_cols: bool = True,
     ) -> dict[str, Any]:
         """Authoritative single-guest upsert from Master table: writes guests + arrival/departure trips directly."""
         if not isinstance(payload, dict):
@@ -10190,6 +10245,10 @@ class LogisticsStore:
             cur_extra = self._parse_extra_fields(existing["extra_fields_json"]) if existing else {}
             in_extra = payload.get("extra_fields")
             if isinstance(in_extra, dict):
+                is_agent_write = str(origin or "").strip().lower() == "agent"
+                prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
+                merged_ec = order_master_extra_columns(prev_ec if isinstance(prev_ec, list) else [])
+                allowed_extra_set = set(merged_ec) | set(STANDARD_TICKET_EXTRA_COLS)
                 non_empty_keys: list[str] = []
                 for ek, ev in in_extra.items():
                     ek_s = self._clean_extra_header(ek)
@@ -10197,20 +10256,29 @@ class LogisticsStore:
                         continue
                     ev_s = str(ev or "").strip()
                     if ev_s:
+                        if is_agent_write and ek_s in DEPRECATED_TICKET_EXTRA_KEYS:
+                            raise ValueError(
+                                f"禁止写入笼统旧票务列「{ek_s}」，请改用标准 6 列：{' / '.join(STANDARD_TICKET_EXTRA_COLS)}"
+                            )
+                        if is_agent_write and ek_s in DUPLICATE_CORE_EXTRA_KEYS:
+                            continue
+                        if is_agent_write and (not allow_new_extra_cols) and ek_s not in allowed_extra_set:
+                            allowed_preview = "、".join(order_master_extra_columns(list(allowed_extra_set)))
+                            raise ValueError(
+                                f"当前项目已锁定表头，禁止 AI 新建扩展列「{ek_s}」。允许写入的扩展列：{allowed_preview}（如需新增列请在项目设置中开启「允许 AI 自动新增扩展列」）"
+                            )
                         cur_extra[ek_s] = ev_s
                         non_empty_keys.append(ek_s)
                     else:
                         cur_extra.pop(ek_s, None)
                 if non_empty_keys:
-                    prev_ec = self._load_meta_json(conn, "master_extra_columns", [])
-                    merged_ec = [str(c).strip() for c in (prev_ec if isinstance(prev_ec, list) else []) if str(c).strip()]
                     changed_ec = False
                     for nk in non_empty_keys:
-                        if nk not in merged_ec and nk not in ("手机号", "手机", "手机号码", "电话", "联系电话", "身份证号", "身份证", "证件号", "证件号码"):
+                        if nk not in merged_ec and nk not in DUPLICATE_CORE_EXTRA_KEYS and nk not in DEPRECATED_TICKET_EXTRA_KEYS:
                             merged_ec.append(nk)
                             changed_ec = True
                     if changed_ec:
-                        self._save_meta_json(conn, "master_extra_columns", merged_ec)
+                        self._save_meta_json(conn, "master_extra_columns", order_master_extra_columns(merged_ec))
             # Auto-deduplicate redundant extra keys once standard mobile / id_card is populated
             if mobile or (existing and str(existing["mobile"] or "").strip()):
                 for dup_k in ("手机号", "手机", "手机号码", "电话", "联系电话"):

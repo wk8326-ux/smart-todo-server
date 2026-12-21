@@ -102,7 +102,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         allow_skip_ambiguous: bool = False,
         create_missing: bool = False,
     ) -> dict[str, Any]:
-        """【核对后批量落库·第2步】基于 reconcile_table_with_master 返回的 reconcile_job_id 快照，由后端代码一次性确定性更新所有匹配人员（支持 1~500 人，天然幂等防重）。示例：set_extra_fields={'出票状态': '已出票'}，或 copy_columns={'票号': '票号', '航班号': 'arr_flight'}。多段联程写入 arr_flight/dep_flight 时必须用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期、勿截断单段），后端与接送机原生自动取去程末段/返程首段。若快照存在未消歧同名冲突会被代码拦截，需传 disambiguation_map={姓名或行号: guest_id}。"""
+        """【核对后批量落库·第2步】基于 reconcile_table_with_master 返回的 reconcile_job_id 快照，由后端代码一次性确定性更新所有匹配人员（支持 1~500 人，天然幂等防重）。票务扩展列固定为 6 列：去程=`去程出票`/`去程实际航班`/`去程票号`，返程=`返程出票`/`返程实际航班`/`返程票号`（严禁写笼统旧列「出票状态」「票号」「实际航班」或自造新列）。示例：set_extra_fields={'去程出票': '已出票'}，或 copy_columns={'票号': '去程票号', '航班号': 'arr_flight'}。多段联程写入 arr_flight/dep_flight 时必须用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期、勿截断单段），后端与接送机原生自动取去程末段/返程首段。若快照存在未消歧同名冲突会被代码拦截，需传 disambiguation_map={姓名或行号: guest_id}。"""
         return _apply_reconcile_job_impl(
             ctx.deps,
             reconcile_job_id=reconcile_job_id,
@@ -343,7 +343,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         guests: list[dict[str, Any]],
         create_missing: bool = False,
     ) -> dict[str, Any]:
-        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields（将某键置为空串 "" 可删除该扩展列键）。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
+        """【仅限管理员/汇总表编辑权限】单次批量更新或新增 1~200 名汇总表人员（如批量标记已出票、补充票号/航班/备注/VIP/手机号/证件号/自理/扩展字段）。每个元素为字典，至少含 name 或 guest_id，支持 dept、gender、is_staff、mobile（明文手机号，勿传含 '*' 脱敏串）、id_card（明文身份证号）、self_travel（True 自动标 '自理'）、vip_level、diet_note、attendance_status、source_note、arr_date/arr_flight/arr_time/arr_route/dep_date/dep_flight/dep_time/dep_route、extra_fields（将某键置为空串 "" 可删除该扩展列键；**项目表头默认锁定禁止 AI 新建扩展列，票务严格写固定 6 列：`去程出票`/`去程实际航班`/`去程票号` 与 `返程出票`/`返程实际航班`/`返程票号`，严禁写旧列 `出票状态`/`票号`/`实际航班`**）。多段联程请用 ' / ' 写全纯航班/车次号（如 'CN7139 / EU2795'，勿混入日期）并同步用 ' / ' 写全时刻/航线；未传字段自动保留原值。"""
         return _batch_upsert_master_guests_impl(
             ctx.deps,
             guests=guests,

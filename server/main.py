@@ -580,6 +580,7 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
         remind_at: str | None = None,
         reminded: bool | None = None,
         stage_columns: dict[str, list[str]] | None = None,
+        allow_agent_new_extra_cols: bool | None = None,
     ) -> types.CallToolResult:
         try:
             storage.update_task_meta(
@@ -606,6 +607,7 @@ def create_server(data_dir: Path, html_path: Path, web_port: int = DEFAULT_WEB_P
                 remind_at=remind_at,
                 reminded=reminded,
                 stage_columns=stage_columns,
+                allow_agent_new_extra_cols=allow_agent_new_extra_cols,
             )
             return _ok_result("updated", storage.get_snapshot())
         except Exception as exc:

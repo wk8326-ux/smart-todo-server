@@ -165,6 +165,11 @@ def _is_marked_ticketed(extra: dict[str, Any], direction: str) -> tuple[bool, st
         v = str(extra.get(dk) or "").strip()
         if v:
             return ("已出票" in v or v in {"是", "已出", "Y", "y", "true", "1"}), f"{dk}={v}"
+    # If the guest already uses ANY directional ticket column (arrival or departure),
+    # never fall back to legacy directionless columns to avoid false positives on the other leg.
+    all_dir_keys = ("去程出票", "来程出票", "到达出票", "返程出票", "离开出票")
+    if any(str(extra.get(k) or "").strip() for k in all_dir_keys):
+        return False, ""
     for gk in ("出票状态", "机票状态"):
         v = str(extra.get(gk) or "").strip()
         if v:

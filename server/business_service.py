@@ -83,8 +83,10 @@ class BusinessService:
     def prepare(self, project_id: str, kind: str, data: dict, *, account: dict,
                 is_admin: bool = False, notification_mode: str = 'notify', origin: str = 'human') -> dict:
         account, is_admin = self._actor(account, is_admin)
-        if hasattr(self.storage, 'get_task') and not self.storage.get_task(project_id):
+        task_meta = self.storage.get_task(project_id) if hasattr(self.storage, 'get_task') else None
+        if hasattr(self.storage, 'get_task') and not task_meta:
             raise ValueError('项目不存在')
+        allow_agent_new_extra = bool((task_meta or {}).get('allow_agent_new_extra_cols', False))
         if notification_mode not in {'notify', 'silent'}:
             raise ValueError('通知选项必须为 notify 或 silent')
         if kind not in {'master_upsert', 'master_remove', 'room_assign', 'transfer_action', 'meal_update'}:
@@ -142,12 +144,33 @@ class BusinessService:
                         if key == 'guest_id':
                             continue
                         if key == 'extra_fields' and isinstance(val, dict):
+                            from domains.logistics import (
+                                DEPRECATED_TICKET_EXTRA_KEYS,
+                                DUPLICATE_CORE_EXTRA_KEYS,
+                                STANDARD_TICKET_EXTRA_COLS,
+                                order_master_extra_columns,
+                            )
+                            is_agent_req = str(origin or '').strip().lower() == 'agent'
+                            cur_ec = order_master_extra_columns(self.store._load_meta_json(conn, 'master_extra_columns', []))
+                            allowed_ef = set(cur_ec) | set(STANDARD_TICKET_EXTRA_COLS)
                             raw_old_ef = (old or {}).get('extra_fields_json') or (old or {}).get('extra_fields') or '{}'
                             try:
                                 old_ef = json.loads(raw_old_ef) if isinstance(raw_old_ef, str) else (raw_old_ef if isinstance(raw_old_ef, dict) else {})
                             except Exception:
                                 old_ef = {}
                             for ek, ev in val.items():
+                                ek_s = str(ek or '').strip()
+                                ev_s = str(ev or '').strip()
+                                if is_agent_req and ev_s:
+                                    if ek_s in DEPRECATED_TICKET_EXTRA_KEYS:
+                                        raise ValueError(
+                                            f"禁止写入笼统旧票务列「{ek_s}」，请改用标准 6 列：{' / '.join(STANDARD_TICKET_EXTRA_COLS)}"
+                                        )
+                                    if ek_s not in DUPLICATE_CORE_EXTRA_KEYS and (not allow_agent_new_extra) and ek_s not in allowed_ef:
+                                        allowed_preview = '、'.join(order_master_extra_columns(list(allowed_ef)))
+                                        raise ValueError(
+                                            f"当前项目已锁定表头，禁止 AI 新建扩展列「{ek_s}」。允许写入的扩展列：{allowed_preview}（如需新增列请在项目设置中开启「允许 AI 自动新增扩展列」）"
+                                        )
                                 prev_ev = old_ef.get(ek, '')
                                 if str(prev_ev or '') != str(ev or ''):
                                     ov = bool(str(prev_ev or '').strip())
@@ -486,7 +509,15 @@ class BusinessService:
                         old = conn.execute('SELECT * FROM guests WHERE guest_id=?',(d.get('guest_id',''),)).fetchone()
                         before_row = dict(old) if old is not None else None
                         old_trips=[dict(r) for r in conn.execute('SELECT * FROM trips WHERE guest_id=?',(d.get('guest_id',''),))]
-                        r=self.store.upsert_master_guest(project_id,d,actor=plan['proposer_name'],origin=str(plan.get('origin') or 'human'))
+                        task_meta_exec = self.storage.get_task(project_id) if hasattr(self.storage, 'get_task') else None
+                        allow_new_ec_exec = bool((task_meta_exec or {}).get('allow_agent_new_extra_cols', False))
+                        r=self.store.upsert_master_guest(
+                            project_id,
+                            d,
+                            actor=plan['proposer_name'],
+                            origin=str(plan.get('origin') or 'human'),
+                            allow_new_extra_cols=allow_new_ec_exec,
+                        )
                         authority=self.store._load_meta_json(conn,'online_master_authority',{})
                         authority[r['guest_id']]='active'
                         self.store._save_meta_json(conn,'online_master_authority',authority)

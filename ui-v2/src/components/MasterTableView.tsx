@@ -117,7 +117,18 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
     }
   }
 
-  const extraKeySet = new Set<string>();
+  const orderedExtraKeys: string[] = [];
+  const seenExtraKey = new Set<string>();
+  const addExtraKey = (k: string) => {
+    const clean = String(k || '').trim();
+    if (!clean || clean.startsWith('_') || seenExtraKey.has(clean)) return;
+    seenExtraKey.add(clean);
+    orderedExtraKeys.push(clean);
+  };
+  const boardExtraCols = (board as unknown as { master_extra_columns?: string[] })?.master_extra_columns;
+  if (Array.isArray(boardExtraCols)) {
+    for (const c of boardExtraCols) addExtraKey(c);
+  }
   const rows: MasterRow[] = [];
 
   for (const g of guests) {
@@ -129,8 +140,9 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
     if (g.extra_fields && typeof g.extra_fields === 'object') {
       for (const [k, v] of Object.entries(g.extra_fields)) {
         if (k && !k.startsWith('_')) {
-          extraKeySet.add(k);
-          extraObj[k] = v == null ? '' : String(v);
+          const vStr = v == null ? '' : String(v);
+          if (vStr.trim()) addExtraKey(k);
+          extraObj[k] = vStr;
         }
       }
     } else if (typeof g.extra_json === 'string' && g.extra_json.trim().startsWith('{')) {
@@ -138,8 +150,9 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
         const parsed = JSON.parse(g.extra_json);
         for (const [k, v] of Object.entries(parsed)) {
           if (k && !k.startsWith('_')) {
-            extraKeySet.add(k);
-            extraObj[k] = v == null ? '' : String(v);
+            const vStr = v == null ? '' : String(v);
+            if (vStr.trim()) addExtraKey(k);
+            extraObj[k] = vStr;
           }
         }
       } catch {
@@ -177,7 +190,7 @@ function buildMasterRows(board?: LogisticsBoard): { rows: MasterRow[]; extraKeys
     });
   }
 
-  return { rows, extraKeys: Array.from(extraKeySet) };
+  return { rows, extraKeys: orderedExtraKeys };
 }
 
 export function MasterTableView({
