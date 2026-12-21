@@ -6864,16 +6864,22 @@ class LogisticsStore:
                 key = str(c['conflict_id'])
                 out[key] = (int(c.get('count') or 1), f"{c.get('room_no', '')} {c.get('day', '')} {c['kind']}")
         # Legacy slot-only rooms must also obey capacity (placeholders reserve beds).
+        guest_map = {str(g.get("guest_id") or ""): g for g in guests}
         for rm in rooms:
             slots = _normalize_slots(rm['slots_json'])
-            cap = int(rm['capacity'] or 2) + int(rm['extra_cap'] or 0)
-            if len(slots) > cap and not any(s['room_id'] == rm['room_id'] for s in stays):
+            base_cap = int(rm['capacity'] or 2) + int(rm['extra_cap'] or 0)
+            if len(slots) > base_cap and not any(s['room_id'] == rm['room_id'] for s in stays):
                 out[f"slots_{rm['room_id']}"] = (len(slots), f"房间 {rm['room_no']} 超出容量")
             ph = sum(s['type'] == 'placeholder' for s in slots)
             for day in days:
-                used = sum(s['room_id'] == rm['room_id'] and s['check_in'] <= day < s['check_out'] for s in stays) + ph
-                if used > cap:
-                    out[f"capacity_{rm['room_id']}_{day}"] = (used, f"房间 {rm['room_no']} 在 {day} 已满（{used}/{cap}）")
+                day_stays = [s for s in stays if s['room_id'] == rm['room_id'] and s['check_in'] <= day < s['check_out']]
+                if not day_stays and ph == 0:
+                    continue
+                day_guests = [guest_map.get(str(s.get("guest_id") or ""), {}) for s in day_stays]
+                eff_cap = _effective_room_capacity(rm, day_guests)
+                used = len(day_stays) + ph
+                if used > eff_cap:
+                    out[f"capacity_{rm['room_id']}_{day}"] = (used, f"房间 {rm['room_no']} 在 {day} 已满（{used}/{eff_cap}）")
         return out
 
     def _room_action_unchecked(self, task_id: str, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:

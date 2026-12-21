@@ -17,6 +17,7 @@ import { Group, Panel, useDefaultLayout, type PanelImperativeHandle } from 'reac
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ArrowUpDown,
   BedDouble,
   Calculator,
   CalendarDays,
@@ -135,6 +136,24 @@ interface ResolvedPref {
   roomTypePref: string;
   groupId: string;
   teammates: GuestRecord[];
+}
+
+const ROOM_SORT_MODE_KEY = 'zywoo_v2_room_sort_mode';
+
+function extractRoomNoNum(roomNo?: string): number | null {
+  const m = String(roomNo || '').match(/\d+/);
+  return m ? Number.parseInt(m[0], 10) : null;
+}
+
+function compareByRoomNo(a: RoomRecord, b: RoomRecord): number {
+  const na = extractRoomNoNum(a.room_no);
+  const nb = extractRoomNoNum(b.room_no);
+  if (na !== null && nb !== null && na !== nb) return na - nb;
+  if (na !== null && nb === null) return -1;
+  if (na === null && nb !== null) return 1;
+  const cmpText = String(a.room_no || '').localeCompare(String(b.room_no || ''), 'zh-CN', { numeric: true });
+  if (cmpText !== 0) return cmpText;
+  return String(a.room_id || '').localeCompare(String(b.room_id || ''));
 }
 
 function resolveGuestPref(g: GuestRecord, groupMembersMap: Map<string, GuestRecord[]>): ResolvedPref {
@@ -1219,6 +1238,21 @@ export function RoomsView({
     if (initialFocusFilter) setFocusFilter(initialFocusFilter);
   }, [initialFocusFilter]);
   const [hideEmptyToday, setHideEmptyToday] = React.useState(false);
+  const [roomSortMode, setRoomSortMode] = React.useState<'room_no' | 'checkin'>(() => {
+    try {
+      return localStorage.getItem(ROOM_SORT_MODE_KEY) === 'checkin' ? 'checkin' : 'room_no';
+    } catch {
+      return 'room_no';
+    }
+  });
+  const updateRoomSortMode = React.useCallback((next: 'room_no' | 'checkin') => {
+    setRoomSortMode(next);
+    try {
+      localStorage.setItem(ROOM_SORT_MODE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [confirmCleanUnused, setConfirmCleanUnused] = React.useState(false);
   const [confirmClearAll, setConfirmClearAll] = React.useState(false);
   const [rearrOpen, setRearrOpen] = React.useState(false);
@@ -1583,6 +1617,31 @@ export function RoomsView({
     });
   }, [hotelRooms, focusFilter, hideEmptyToday, neverUsedSet, staysByRoom, effectiveDay, nextDayStr, conflictByRoom]);
 
+  const compareRoomsInType = React.useCallback(
+    (a: RoomRecord, b: RoomRecord) => {
+      if (roomSortMode === 'room_no') return compareByRoomNo(a, b);
+      const getEarliestCheckIn = (rm: RoomRecord): string => {
+        const list = staysByRoom.get(rm.room_id) || [];
+        let best = '';
+        for (const st of list) {
+          const ci = String(st.check_in || '').trim();
+          if (ci && (!best || ci < best)) best = ci;
+        }
+        return best;
+      };
+      const ciA = getEarliestCheckIn(a);
+      const ciB = getEarliestCheckIn(b);
+      if (ciA && ciB) {
+        if (ciA !== ciB) return ciA.localeCompare(ciB);
+        return compareByRoomNo(a, b);
+      }
+      if (ciA && !ciB) return -1;
+      if (!ciA && ciB) return 1;
+      return compareByRoomNo(a, b);
+    },
+    [roomSortMode, staysByRoom],
+  );
+
   const roomsByType = React.useMemo(() => {
     const map = new Map<string, RoomRecord[]>();
     for (const r of visibleHotelRooms) {
@@ -1591,8 +1650,27 @@ export function RoomsView({
       arr.push(r);
       map.set(key, arr);
     }
+    for (const arr of map.values()) {
+      arr.sort(compareRoomsInType);
+    }
     return Array.from(map.entries());
-  }, [visibleHotelRooms]);
+  }, [visibleHotelRooms, compareRoomsInType]);
+
+  const sortedGanttRooms = React.useMemo(() => {
+    const map = new Map<string, RoomRecord[]>();
+    for (const r of hotelRooms) {
+      const key = r.room_type || '标准房型';
+      const arr = map.get(key) || [];
+      arr.push(r);
+      map.set(key, arr);
+    }
+    const flat: RoomRecord[] = [];
+    for (const arr of map.values()) {
+      arr.sort(compareRoomsInType);
+      flat.push(...arr);
+    }
+    return flat;
+  }, [hotelRooms, compareRoomsInType]);
 
   const capConflictByHotel = React.useMemo(
     () => new Map((board?.hotel_cap_conflicts || []).map((c) => [c.hotel_id, c])),
@@ -2738,22 +2816,51 @@ export function RoomsView({
                               已用 {typeUsed} / {rooms.length} 间
                             </span>
                           </div>
-                          {canEdit && !isClosedDay && activeHotel && (
-                            <div className="flex items-center gap-1">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() =>
-                                  runAction(
-                                    'repack_room_type',
-                                    { hotel_id: activeHotel.id, room_type: typeName },
-                                    `已整理「${typeName}」`,
-                                  )
-                                }
-                              >
-                                <SlidersHorizontal className="h-3 w-3" />
-                                <span>整理</span>
-                              </Button>
+                          <div className="flex items-center gap-1">
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  title={roomSortMode === 'room_no' ? '当前按房号排序（点击切换）' : '当前按到达入住时间排序（点击切换）'}
+                                >
+                                  <ArrowUpDown className="h-3 w-3" />
+                                  <span>排序</span>
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="min-w-[110px]">
+                                <DropdownMenuItem
+                                  onSelect={() => updateRoomSortMode('room_no')}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <span>房号</span>
+                                  {roomSortMode === 'room_no' && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onSelect={() => updateRoomSortMode('checkin')}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <span>时间</span>
+                                  {roomSortMode === 'checkin' && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                            {canEdit && !isClosedDay && activeHotel && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() =>
+                                    runAction(
+                                      'repack_room_type',
+                                      { hotel_id: activeHotel.id, room_type: typeName },
+                                      `已整理「${typeName}」`,
+                                    )
+                                  }
+                                >
+                                  <SlidersHorizontal className="h-3 w-3" />
+                                  <span>整理</span>
+                                </Button>
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -2779,8 +2886,9 @@ export function RoomsView({
                                 <Plus className="h-3 w-3" />
                                 <span>加房</span>
                               </Button>
-                            </div>
-                          )}
+                              </>
+                            )}
+                          </div>
                         </div>
 
                         <div className="rooms-cq-grid">
@@ -2860,7 +2968,7 @@ export function RoomsView({
             ) : (
               /* 真·酒店 PMS 交互式房态甘特图 */
               <InteractiveGanttBoard
-                rooms={hotelRooms}
+                rooms={sortedGanttRooms}
                 timelineDays={timelineDays}
                 effectiveDay={effectiveDay}
                 closedSet={closedSet}
