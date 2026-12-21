@@ -456,6 +456,9 @@ def filter_lan_tool_result(
 
 
 
+PREVIEW_COOKIE_NAME = "zywoo_preview"
+
+
 def resolve_session(bridge: Any, request: Request) -> dict[str, Any]:
     is_local = is_loopback_client(request)
     raw_cookie = request.headers.get("cookie", "")
@@ -471,11 +474,14 @@ def resolve_session(bridge: Any, request: Request) -> dict[str, Any]:
             if aid:
                 acc = bridge.storage.get_lan_account_by_id(aid)
                 if acc is not None:
+                    prev_morsel = c.get(PREVIEW_COOKIE_NAME)
+                    is_prev = (is_local and not bridge.server_mode) or bool(prev_morsel and prev_morsel.value == "1")
                     return {
                         "authenticated": True,
                         "is_local": is_local and not bridge.server_mode,
                         "is_admin": str(acc.get("role") or "") == "admin",
                         "account": acc,
+                        "preview_mode": is_prev,
                     }
     if is_local and not bridge.server_mode:
         return {
@@ -483,12 +489,14 @@ def resolve_session(bridge: Any, request: Request) -> dict[str, Any]:
             "is_local": True,
             "is_admin": True,
             "account": None,
+            "preview_mode": False,
         }
     return {
         "authenticated": False,
         "is_local": False,
         "is_admin": False,
         "account": None,
+        "preview_mode": False,
     }
 
 
@@ -505,7 +513,7 @@ def auth_routes(bridge: Any) -> list[Route]:
             "lan_urls": bridge.get_lan_urls() if sess["is_local"] else [],
             "port": bridge.port,
             "account": sess["account"],
-            "preview_mode": bool(sess["authenticated"] and (not sess["is_local"]) and sess.get("account")),
+            "preview_mode": bool(sess.get("preview_mode", False)),
             "capabilities": capabilities(sess.get("account") or {}, is_admin=sess["is_admin"]) if sess["authenticated"] else {},
         })
 
@@ -538,8 +546,11 @@ def auth_routes(bridge: Any) -> list[Route]:
             role=str(acc.get("role") or ""),
             ip=ip,
         )
-        cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {cookie_flags(bridge, request)}; Max-Age={SESSION_TTL_SEC}"
-        return json_resp(bridge, {"ok": True, "account": acc, "preview_mode": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
+        flags = cookie_flags(bridge, request)
+        resp = json_resp(bridge, {"ok": True, "account": acc, "preview_mode": False}, status=200)
+        resp.headers.append("Set-Cookie", f"{SESSION_COOKIE_NAME}={tok}; {flags}; Max-Age={SESSION_TTL_SEC}")
+        resp.headers.append("Set-Cookie", f"{PREVIEW_COOKIE_NAME}=; {flags}; Max-Age=0")
+        return resp
 
     async def auth_preview(request: Request):
         sess_prev = resolve_session(bridge, request)
@@ -551,7 +562,7 @@ def auth_routes(bridge: Any) -> list[Route]:
         if not acc:
             return json_resp(bridge, {"ok": False, "error": "账号不存在或已停用"}, status=HTTPStatus.NOT_FOUND)
         tok = bridge._sign_session(acc["id"])
-        cookie_hdr = f"{SESSION_COOKIE_NAME}={tok}; {cookie_flags(bridge, request)}; Max-Age={SESSION_TTL_SEC}"
+        flags = cookie_flags(bridge, request)
         bridge._record_audit(
             action="auth.preview",
             status="ok",
@@ -560,7 +571,10 @@ def auth_routes(bridge: Any) -> list[Route]:
             ip=client_ip(bridge, request),
             detail={"target_account_id": acc["id"], "target_username": acc.get("username")},
         )
-        return json_resp(bridge, {"ok": True, "account": acc}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
+        resp = json_resp(bridge, {"ok": True, "account": acc, "preview_mode": True}, status=200)
+        resp.headers.append("Set-Cookie", f"{SESSION_COOKIE_NAME}={tok}; {flags}; Max-Age={SESSION_TTL_SEC}")
+        resp.headers.append("Set-Cookie", f"{PREVIEW_COOKIE_NAME}=1; {flags}; Max-Age={SESSION_TTL_SEC}")
+        return resp
 
     async def auth_logout(request: Request):
         sess_lo = resolve_session(bridge, request)
@@ -578,8 +592,11 @@ def auth_routes(bridge: Any) -> list[Route]:
             role="admin" if sess_lo.get("is_admin") else "collaborator",
             ip=client_ip(bridge, request),
         )
-        cookie_hdr = f"{SESSION_COOKIE_NAME}=; {cookie_flags(bridge, request)}; Max-Age=0"
-        return json_resp(bridge, {"ok": True}, status=200, extra_headers={"Set-Cookie": cookie_hdr})
+        flags = cookie_flags(bridge, request)
+        resp = json_resp(bridge, {"ok": True}, status=200)
+        resp.headers.append("Set-Cookie", f"{SESSION_COOKIE_NAME}=; {flags}; Max-Age=0")
+        resp.headers.append("Set-Cookie", f"{PREVIEW_COOKIE_NAME}=; {flags}; Max-Age=0")
+        return resp
 
     return [
         Route("/api/auth/me", auth_me, methods=["GET"]),
