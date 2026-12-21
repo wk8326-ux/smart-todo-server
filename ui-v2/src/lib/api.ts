@@ -1158,6 +1158,56 @@ export async function testFlightWorker(payload: {
   });
 }
 
+export async function refreshTripSchedules(
+  projectId: string,
+  opts?: { nocache?: boolean },
+): Promise<{
+  summary: string;
+  workerError?: string;
+  updatedCount: number;
+  workerFetched: number;
+  trainFetched: number;
+  logistics_board?: LogisticsBoard;
+}> {
+  const res = await callAppTool<{
+    template_result?: {
+      updated_count?: number;
+      table_updated?: number;
+      healed_dirty?: number;
+      normalized_dates?: number;
+      worker_fetched?: number;
+      train_fetched?: number;
+      cache_hits?: number;
+      worker_error?: string;
+      unmatched_codes?: string[];
+    };
+    logistics_board?: LogisticsBoard;
+  }>('app_apply_flight_templates', {
+    task_id: projectId,
+    fetch_remote: true,
+    ...(opts?.nocache ? { nocache: true } : {}),
+  });
+  const tr = res.template_result || {};
+  const updatedCount = Number(tr.updated_count ?? tr.table_updated ?? 0);
+  const workerFetched = Number(tr.worker_fetched || 0);
+  const trainFetched = Number(tr.train_fetched || 0);
+  const healed = Number(tr.healed_dirty || 0);
+  const parts = [
+    updatedCount > 0 ? `已校准 ${updatedCount} 条时刻` : '全部时刻已是最新',
+    workerFetched > 0 ? `航班查询 ${workerFetched}` : '',
+    trainFetched > 0 ? `12306 查询 ${trainFetched}` : '',
+    healed > 0 ? `修复脏数据 ${healed}` : '',
+  ].filter(Boolean);
+  return {
+    summary: parts.join(' · '),
+    workerError: tr.worker_error ? String(tr.worker_error) : undefined,
+    updatedCount,
+    workerFetched,
+    trainFetched,
+    logistics_board: res.logistics_board,
+  };
+}
+
 export async function syncTripsAllSteps(
   projectId: string,
   columnMap: Record<string, string>,

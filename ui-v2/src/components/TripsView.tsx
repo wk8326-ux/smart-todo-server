@@ -4,8 +4,7 @@ import { Download, Loader2, Lock, LockOpen, RefreshCw, Upload, MoreHorizontal } 
 import {
   exportLogisticsExcelUrl,
   getLogisticsBoard,
-  syncTripsAllSteps,
-  syncTripsFromMaster,
+  refreshTripSchedules,
   updateTripCell,
   type AuthSession,
   type LogisticsBoard,
@@ -208,12 +207,16 @@ export function TripsView({
   const handleSync = async () => {
     setSyncing(true);
     try {
-      await syncTripsAllSteps(projectId, {});
-      toast('已完成总表同步、航班查询与解析', 'success');
+      const res = await refreshTripSchedules(projectId);
+      if (res.workerError) {
+        toast(`${res.summary}（部分查询异常：${res.workerError}）`, 'error');
+      } else {
+        toast(res.summary, 'success');
+      }
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
-      toast(err instanceof Error ? err.message : '同步失败', 'error');
+      toast(err instanceof Error ? err.message : '刷新时刻失败', 'error');
     } finally {
       setSyncing(false);
     }
@@ -572,9 +575,9 @@ export function TripsView({
           <PillSearchInput value={search} onChange={setSearch} placeholder="搜姓名 / 航班号…" className="w-[175px]" />
 
           {canEdit && (
-            <Button size="sm" variant="secondary" onClick={handleSync} disabled={syncing} title="同步航班/车次实时信息">
+            <Button size="sm" variant="secondary" onClick={handleSync} disabled={syncing} title="从航班 / 12306 服务拉取并校准时刻与航段">
               <RefreshCw className={cn('h-3.5 w-3.5', syncing && 'animate-spin')} />
-              <span>同步</span>
+              <span>刷新时刻</span>
             </Button>
           )}
 
