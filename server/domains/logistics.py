@@ -3332,16 +3332,18 @@ class LogisticsStore:
                         "SELECT review_state, transport_no, trip_date, legs_json FROM trips WHERE trip_id = ?",
                         (tid,),
                     ).fetchone()
-                    eff_state = state_val
                     if cur and cur["review_state"] == "human_edited" and actor != "human":
-                        if actor == "agent":
-                            skipped_locked.append(tid)
-                            continue
-                        eff_state = "human_edited"
+                        skipped_locked.append(tid)
+                        continue
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
                     t_no_in = str(item.get("transport_no") or "").strip()
                     eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
-                    date_segs, _d_err = self._norm_import_dates_multi(t_date, "行程日期") if t_date else ([], "")
+                    is_multi_sep = bool(t_date and re.search(r"[；;、,，]|\s+/\s+", t_date))
+                    has_full_year = bool(t_date and re.match(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}$", t_date))
+                    if t_date and (is_multi_sep or has_full_year):
+                        date_segs, _d_err = self._norm_import_dates_multi(t_date, "行程日期")
+                    else:
+                        date_segs = [t_date] if t_date else []
                     if len(date_segs) > 1:
                         primary_date_in = date_segs[0] if direction == "departure" else date_segs[-1]
                     elif len(date_segs) == 1:
@@ -3409,7 +3411,7 @@ class LogisticsStore:
                             remark_val,
                             legs_json_val,
                             str(item.get("status") or "ontime").strip(),
-                            eff_state,
+                            state_val,
                             str(item.get("source_note") or "").strip(),
                             now,
                         ),
