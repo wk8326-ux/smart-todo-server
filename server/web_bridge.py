@@ -139,6 +139,8 @@ class LocalWebBridge:
                 logging.getLogger("workdesk.web_bridge").exception("Failed to initialize chat.db")
                 self._chat_store = None
         self._login_lock = threading.Lock()
+        self._active_chat_runs_lock = threading.Lock()
+        self._active_chat_runs: dict[str, dict[str, Any]] = {}
         self._login_attempts: dict[str, deque] = {}
         self._global_login_attempts: deque = deque()
         self._revoked_sessions: dict[str, int] = {}

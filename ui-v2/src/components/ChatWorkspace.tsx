@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActiveChatRun,
   AuthSession,
   ChatAttachment,
   ChatMessage,
@@ -47,6 +48,7 @@ import { ChatPlanCards, splitChatToolCards } from './ChatPlanCards';
 import { Badge, Button, NotionSelect, Tooltip, useToast } from './ui/primitives';
 
 interface ChatWorkspaceProps {
+  activeRun?: ActiveChatRun | null;
   session: AuthSession;
   projects: ProjectItem[];
   activeThread: ChatThread | null;
@@ -278,6 +280,7 @@ export function ChatWorkspace({
   activeThread,
   draftScope,
   messages,
+  activeRun,
   loadingMessages,
   modelOptions,
   defaultModel,
@@ -1089,6 +1092,8 @@ export function ChatWorkspace({
                                   'h-1.5 w-1.5 rounded-full',
                                   lt.status === 'error' ? 'bg-[var(--status-red)]' : 'bg-[var(--status-green)]',
                                 )}
+
+
                               />
                             )}
                             <span>{getToolLabel(lt.tool)}</span>
@@ -1106,6 +1111,52 @@ export function ChatWorkspace({
                     ) : (
                       <div className="text-[13px] text-[var(--text-tertiary)]">正在组织回复…</div>
                     )}
+
+              {!streaming && activeRun?.running && (
+                <div>
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] bg-[var(--accent-soft)]">
+                      <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+                    </span>
+                    <span className="text-[12.5px] font-medium text-[var(--text-secondary)]">后台仍在生成中，已自动续接…</span>
+                  </div>
+                  <div className={cn('space-y-2.5', drawerMode ? 'pl-1' : 'pl-7')}>
+                    {(activeRun.live_tools || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeRun.live_tools.map((lt, i) => (
+                          <span
+                            key={`${lt.tool}-${i}`}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]',
+                              lt.status === 'running'
+                                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-tertiary)]',
+                            )}
+                          >
+                            {lt.status === 'running' ? (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                            ) : (
+                              <Check className="h-2.5 w-2.5 text-emerald-500" />
+                            )}
+                            <span>{getToolLabel(lt.tool)}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {activeRun.partial_text && (
+                      <div className="prose-chat text-[13.5px] text-[var(--text-primary)]">
+                        <MarkdownContent content={activeRun.partial_text} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!streaming && !activeRun?.running && displayedMessages.length > 0 && displayedMessages[displayedMessages.length - 1]?.role === 'user' && (
+                <div className="rounded-[8px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-300">
+                  上次回复已中断，可点击上方重试按钮重新生成
+                </div>
+              )}
                   </div>
                 </div>
               )}

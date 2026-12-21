@@ -19,6 +19,7 @@ import {
   logout,
   updateChatThread,
   type ChatThread,
+  type ActiveChatRun,
 } from './lib/api';
 import { cn } from './lib/utils';
 import { ChatWorkspace } from './components/ChatWorkspace';
@@ -397,6 +398,7 @@ function WorkbenchApp({
     queryFn: () => listChatMessages(activeThreadId),
     enabled: authenticated && activeView.kind === 'chat' && Boolean(activeThreadId),
     staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.active_run?.running ? 1500 : false),
   });
 
   // 5. 同屏抽屉对话消息
@@ -405,6 +407,7 @@ function WorkbenchApp({
     queryFn: () => listChatMessages(drawerThreadId),
     enabled: authenticated && activeView.kind === 'project_page' && aiDrawerOpen && Boolean(drawerThreadId),
     staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.active_run?.running ? 1500 : false),
   });
 
   const handleSelectThread = (t: ChatThread) => {
@@ -774,6 +777,7 @@ function WorkbenchApp({
                     activeThread={drawerThread}
                     draftScope={{ scope: 'project', projectId: activeView.projectId }}
                     messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
+                    activeRun={drawerThreadId ? (drawerMessagesQuery.data?.active_run as ActiveChatRun | null | undefined) : null}
                     loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
                     modelOptions={threadsQuery.data?.model_options || []}
                     defaultModel={threadsQuery.data?.default_model || ''}
@@ -822,6 +826,7 @@ function WorkbenchApp({
                       activeThread={drawerThread}
                       draftScope={{ scope: 'project', projectId: activeView.projectId }}
                       messages={drawerThreadId ? drawerMessagesQuery.data?.messages || [] : []}
+                      activeRun={drawerThreadId ? (drawerMessagesQuery.data?.active_run as ActiveChatRun | null | undefined) : null}
                       loadingMessages={Boolean(drawerThreadId) && drawerMessagesQuery.isLoading}
                       modelOptions={threadsQuery.data?.model_options || []}
                       defaultModel={threadsQuery.data?.default_model || ''}

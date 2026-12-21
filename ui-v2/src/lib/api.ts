@@ -184,6 +184,7 @@ export interface MessagesResponse {
   ok: boolean;
   thread: ChatThread;
   messages: ChatMessage[];
+  active_run?: ActiveChatRun | null;
 }
 
 /* ========== 业务板块数据结构（阶段 2） ========== */
@@ -793,6 +794,19 @@ export async function createChatThread(payload: {
   });
 }
 
+export interface ActiveChatRun {
+  running: boolean;
+  partial_text: string;
+  live_tools: Array<{ tool: string; status: string }>;
+}
+
+export interface ChatMessagesResponse {
+  ok?: boolean;
+  thread?: ChatThread;
+  messages: ChatMessage[];
+  active_run?: ActiveChatRun | null;
+}
+
 export async function listChatMessages(threadId: string): Promise<MessagesResponse> {
   return fetchJson<MessagesResponse>(`/api/chat/messages?thread_id=${encodeURIComponent(threadId)}`);
 }
@@ -813,6 +827,14 @@ export async function updateChatThread(payload: {
 
 export async function deleteChatThread(threadId: string): Promise<{ ok: boolean }> {
   return fetchJson('/api/chat/thread/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ thread_id: threadId }),
+  });
+}
+
+export async function stopChatThread(threadId: string): Promise<{ ok: boolean; stopped: boolean }> {
+  return fetchJson('/api/chat/stop', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ thread_id: threadId }),

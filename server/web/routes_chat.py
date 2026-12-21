@@ -128,7 +128,19 @@ def chat_routes(bridge: Any) -> list[Route]:
             if err_p:
                 return json_resp(bridge, {"error": err_p}, status=HTTPStatus.FORBIDDEN)
         msgs = bridge._chat_store.list_messages(thr_id, owner_account_id=owner_id) or []
-        return json_resp(bridge, {"ok": True, "thread": thr, "messages": msgs}, status=200)
+        active_run_payload = None
+        runs_lock = getattr(bridge, "_active_chat_runs_lock", None)
+        runs_map = getattr(bridge, "_active_chat_runs", None)
+        if runs_lock is not None and isinstance(runs_map, dict):
+            with runs_lock:
+                rec = runs_map.get(thr_id)
+                if rec and rec.get("running") and str(rec.get("owner_account_id") or "") == str(owner_id):
+                    active_run_payload = {
+                        "running": True,
+                        "partial_text": str(rec.get("partial_text") or ""),
+                        "live_tools": list(rec.get("live_tools") or []),
+                    }
+        return json_resp(bridge, {"ok": True, "thread": thr, "messages": msgs, "active_run": active_run_payload}, status=200)
 
     async def update_thread(request: Request):
         sess = resolve_session(bridge, request)
@@ -385,9 +397,23 @@ def chat_routes(bridge: Any) -> list[Route]:
 
                 loop = asyncio.get_running_loop()
                 ev_q: asyncio.Queue[bytes | None] = asyncio.Queue()
-                client_disconnected = threading.Event()
+                sse_detached = threading.Event()
+                runs_lock = getattr(bridge, "_active_chat_runs_lock", None)
+                runs_map = getattr(bridge, "_active_chat_runs", None)
+                run_rec: dict[str, Any] = {
+                    "running": True,
+                    "partial_text": "",
+                    "live_tools": [],
+                    "cancel_event": deps.cancel_event,
+                    "owner_account_id": owner_id,
+                }
+                if runs_lock is not None and isinstance(runs_map, dict):
+                    with runs_lock:
+                        runs_map[thr_id] = run_rec
 
                 def _push(chunk: bytes | None) -> None:
+                    if sse_detached.is_set() and chunk is not None:
+                        return
                     try:
                         loop.call_soon_threadsafe(ev_q.put_nowait, chunk)
                     except RuntimeError:
@@ -398,6 +424,7 @@ def chat_routes(bridge: Any) -> list[Route]:
                     try:
                         final_amsg: dict[str, Any] | None = None
                         final_status = "done"
+                        stopped_by_user = False
                         agent_events = stream_workdesk_agent(
                             deps=deps,
                             thread=thr,
@@ -409,10 +436,36 @@ def chat_routes(bridge: Any) -> list[Route]:
                             model_override=bridge._agent_model_override,
                         )
                         for ev in agent_events:
-                            if client_disconnected.is_set():
-                                break
                             et = ev.get("type")
-                            if et in {"tool_start", "tool_done", "delta", "heartbeat"}:
+                            if deps.cancel_event.is_set():
+                                stopped_by_user = True
+                                break
+                            if et == "delta":
+                                d_txt = str(ev.get("delta") or ev.get("text") or "")
+                                if runs_lock is not None:
+                                    with runs_lock:
+                                        run_rec["partial_text"] = str(run_rec.get("partial_text") or "") + d_txt
+                                _push(_format_sse(et, ev))
+                            elif et == "tool_start":
+                                t_name = str(ev.get("tool") or "")
+                                if runs_lock is not None:
+                                    with runs_lock:
+                                        lt = list(run_rec.get("live_tools") or [])
+                                        lt.append({"tool": t_name, "status": "running"})
+                                        run_rec["live_tools"] = lt
+                                _push(_format_sse(et, ev))
+                            elif et == "tool_done":
+                                t_name = str(ev.get("tool") or "")
+                                if runs_lock is not None:
+                                    with runs_lock:
+                                        lt = list(run_rec.get("live_tools") or [])
+                                        for item_t in reversed(lt):
+                                            if item_t.get("tool") == t_name and item_t.get("status") == "running":
+                                                item_t["status"] = "done"
+                                                break
+                                        run_rec["live_tools"] = lt
+                                _push(_format_sse(et, ev))
+                            elif et == "heartbeat":
                                 _push(_format_sse(et, ev))
                             elif et == "not_configured":
                                 final_amsg = _enqueue_fallback("not_configured")
@@ -436,27 +489,40 @@ def chat_routes(bridge: Any) -> list[Route]:
                                     status="done",
                                 )
                                 final_status = "done"
-                        if not client_disconnected.is_set():
-                            if final_amsg is None:
-                                final_amsg = _enqueue_fallback("error", "模型未返回有效内容")
-                                final_status = "error"
-                            updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
-                            bridge._record_audit(
-                                action="chat.send",
-                                status=final_status,
-                                actor_id=owner_id,
-                                actor_name=owner_name,
-                                role="admin" if sess_cs["is_admin"] else "collaborator",
-                                ip=req_ip,
-                                task_id=thr.get("project_id") or "",
-                                detail={"thread_id": thr_id, "scope": thr.get("scope"), "model": final_amsg.get("model"), "effort": effort_v, "stream": True},
+                        if stopped_by_user:
+                            partial = str((run_rec.get("partial_text") if runs_lock else "") or "").strip()
+                            stop_txt = f"{partial}\n\n[已手动停止生成]" if partial else "[已手动停止生成]"
+                            final_amsg = bridge._chat_store.add_message(
+                                thr_id,
+                                owner_account_id=owner_id,
+                                role="assistant",
+                                content=stop_txt,
+                                tool_calls=list(run_rec.get("live_tools") or []),
+                                model=req_model,
+                                effort=effort_v,
+                                status="stopped",
                             )
-                            _push(_format_sse("done", {
-                                "ok": True,
-                                "thread": updated_thr,
-                                "user_message": user_msg,
-                                "assistant_message": final_amsg,
-                            }))
+                            final_status = "stopped"
+                        elif final_amsg is None:
+                            final_amsg = _enqueue_fallback("error", "模型未返回有效内容")
+                            final_status = "error"
+                        updated_thr = bridge._chat_store.get_thread(thr_id, owner_account_id=owner_id) or thr
+                        bridge._record_audit(
+                            action="chat.send",
+                            status=final_status,
+                            actor_id=owner_id,
+                            actor_name=owner_name,
+                            role="admin" if sess_cs["is_admin"] else "collaborator",
+                            ip=req_ip,
+                            task_id=thr.get("project_id") or "",
+                            detail={"thread_id": thr_id, "scope": thr.get("scope"), "model": final_amsg.get("model"), "effort": effort_v, "stream": True},
+                        )
+                        _push(_format_sse("done", {
+                            "ok": True,
+                            "thread": updated_thr,
+                            "user_message": user_msg,
+                            "assistant_message": final_amsg,
+                        }))
                     except Exception as exc:
                         import logging
                         logging.getLogger("workdesk.web_bridge").exception("SSE agent stream failed")
@@ -472,6 +538,11 @@ def chat_routes(bridge: Any) -> list[Route]:
                         except Exception:
                             pass
                     finally:
+                        if runs_lock is not None and isinstance(runs_map, dict):
+                            with runs_lock:
+                                run_rec["running"] = False
+                                if runs_map.get(thr_id) is run_rec:
+                                    runs_map.pop(thr_id, None)
                         if agent_events is not None:
                             try:
                                 agent_events.close()
@@ -489,8 +560,7 @@ def chat_routes(bridge: Any) -> list[Route]:
                             break
                         yield chunk
                 except asyncio.CancelledError:
-                    client_disconnected.set()
-                    deps.cancel_event.set()
+                    sse_detached.set()
                     raise
 
             resp = StreamingResponse(
@@ -561,6 +631,33 @@ def chat_routes(bridge: Any) -> list[Route]:
             "assistant_message": assistant_msg,
         }, status=200)
 
+    async def chat_stop(request: Request):
+        sess_st = resolve_session(bridge, request)
+        if not sess_st["authenticated"]:
+            return json_resp(bridge, {"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+        if bridge._chat_store is None:
+            return json_resp(bridge, {"error": "会话存储未就绪"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+        req_st = await read_json_body(request) or {}
+        thr_id_st = str(req_st.get("thread_id") or "").strip()
+        if not thr_id_st:
+            return json_resp(bridge, {"error": "缺少 thread_id"}, status=HTTPStatus.BAD_REQUEST)
+        owner_id_st, _ = bridge._session_owner(sess_st)
+        thr_st = bridge._chat_store.get_thread(thr_id_st, owner_account_id=owner_id_st)
+        if thr_st is None:
+            return json_resp(bridge, {"error": "会话不存在或无权访问"}, status=HTTPStatus.NOT_FOUND)
+        stopped = False
+        runs_lock = getattr(bridge, "_active_chat_runs_lock", None)
+        runs_map = getattr(bridge, "_active_chat_runs", None)
+        if runs_lock is not None and isinstance(runs_map, dict):
+            with runs_lock:
+                rec = runs_map.get(thr_id_st)
+                if rec and rec.get("running") and str(rec.get("owner_account_id") or "") == str(owner_id_st):
+                    ce = rec.get("cancel_event")
+                    if ce is not None and hasattr(ce, "set"):
+                        ce.set()
+                        stopped = True
+        return json_resp(bridge, {"ok": True, "stopped": stopped}, status=200)
+
     return [
         Route("/api/chat/threads", list_threads, methods=["GET"]),
         Route("/api/chat/threads", create_thread, methods=["POST"]),
@@ -572,4 +669,5 @@ def chat_routes(bridge: Any) -> list[Route]:
         Route("/api/chat/download/{fid:path}", chat_download, methods=["GET"]),
         Route("/api/chat/send", chat_send, methods=["POST"]),
         Route("/api/chat/send_stream", chat_send, methods=["POST"]),
+        Route("/api/chat/stop", chat_stop, methods=["POST"]),
     ]
