@@ -19,7 +19,10 @@ class RoomNumberSyncTests(unittest.TestCase):
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name)
         self.storage = WorkdeskStorage(self.root / "data")
-        self.project_id = "prj_room_sync_test"
+        ws = self.root / "ws"
+        ws.mkdir(exist_ok=True)
+        t = self.storage.create_task(title="真实房号同步测试项目", workspace_dir=str(ws))
+        self.project_id = t["id"]
         self.admin_acc = {
             "id": "acc_admin",
             "username": "admin",
@@ -39,8 +42,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             "allowed_projects": [self.project_id],
             "permissions": {"rooms": "view", "master": "view"},
         }
-        self.storage.ensure_project_board(self.project_id, "真实房号同步测试项目")
-        self.storage.save_hotels_config(
+        self.storage.logistics.save_hotels_config(
             self.project_id,
             [
                 {
@@ -64,7 +66,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         )
         # Seed rooms & guests directly via transaction for deterministic setup
         now = "2026-12-21T10:00:00"
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             rooms_seed = [
                 ("rm_301_twin", "h_sm", "商贸酒店", "rt_twin", "标间", "301", 2, 0, 1),  # locked!
                 ("rm_301_suite", "h_sm", "商贸酒店", "rt_suite", "套房", "301", 1, 0, 0),  # duplicate no, diff type
@@ -166,7 +168,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         applied = svc.execute(self.project_id, plan["id"], human_review=True, account=self.admin_acc, is_admin=True)
         self.assertEqual(applied["status"], "applied")
 
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             rm301 = conn.execute("SELECT room_no, locked FROM rooms WHERE room_id='rm_301_twin'").fetchone()
             self.assertEqual(rm301["room_no"], "1518")
             self.assertEqual(int(rm301["locked"]), 1)  # lock restored!
@@ -180,7 +182,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         # Rollback restores 301 / 303 and lock
         rb = svc.rollback(self.project_id, plan["id"], account=self.admin_acc, is_admin=True)
         self.assertEqual(rb["status"], "rolled_back")
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             rm301 = conn.execute("SELECT room_no, locked FROM rooms WHERE room_id='rm_301_twin'").fetchone()
             self.assertEqual(rm301["room_no"], "301")
             self.assertEqual(int(rm301["locked"]), 1)
@@ -213,11 +215,11 @@ class RoomNumberSyncTests(unittest.TestCase):
         )
         self.assertEqual(len(plan_swap["operations"]), 2)
         svc.execute(self.project_id, plan_swap["id"], human_review=True, account=self.admin_acc, is_admin=True)
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_301_twin'").fetchone()["room_no"], "303")
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_303_twin'").fetchone()["room_no"], "301")
         svc.rollback(self.project_id, plan_swap["id"], account=self.admin_acc, is_admin=True)
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_301_twin'").fetchone()["room_no"], "301")
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_303_twin'").fetchone()["room_no"], "303")
 
@@ -249,14 +251,14 @@ class RoomNumberSyncTests(unittest.TestCase):
 
         # Execute 李明 create_and_assign, then rollback deletes newly created room
         svc.execute(self.project_id, plan["id"], human_review=True, account=self.admin_acc, is_admin=True)
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             rm_new = conn.execute("SELECT room_id FROM rooms WHERE hotel_id='h_sm' AND room_no='1534'").fetchone()
             self.assertIsNotNone(rm_new)
             st_lm = conn.execute("SELECT room_id FROM room_stays WHERE guest_id='g_h_only'").fetchone()
             self.assertEqual(st_lm["room_id"], rm_new["room_id"])
 
         svc.rollback(self.project_id, plan["id"], account=self.admin_acc, is_admin=True)
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             self.assertIsNone(conn.execute("SELECT room_id FROM rooms WHERE hotel_id='h_sm' AND room_no='1534'").fetchone())
             self.assertIsNone(conn.execute("SELECT room_id FROM room_stays WHERE guest_id='g_h_only'").fetchone())
 
@@ -409,7 +411,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         # Admin confirms the plan produced by Agent
         svc = BusinessService(self.storage)
         svc.execute(self.project_id, plan_id, human_review=True, account=self.admin_acc, is_admin=True)
-        with self.storage.transaction(self.project_id) as conn:
+        with self.storage.logistics.transaction(self.project_id) as conn:
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_301_twin'").fetchone()["room_no"], "1518")
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_303_twin'").fetchone()["room_no"], "1516")
 

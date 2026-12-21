@@ -134,7 +134,8 @@ def build_room_roster(
     norm_gnames_stripped = {_strip_note_parens(x) for x in (guest_names or []) if _strip_note_parens(x)}
     h_filter = str(hotel_name or "").strip().lower()
 
-    with store.transaction(project_id) as conn:
+    log_store = getattr(store, "logistics", store)
+    with log_store.transaction(project_id) as conn:
         guest_rows = conn.execute(
             "SELECT guest_id, name, dept, gender, vip_level, room_pref_mode, room_group_id, "
             "room_type_pref, assigned_hotel_id, attendance_status "
