@@ -472,7 +472,7 @@ class BusinessService:
                 plan['status']='rejected'
             else:
                 if plan['issues']:
-                    raise ValueError('存在未解决问题，请修改条件后重新规划：'+'；'.join(plan['issues'][:4]))
+                    raise ValueError('存在未解决问题，请修改条件后重新规划：'+'；'.join(str(x.get('reason') or x.get('message') or x) if isinstance(x, dict) else str(x) for x in plan['issues'][:4]))
                 if plan['requires_review'] and not human_review:
                     return {**self._public(plan), 'needs_review':True}
                 if self._revision(conn) != plan['revision']:

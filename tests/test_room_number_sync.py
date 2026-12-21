@@ -435,10 +435,13 @@ class RoomNumberSyncTests(unittest.TestCase):
         # Read-only collaborator must NOT have plan_room_number_sync exposed
         ro_deps = ar.WorkdeskAgentDeps(
             storage=self.storage,
-            project_id=self.project_id,
+            chat_store=None,
             account=self.readonly_acc,
+            account_id=self.readonly_acc["id"],
+            username=self.readonly_acc["username"],
             is_admin=False,
             ai_access="read",
+            project_id=self.project_id,
         )
         seen_ro_tools: list[str] = []
 

@@ -565,6 +565,7 @@ def plan_room_number_sync(
             clash = [
                 r for r in all_rooms
                 if str(r.get("hotel_id") or "") == hid
+                and str(r.get("room_type") or "") == str(rm.get("room_type") or "")
                 and _norm_room_no(r.get("room_no")) == target_no
                 and r["room_id"] != rm["room_id"]
                 and r["room_id"] not in candidate_rename_from_rids
@@ -963,15 +964,16 @@ def plan_room_number_sync(
         })
 
     reasons = ["真实房号同步需管理员核对「原房号 → 现房号 / 在住人员」映射预览后确认执行"]
-    issues: list[dict[str, Any]] = []
-    for c in conflicts:
-        issues.append({"kind": "conflict", **c})
-    for a in ambiguous:
-        issues.append({"kind": "ambiguous", **a})
-    for nc in need_clarify:
-        issues.append({"kind": "need_clarify", **nc})
-    for u in unresolved:
-        issues.append({"kind": "unresolved", **u})
+    issues: list[str] = []
+    if not operations:
+        for c in conflicts:
+            issues.append(str(c.get("reason") or "存在房号冲突"))
+        for a in ambiguous:
+            issues.append(str(a.get("message") or "存在同号异型需确认"))
+        for nc in need_clarify:
+            issues.append(str(nc.get("message") or "存在待澄清项"))
+        for u in unresolved:
+            issues.append(str(u.get("reason") or "存在未识别项"))
 
     extra_preview = {
         "mapping_rows": mapping_rows,
