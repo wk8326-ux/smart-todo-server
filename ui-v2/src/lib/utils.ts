@@ -31,10 +31,31 @@ export function getToolLabel(toolName: string): string {
   return TOOL_LABELS[toolName] || toolName;
 }
 
-export function formatShortTime(iso?: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(5, 16);
+function parseDateValue(val?: string | number | null): Date | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const ms = val > 0 && val < 1e12 ? val * 1000 : val;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) {
+      const ms = n > 0 && n < 1e12 ? n * 1000 : n;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function formatShortTime(iso?: string | number | null): string {
+  if (iso === null || iso === undefined || iso === '') return '';
+  const d = parseDateValue(iso);
+  if (!d) return String(iso).slice(5, 16);
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
@@ -42,17 +63,16 @@ export function formatShortTime(iso?: string | null): string {
   return `${mm}-${dd} ${hh}:${mi}`;
 }
 
-export function formatRelativeDate(iso?: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+export function formatRelativeDate(iso?: string | number | null): string {
+  const d = parseDateValue(iso);
+  if (!d) return '';
   const now = new Date();
   const diffMs = now.getTime() - d.getTime();
   const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return '刚刚';
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin >= 0 && diffMin < 1) return '刚刚';
+  if (diffMin >= 1 && diffMin < 60) return `${diffMin} 分钟前`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小时前`;
+  if (diffHr >= 1 && diffHr < 24) return `${diffHr} 小时前`;
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   return `${mm}/${dd}`;

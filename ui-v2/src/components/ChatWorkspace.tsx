@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowUp,
   Check,
@@ -33,6 +34,8 @@ import type {
 } from '../lib/api';
 import {
   downloadTraceUrl,
+  listChatMessages,
+  listCollabRequests,
   optimizeChatPrompt,
   retryRewindMessage,
   sendChatStream,

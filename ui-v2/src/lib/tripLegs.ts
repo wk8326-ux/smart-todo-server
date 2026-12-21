@@ -102,3 +102,41 @@ export function parseTripLegs(opts: {
 
   return { legs, hasMulti };
 }
+
+export function detectMultilegConflict(legs: ParsedTripLeg[]): string {
+  if (!Array.isArray(legs) || legs.length < 2) return '';
+  const parseLegDt = (lg: ParsedTripLeg) => {
+    const dStr = String(lg.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return { dep: null as number | null, arr: null as number | null, depStr: '', arrStr: '' };
+    const [y, m, d] = dStr.split('-').map(Number);
+    const ms = Array.from(String(lg.time || '').matchAll(/(\d{1,2})[:：](\d{2})/g));
+    if (ms.length === 0) return { dep: null, arr: null, depStr: '', arrStr: '' };
+    const dh = Number(ms[0][1]);
+    const dm = Number(ms[0][2]);
+    const dep = Date.UTC(y, m - 1, d, dh, dm);
+    const depStr = `${String(dh).padStart(2, '0')}:${String(dm).padStart(2, '0')}`;
+    if (ms.length < 2) return { dep, arr: null, depStr, arrStr: '' };
+    const ah = Number(ms[ms.length - 1][1]);
+    const am = Number(ms[ms.length - 1][2]);
+    const off = lg.dayOffset || 0;
+    const arr = Date.UTC(y, m - 1, d + off, ah, am);
+    const arrStr = `${String(ah).padStart(2, '0')}:${String(am).padStart(2, '0')}${off > 0 ? `(+${off})` : ''}`;
+    return { dep, arr, depStr, arrStr };
+  };
+  for (let i = 0; i < legs.length - 1; i++) {
+    const l1 = legs[i];
+    const l2 = legs[i + 1];
+    const t1 = parseLegDt(l1);
+    const t2 = parseLegDt(l2);
+    if (t1.arr !== null && t2.dep !== null) {
+      const gapMin = Math.floor((t2.dep - t1.arr) / 60000);
+      if (gapMin < 0) {
+        return `联程时间倒挂：${l1.code || '第1段'}(${l1.date.slice(5)} ${t1.arrStr}到) 晚于 ${l2.code || '第2段'}(${l2.date.slice(5)} ${t2.depStr}起飞)`;
+      }
+      if (gapMin < 30) {
+        return `中转过紧（仅 ${gapMin} 分钟）：${l1.code || '第1段'}(${t1.arrStr}到) → ${l2.code || '第2段'}(${t2.depStr}起飞)`;
+      }
+    }
+  }
+  return '';
+}

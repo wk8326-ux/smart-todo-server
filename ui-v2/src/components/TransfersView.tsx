@@ -610,6 +610,10 @@ export function TransfersView({
   };
 
   const handleDeleteVehicle = async (vid: string) => {
+    const usedCnt = model.allBlocks.filter((b) => (b.plan?.bus_ids || []).includes(vid)).length;
+    const vName = fleetMap.get(vid)?.name || vid;
+    const tip = usedCnt > 0 ? `车辆「${vName}」当前已关联 ${usedCnt} 个接送批次，确认删除？` : `确认删除车辆「${vName}」？`;
+    if (!window.confirm(tip)) return;
     try {
       await logisticsTransferAction(projectId, 'delete_vehicle', { id: vid });
       toast('已删除车辆', 'success');
@@ -1287,7 +1291,7 @@ export function TransfersView({
                       <span className="text-[12px] font-medium text-[var(--text-secondary)]">接送方式</span>
                       <SegmentedPills
                         value={planMode}
-                        onChange={(v) => setPlanMode(v as 'bus' | 'car' | 'self' | 'host')}
+                        onChange={(v) => { if (canEdit) setPlanMode(v as 'bus' | 'car' | 'self' | 'host'); }}
                         items={[
                           { id: 'bus', label: '大巴 / 中巴' },
                           { id: 'car', label: '专车' },

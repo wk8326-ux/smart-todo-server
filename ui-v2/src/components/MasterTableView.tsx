@@ -853,6 +853,8 @@ export function MasterTableView({
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>正在加载归档名单…</span>
               </div>
+            ) : archivedQuery.isError ? (
+              <div className="py-12 text-center text-[13px] text-[var(--status-red)]">加载回收站失败，请重试</div>
             ) : !(archivedQuery.data?.guests || []).length ? (
               <div className="py-12 text-center text-[13px] text-[var(--text-tertiary)]">回收站为空</div>
             ) : (

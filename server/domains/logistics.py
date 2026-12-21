@@ -3338,9 +3338,25 @@ class LogisticsStore:
                     t_date, t_time, eta_val, route_val, remark_val = _normalize_trip_fields(item)
                     t_no_in = str(item.get("transport_no") or "").strip()
                     eff_t_no = t_no_in or (str(cur["transport_no"] or "").strip() if cur else "")
-                    eff_t_date = t_date or (str(cur["trip_date"] or "").strip() if cur else "")
+                    date_segs = [x.strip() for x in re.split(r"[/；;、,，]+", t_date) if x.strip()] if t_date else []
+                    if len(date_segs) > 1:
+                        primary_date_in = date_segs[0] if direction == "departure" else date_segs[-1]
+                    else:
+                        primary_date_in = t_date
+                    eff_t_date = primary_date_in or (str(cur["trip_date"] or "").strip() if cur else "")
                     prev_legs = _parse_legs_json(cur["legs_json"]) if cur else []
                     rebuilt_legs = _rebuild_legs_from_transport(eff_t_no, eff_t_date, direction, prev_legs=prev_legs)
+                    if isinstance(item.get("legs"), list) and item["legs"]:
+                        for idx_l, in_lg in enumerate(item["legs"]):
+                            if idx_l < len(rebuilt_legs) and isinstance(in_lg, dict):
+                                d_in = str(in_lg.get("date") or "").strip()
+                                if d_in:
+                                    rebuilt_legs[idx_l]["date"] = d_in
+                    elif len(date_segs) > 1:
+                        for idx_l, seg_d in enumerate(date_segs):
+                            if idx_l < len(rebuilt_legs) and seg_d:
+                                rebuilt_legs[idx_l]["date"] = seg_d
+                        t_date = primary_date_in
                     legs_json_val = json.dumps(rebuilt_legs, ensure_ascii=False)
                     conn.execute(
                         """
@@ -4472,6 +4488,69 @@ class LogisticsStore:
 
         # 1. Late arrivals (>=20:00) are operational reminders (hotel late check-in / dinner), NOT red conflicts.
         # Keep scan_conflicts strictly focused on true data/capacity/schedule contradictions.
+
+        # 1b. Multi-leg connection timing conflicts (leg[i] arrival > leg[i+1] departure or gap < 30 min)
+        for tr in trips:
+            gid = str(tr.get("guest_id") or "").strip()
+            g_obj = guests.get(gid)
+            if not g_obj or str(g_obj.get("attendance_status") or "confirmed").strip().lower() == "cancelled":
+                continue
+            legs = _reconcile_trip_legs(tr)
+            if len(legs) < 2:
+                continue
+            raw_time = str(tr.get("trip_time") or "").strip()
+            t_segs = [x.strip() for x in re.split(r"[/；;]+", raw_time) if x.strip()] if raw_time else []
+            if len(t_segs) < 2:
+                continue
+            leg_dts: list[tuple[str, datetime | None, datetime | None, str, str]] = []
+            base_d = str(tr.get("trip_date") or "").strip()
+            for idx_l, lg_item in enumerate(legs):
+                seg_txt = t_segs[idx_l] if idx_l < len(t_segs) else ""
+                lg_date = str(lg_item.get("date") or base_d or "").strip()[:10]
+                m_pref = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\s+(.+)$", seg_txt)
+                if m_pref:
+                    lg_date = f"{m_pref.group(1)}-{int(m_pref.group(2)):02d}-{int(m_pref.group(3)):02d}"
+                    seg_txt = m_pref.group(4).strip()
+                d_obj = _parse_iso_ymd(lg_date)
+                hhmms = re.findall(r"(\d{1,2})[:：](\d{2})", seg_txt)
+                dep_dt = arr_dt = None
+                dep_s = arr_s = ""
+                if d_obj and hhmms:
+                    dh, dm = int(hhmms[0][0]), int(hhmms[0][1])
+                    if 0 <= dh <= 23 and 0 <= dm <= 59:
+                        dep_dt = datetime(d_obj.year, d_obj.month, d_obj.day, dh, dm)
+                        dep_s = f"{dh:02d}:{dm:02d}"
+                    if len(hhmms) >= 2:
+                        ah, am = int(hhmms[-1][0]), int(hhmms[-1][1])
+                        if 0 <= ah <= 23 and 0 <= am <= 59:
+                            off = _extract_leg_day_offset(seg_txt)
+                            arr_d = d_obj + timedelta(days=off)
+                            arr_dt = datetime(arr_d.year, arr_d.month, arr_d.day, ah, am)
+                            arr_s = f"{ah:02d}:{am:02d}" + (f"(+{off})" if off > 0 else "")
+                leg_dts.append((str(lg_item.get("code") or f"第{idx_l + 1}段"), dep_dt, arr_dt, dep_s, arr_s))
+            gname = str(g_obj.get("name") or gid)
+            dir_lbl = "返程" if tr.get("direction") == "departure" else "去程"
+            for idx_l in range(len(leg_dts) - 1):
+                c1, _d1, a1, _ds1, as1 = leg_dts[idx_l]
+                c2, d2, _a2, ds2, _as2 = leg_dts[idx_l + 1]
+                if a1 and d2:
+                    gap_min = int((d2 - a1).total_seconds() // 60)
+                    if gap_min < 0:
+                        alerts.append({
+                            "id": f"trip_leg_overlap_{tr['trip_id']}_{idx_l}",
+                            "module": "trips",
+                            "target_id": gid,
+                            "severity": "conflict",
+                            "desc": f"「{gname}」{dir_lbl}联程时间冲突：{c1}({a1.strftime('%m-%d')} {as1}到) 晚于 {c2}({d2.strftime('%m-%d')} {ds2}起飞)，请核对各段日期/时刻",
+                        })
+                    elif gap_min < 30:
+                        alerts.append({
+                            "id": f"trip_leg_tight_{tr['trip_id']}_{idx_l}",
+                            "module": "trips",
+                            "target_id": gid,
+                            "severity": "conflict",
+                            "desc": f"「{gname}」{dir_lbl}联程中转过紧（仅 {gap_min} 分钟）：{c1}({as1}到) → {c2}({ds2}起飞)",
+                        })
 
         # 2. Transfer capacity, time spread > 90min, or flight arriving after depart_time
         picked_guests: set[str] = set()

@@ -10,7 +10,7 @@ import {
   type AuthSession,
   type LogisticsBoard,
 } from '../lib/api';
-import { parseTripLegs, type ParsedTripLeg, type RawTripLeg } from '../lib/tripLegs';
+import { detectMultilegConflict, parseTripLegs, type ParsedTripLeg, type RawTripLeg } from '../lib/tripLegs';
 import { cn } from '../lib/utils';
 import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
@@ -32,6 +32,7 @@ interface TripRow {
   legs: ParsedTripLeg[];
   has_multileg: boolean;
   needs_multileg_review: boolean;
+  leg_conflict: string;
 }
 
 function isSelfTravelText(raw: string): boolean {
@@ -97,6 +98,7 @@ function buildTripRows(board: LogisticsBoard | undefined, dir: 'arrival' | 'depa
       legs,
       has_multileg: hasMulti,
       needs_multileg_review: hasMulti && revState !== 'confirmed',
+      leg_conflict: hasMulti ? detectMultilegConflict(legs) : '',
     });
   }
   return out;
@@ -110,7 +112,7 @@ export function TripsView({
 }: {
   projectId: string;
   session: AuthSession;
-  initialFilter?: 'all' | 'missing' | 'self' | 'multileg';
+  initialFilter?: 'all' | 'missing' | 'self' | 'multileg' | 'conflict';
   onUiContextChange?: (ctx: string) => void;
 }) {
   const qc = useQueryClient();
@@ -119,7 +121,7 @@ export function TripsView({
   const [search, setSearch] = React.useState('');
   const [syncing, setSyncing] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
-  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self' | 'multileg'>(initialFilter || 'all');
+  const [quickFilter, setQuickFilter] = React.useState<'all' | 'missing' | 'self' | 'multileg' | 'conflict'>(initialFilter || 'all');
 
   React.useEffect(() => {
     if (initialFilter) setQuickFilter(initialFilter);
@@ -141,10 +143,12 @@ export function TripsView({
   const missingCount = React.useMemo(() => allRows.filter((r) => r.is_missing).length, [allRows]);
   const selfCount = React.useMemo(() => allRows.filter((r) => r.is_self_travel).length, [allRows]);
   const multilegCount = React.useMemo(() => allRows.filter((r) => r.has_multileg).length, [allRows]);
+  const conflictCount = React.useMemo(() => allRows.filter((r) => Boolean(r.leg_conflict)).length, [allRows]);
   const rows = React.useMemo(() => {
     if (quickFilter === 'missing') return allRows.filter((r) => r.is_missing);
     if (quickFilter === 'self') return allRows.filter((r) => r.is_self_travel);
     if (quickFilter === 'multileg') return allRows.filter((r) => r.has_multileg);
+    if (quickFilter === 'conflict') return allRows.filter((r) => Boolean(r.leg_conflict));
     return allRows;
   }, [allRows, quickFilter]);
 
@@ -188,11 +192,11 @@ export function TripsView({
       {
         key: 'trip_date',
         label: dir === 'departure' ? '返程日期' : '去程日期',
-        width: 124,
+        width: 128,
         tabular: true,
         multiline: true,
         editable: true,
-        getValue: (r) => r.trip_date,
+        getValue: (r) => (r.has_multileg ? r.legs.map((l) => l.date || r.trip_date).join(' / ') : r.trip_date),
         renderCell: (r) => {
           if (r.has_multileg) {
             return (
@@ -280,16 +284,23 @@ export function TripsView({
         renderCell: (r, v) => {
           if (r.has_multileg) {
             return (
-              <div className="flex flex-col gap-0.5 py-0.5 leading-tight">
+              <div className="flex flex-col gap-0.5 py-0.5 leading-tight" title={r.leg_conflict || undefined}>
                 {r.legs.map((lg, idx) => (
                   <div
                     key={idx}
                     className={cn(
-                      'text-[12px]',
-                      lg.isPrimary ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                      'flex items-center gap-1 text-[12px]',
+                      r.leg_conflict
+                        ? 'font-medium text-[var(--status-red)]'
+                        : lg.isPrimary
+                          ? 'font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-tertiary)]',
                     )}
                   >
-                    {lg.time || '—'}
+                    <span>{lg.time || '—'}</span>
+                    {idx === 0 && r.leg_conflict && (
+                      <span className="rounded bg-rose-500/15 px-1 text-[9.5px] font-semibold text-rose-500">冲突</span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -424,6 +435,21 @@ export function TripsView({
               >
                 <span>多航段</span>
                 <span>{multilegCount}</span>
+              </button>
+            )}
+            {conflictCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuickFilter(quickFilter === 'conflict' ? 'all' : 'conflict')}
+                className={cn(
+                  'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums',
+                  quickFilter === 'conflict'
+                    ? 'border-rose-500 bg-rose-500/15 text-rose-500'
+                    : 'border-rose-500/35 bg-rose-500/10 text-rose-500 hover:bg-rose-500/15',
+                )}
+              >
+                <span>联程冲突</span>
+                <span>{conflictCount}</span>
               </button>
             )}
           </div>

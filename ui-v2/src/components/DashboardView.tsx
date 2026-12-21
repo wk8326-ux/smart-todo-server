@@ -393,6 +393,15 @@ export function DashboardView({
     };
   }, [paletteId, customColors]);
 
+  const saveDashboardPrefs = React.useCallback((prefs: Record<string, unknown>) => {
+    fetch('/api/dashboard/preferences', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preferences: prefs }),
+    }).catch(() => {});
+  }, []);
+
   const selectPalette = (id: string) => {
     setPaletteId(id);
     setCustomColors({});
@@ -402,6 +411,7 @@ export function DashboardView({
     } catch {
       // ignore
     }
+    saveDashboardPrefs({ paletteId: id, customColors: {} });
   };
 
   const updateCustomColor = (key: keyof Omit<ChartPalette, 'id' | 'name'>, hex: string) => {
@@ -411,6 +421,9 @@ export function DashboardView({
         localStorage.setItem(CUSTOM_COLORS_KEY, JSON.stringify(next));
       } catch {
         // ignore
+      }
+      if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+        saveDashboardPrefs({ paletteId, customColors: next });
       }
       return next;
     });
@@ -651,14 +664,18 @@ export function DashboardView({
                     ? 'transfers'
                     : mod === 'meals'
                       ? 'meals'
-                      : mod === 'master'
-                        ? 'master'
-                        : 'rooms';
+                      : mod === 'trips'
+                        ? 'trips'
+                        : mod === 'master'
+                          ? 'master'
+                          : 'rooms';
                 const modLabel =
                   targetPage === 'transfers'
                     ? '接送排车'
-                    : targetPage === 'meals'
-                      ? '餐食排桌'
+                    : targetPage === 'trips'
+                      ? '行程航班'
+                      : targetPage === 'meals'
+                        ? '餐食排桌'
                       : targetPage === 'master'
                         ? '人员总表'
                         : '住宿排房';
@@ -1128,7 +1145,7 @@ export function DashboardView({
                           value={pal[slot.key]}
                           onChange={(e) => {
                             const v = e.target.value.trim();
-                            if (/^#[0-9a-fA-F]{6}$/.test(v)) updateCustomColor(slot.key, v);
+                            updateCustomColor(slot.key, v);
                           }}
                           className="h-6 w-[66px] rounded border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 font-mono text-[11px] text-[var(--text-primary)]"
                         />

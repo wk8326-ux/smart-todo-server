@@ -599,7 +599,7 @@ function WorkbenchApp({
             <TripsView
               projectId={pid}
               session={authQuery.data}
-              initialFilter={navFilterHint?.page === 'trips' && navFilterHint.filter === 'multileg' ? 'multileg' : undefined}
+              initialFilter={navFilterHint?.page === 'trips' && (navFilterHint.filter === 'multileg' || navFilterHint.filter === 'conflict') ? navFilterHint.filter : undefined}
               onUiContextChange={setActiveUiContext}
             />
           )}

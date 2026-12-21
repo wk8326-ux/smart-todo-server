@@ -849,15 +849,17 @@ export function MealsView({
     );
   }, [onUiContextChange, board, activeDate, activeSlot, days.length, slotTables.length, presentGuests.length, seatedIds.size]);
 
-  const runAction = async (action: MealActionName, payload: Record<string, unknown>, okMsg: string) => {
+  const runAction = async (action: MealActionName, payload: Record<string, unknown>, okMsg: string): Promise<boolean> => {
     setBusy(true);
     try {
       await logisticsMealAction(projectId, action, payload);
       if (okMsg) toast(okMsg, 'success');
       qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+      return true;
     } catch (err) {
       toast(err instanceof Error ? err.message : '排桌操作失败', 'error');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1064,7 +1066,7 @@ export function MealsView({
       const srcId = activeId.slice('tabledrag::'.length);
       const dstId = overId.slice('table::'.length);
       if (srcId && dstId && srcId !== dstId) {
-        runAction('swap_tables', { meal_id_a: srcId, meal_id_b: dstId }, '已互换两张餐桌位置').then(() => {
+        runAction('swap_tables', { meal_id_a: srcId, meal_id_b: dstId }, '已互换两张餐桌位置').then((ok) => { if (!ok) return;
           setSwappedIds([srcId, dstId]);
           setTimeout(() => setSwappedIds([]), 1200);
         });
@@ -1502,7 +1504,7 @@ export function MealsView({
                             t.locked ? '已解锁桌位' : '已锁定桌位',
                           )
                         }
-                        onDelete={() => runAction('delete_table', { meal_id: t.meal_id }, '已删除桌位')}
+                        onDelete={() => { if (window.confirm(`确认删除「${t.table_no || '该餐桌'}」？已入座人员将退回待排池。`)) void runAction('delete_table', { meal_id: t.meal_id }, '已删除桌位'); }}
                         onUnseatGuest={(gid) =>
                           runAction(
                             'move_guest',
