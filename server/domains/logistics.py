@@ -325,6 +325,84 @@ def _station_base_name(station: str) -> str:
     return s
 
 
+def _station_city_name(station: str) -> str:
+    s = _station_base_name(station)
+    if not s:
+        return ""
+    s = re.sub(r"火车站$|高铁站$|客运站$|站$", "", s).strip()
+    for city, aliases in _CITY_AIRPORT_ALIASES.items():
+        if any(a and (a == s or a in s) for a in aliases):
+            return city
+    trimmed = re.sub(r"[东西南北]$", "", s).strip()
+    return trimmed if len(trimmed) >= 2 else s
+
+
+def _build_train_segments_from_stops(stops: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Convert 12306 train stops into candidate (origin->dest) segments for connecting-trip resolution."""
+    if not isinstance(stops, list) or len(stops) < 2:
+        return []
+    parsed_stops: list[dict[str, Any]] = []
+    day_off = 0
+    prev_m: int | None = None
+    for st in stops:
+        if not isinstance(st, dict):
+            continue
+        name = str(st.get("station_name") or st.get("station") or st.get("name") or "").strip()
+        if not name:
+            continue
+        arr_tm = str(st.get("arrive_time") or "").strip()
+        dep_tm = str(st.get("start_time") or st.get("depart_time") or "").strip()
+        arr_m = _hhmm_to_minutes(arr_tm)
+        if arr_m is not None:
+            if prev_m is not None and arr_m < prev_m:
+                day_off += 1
+            prev_m = arr_m
+        arr_day = day_off
+        dep_m = _hhmm_to_minutes(dep_tm)
+        if dep_m is not None:
+            if prev_m is not None and dep_m < prev_m:
+                day_off += 1
+            prev_m = dep_m
+        dep_day = day_off
+        parsed_stops.append({
+            "name": name,
+            "arr_tm": arr_tm if arr_m is not None else "",
+            "dep_tm": dep_tm if dep_m is not None else "",
+            "arr_day": arr_day,
+            "dep_day": dep_day,
+        })
+    if len(parsed_stops) < 2:
+        return []
+    segs: list[dict[str, Any]] = []
+    seen: set[tuple[int, int]] = set()
+    n = len(parsed_stops)
+    pairs: list[tuple[int, int]] = [(0, n - 1)]
+    for i in range(1, n - 1):
+        pairs.append((i, n - 1))
+        pairs.append((0, i))
+    for i, j in pairs:
+        if i >= j or (i, j) in seen:
+            continue
+        seen.add((i, j))
+        s_from = parsed_stops[i]
+        s_to = parsed_stops[j]
+        dep_tm = s_from["dep_tm"] or s_from["arr_tm"]
+        arr_tm = s_to["arr_tm"] or s_to["dep_tm"]
+        if not dep_tm or not arr_tm:
+            continue
+        span_days = max(0, int(s_to["arr_day"]) - int(s_from["dep_day"]))
+        segs.append({
+            "dep_station": s_from["name"],
+            "arr_station": s_to["name"],
+            "dep_time": dep_tm,
+            "arr_time": arr_tm,
+            "day_offset": span_days,
+            "trip_time": _format_time_span(dep_tm, arr_tm, span_days),
+            "route": f"{s_from['name']}-{s_to['name']}",
+        })
+    return segs
+
+
 def _hhmm_to_minutes(tm: str) -> int | None:
     m = re.match(r"^(\d{1,2}):(\d{2})$", str(tm or "").strip())
     if not m:
@@ -509,8 +587,9 @@ def _build_leg_candidates(info: dict[str, Any] | None) -> list[dict[str, Any] | 
             s_arr_st = str(s.get("arr_station") or "").strip()
             s_dep_iata = str(s.get("dep_iata") or "").strip().upper()
             s_arr_iata = str(s.get("arr_iata") or "").strip().upper()
-            s_time = f"{s_dep_tm}-{s_arr_tm}" if s_dep_tm and s_arr_tm else s_dep_tm
-            s_route = f"{s_dep_st}-{s_arr_st}" if s_dep_st and s_arr_st else (s_dep_st or s_arr_st)
+            s_off = int(s.get("day_offset") or 0)
+            s_time = str(s.get("trip_time") or "").strip() or (_format_time_span(s_dep_tm, s_arr_tm, s_off) if s_dep_tm and s_arr_tm else s_dep_tm)
+            s_route = str(s.get("route") or "").strip() or (f"{s_dep_st}-{s_arr_st}" if s_dep_st and s_arr_st else (s_dep_st or s_arr_st))
             if s_time or s_route:
                 _add({
                     "dep_iata": s_dep_iata,
@@ -549,10 +628,16 @@ def _resolve_connecting_legs(legs_info: list[dict[str, Any] | None]) -> list[dic
             p_iata, c_iata = prev.get("arr_iata") or "", curr.get("dep_iata") or ""
             p_st = _station_base_name(prev.get("arr_station") or "")
             c_st = _station_base_name(curr.get("dep_station") or "")
+            p_city = _station_city_name(prev.get("arr_station") or "")
+            c_city = _station_city_name(curr.get("dep_station") or "")
             if p_iata and c_iata and p_iata == c_iata:
                 score += 100
-            elif p_st and c_st and (p_st == c_st or p_st in c_st or c_st in p_st):
+            elif p_st and c_st and p_st == c_st:
+                score += 100
+            elif p_st and c_st and (p_st in c_st or c_st in p_st):
                 score += 90
+            elif p_city and c_city and p_city == c_city:
+                score += 75
             elif (p_iata and c_iata and p_iata != c_iata) or (p_st and c_st):
                 score -= 40
 
@@ -4558,15 +4643,7 @@ class LogisticsStore:
                             "module": "trips",
                             "target_id": gid,
                             "severity": "conflict",
-                            "desc": f"「{gname}」{dir_lbl}联程时间冲突：{c1}({a1.strftime('%m-%d')} {as1}到) 晚于 {c2}({d2.strftime('%m-%d')} {ds2}起飞)，请核对各段日期/时刻",
-                        })
-                    elif gap_min < 30:
-                        alerts.append({
-                            "id": f"trip_leg_tight_{tr['trip_id']}_{idx_l}",
-                            "module": "trips",
-                            "target_id": gid,
-                            "severity": "conflict",
-                            "desc": f"「{gname}」{dir_lbl}联程中转过紧（仅 {gap_min} 分钟）：{c1}({as1}到) → {c2}({ds2}起飞)",
+                            "desc": f"「{gname}」{dir_lbl}联程时间交叉冲突：{c1}({a1.strftime('%m-%d')} {as1}到) 晚于 {c2}({d2.strftime('%m-%d')} {ds2}出发)，请核对各段日期/时刻",
                         })
 
         # 2. Transfer capacity, time spread > 90min, or flight arriving after depart_time
@@ -5176,7 +5253,7 @@ class LogisticsStore:
             for knd, cd in legs:
                 needed_keys.add((dt, cd))
                 key_kind[(dt, cd)] = knd
-                if len(legs) > 1 and knd == "flight":
+                if len(legs) > 1:
                     multi_leg_keys.add((dt, cd))
 
         # Only treat worker / 12306 / manual / agent entries as authoritative (never let messy table_template block Worker!)
@@ -5257,6 +5334,7 @@ class LogisticsStore:
                         arr_tm = str(r_t.get("arr_time") or "").strip()
                         dep_st = str(r_t.get("dep_station") or "").strip()
                         arr_st = str(r_t.get("arr_station") or "").strip()
+                        t_segs = _build_train_segments_from_stops(r_t.get("stops"))
                         entry = {
                             "trip_date": dt_t,
                             "transport_no": cd_t,
@@ -5270,6 +5348,8 @@ class LogisticsStore:
                             "route": f"{dep_st}-{arr_st}" if dep_st and arr_st else (dep_st or arr_st),
                             "is_estimated": 0,
                             "source": "12306",
+                            "segments": t_segs,
+                            "segments_json": json.dumps(t_segs, ensure_ascii=False),
                         }
                         fetched_entries.append(entry)
                         auth_cache_map[(dt_t, cd_t)] = entry

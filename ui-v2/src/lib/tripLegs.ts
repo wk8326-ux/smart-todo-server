@@ -103,11 +103,60 @@ export function parseTripLegs(opts: {
   return { legs, hasMulti };
 }
 
-export function detectMultilegConflict(legs: ParsedTripLeg[]): string {
-  if (!Array.isArray(legs) || legs.length < 2) return '';
+export interface MultilegTimingIssue {
+  level: '' | 'warn' | 'conflict';
+  message: string;
+}
+
+function isTrainCode(code: string): boolean {
+  return /^[GDZKCTVNYSL]\d{1,5}$/i.test(String(code || '').trim());
+}
+
+function normStationBase(st: string): string {
+  return String(st || '')
+    .trim()
+    .replace(/\s+T\d+$/i, '')
+    .replace(/(?:国际)?机场$/g, '')
+    .replace(/(?:火车|高铁|客运)?站$/g, '')
+    .trim();
+}
+
+function splitRouteEndpoints(route: string): { dep: string; arr: string } {
+  const s = String(route || '').trim();
+  if (!s) return { dep: '', arr: '' };
+  const parts = s.split(/\s*[-—–→至到]+\s*/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length >= 2) return { dep: parts[0], arr: parts[parts.length - 1] };
+  return { dep: s, arr: '' };
+}
+
+function getTransferWarnThreshold(l1: ParsedTripLeg, l2: ParsedTripLeg): { min: number; label: string } {
+  const t1 = isTrainCode(l1.code);
+  const t2 = isTrainCode(l2.code);
+  const arr1 = normStationBase(splitRouteEndpoints(l1.route).arr);
+  const dep2 = normStationBase(splitRouteEndpoints(l2.route).dep);
+  const hasBothStations = Boolean(arr1 && dep2);
+  const isSameStation = hasBothStations && arr1 === dep2;
+
+  if (t1 && t2) {
+    if (isSameStation) return { min: 15, label: '同站换乘' };
+    if (hasBothStations) return { min: 60, label: '跨站换乘' };
+    return { min: 20, label: '铁路换乘' };
+  }
+  if (!t1 && !t2) {
+    if (isSameStation) return { min: 60, label: '同机场中转' };
+    if (hasBothStations) return { min: 150, label: '跨机场中转' };
+    return { min: 60, label: '航班中转' };
+  }
+  return { min: 90, label: '空铁联运' };
+}
+
+export function detectMultilegTimingIssue(legs: ParsedTripLeg[]): MultilegTimingIssue {
+  if (!Array.isArray(legs) || legs.length < 2) return { level: '', message: '' };
   const parseLegDt = (lg: ParsedTripLeg) => {
     const dStr = String(lg.date || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return { dep: null as number | null, arr: null as number | null, depStr: '', arrStr: '' };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) {
+      return { dep: null as number | null, arr: null as number | null, depStr: '', arrStr: '' };
+    }
     const [y, m, d] = dStr.split('-').map(Number);
     const ms = Array.from(String(lg.time || '').matchAll(/(\d{1,2})[:：](\d{2})/g));
     if (ms.length === 0) return { dep: null, arr: null, depStr: '', arrStr: '' };
@@ -123,6 +172,8 @@ export function detectMultilegConflict(legs: ParsedTripLeg[]): string {
     const arrStr = `${String(ah).padStart(2, '0')}:${String(am).padStart(2, '0')}${off > 0 ? `(+${off})` : ''}`;
     return { dep, arr, depStr, arrStr };
   };
+
+  let bestWarn = '';
   for (let i = 0; i < legs.length - 1; i++) {
     const l1 = legs[i];
     const l2 = legs[i + 1];
@@ -131,12 +182,22 @@ export function detectMultilegConflict(legs: ParsedTripLeg[]): string {
     if (t1.arr !== null && t2.dep !== null) {
       const gapMin = Math.floor((t2.dep - t1.arr) / 60000);
       if (gapMin < 0) {
-        return `联程时间倒挂：${l1.code || '第1段'}(${l1.date.slice(5)} ${t1.arrStr}到) 晚于 ${l2.code || '第2段'}(${l2.date.slice(5)} ${t2.depStr}起飞)`;
+        return {
+          level: 'conflict',
+          message: `时间交叉冲突：${l1.code || '第1段'}(${l1.date.slice(5)} ${t1.arrStr}到) 晚于 ${l2.code || '第2段'}(${l2.date.slice(5)} ${t2.depStr}出发)`,
+        };
       }
-      if (gapMin < 30) {
-        return `中转过紧（仅 ${gapMin} 分钟）：${l1.code || '第1段'}(${t1.arrStr}到) → ${l2.code || '第2段'}(${t2.depStr}起飞)`;
+      const { min, label } = getTransferWarnThreshold(l1, l2);
+      if (gapMin < min && !bestWarn) {
+        bestWarn = `换乘偏紧（仅 ${gapMin} 分钟，${label}建议 ≥ ${min} 分钟）：${l1.code || '第1段'}(${t1.arrStr}到) → ${l2.code || '第2段'}(${t2.depStr}出发)`;
       }
     }
   }
-  return '';
+  if (bestWarn) return { level: 'warn', message: bestWarn };
+  return { level: '', message: '' };
+}
+
+export function detectMultilegConflict(legs: ParsedTripLeg[]): string {
+  const issue = detectMultilegTimingIssue(legs);
+  return issue.level === 'conflict' ? issue.message : '';
 }

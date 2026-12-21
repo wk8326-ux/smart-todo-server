@@ -25,7 +25,7 @@ import {
   type GuestRecord,
   type LogisticsBoard,
 } from '../lib/api';
-import { detectMultilegConflict, parseTripLegs, type RawTripLeg } from '../lib/tripLegs';
+import { detectMultilegTimingIssue, parseTripLegs, type RawTripLeg } from '../lib/tripLegs';
 import { cn } from '../lib/utils';
 import { ImportSheetDialog } from './ImportSheetDialog';
 import { NotionDataGrid, type GridColumnMeta } from './ui/NotionDataGrid';
@@ -364,7 +364,9 @@ export function MasterTableView({
           rawLegs: dir === 'departure' ? r.dep_legs : r.arr_legs,
           direction: dir,
         });
-        const conflictMsg = hasMulti ? detectMultilegConflict(legs) : '';
+        const timingIssue = hasMulti ? detectMultilegTimingIssue(legs) : { level: '', message: '' };
+        const conflictMsg = timingIssue.level === 'conflict' ? timingIssue.message : '';
+        const warnMsg = timingIssue.level === 'warn' ? timingIssue.message : '';
         if (!hasMulti) {
           const lg = legs[0];
           if (kind === 'date') {
@@ -390,7 +392,7 @@ export function MasterTableView({
           return <span>{lg?.time || '—'}</span>;
         }
         return (
-          <div className="flex flex-col gap-0.5 py-0.5 leading-tight" title={conflictMsg || undefined}>
+          <div className="flex flex-col gap-0.5 py-0.5 leading-tight" title={conflictMsg || warnMsg || undefined}>
             {legs.map((lg, idx) => (
               <div
                 key={idx}
@@ -399,9 +401,11 @@ export function MasterTableView({
                   kind === 'flight' && 'font-mono',
                   kind === 'time' && conflictMsg
                     ? 'font-medium text-[var(--status-red)]'
-                    : lg.isPrimary
-                      ? 'font-semibold text-[var(--text-primary)]'
-                      : 'text-[var(--text-tertiary)]',
+                    : kind === 'time' && warnMsg
+                      ? 'font-medium text-[var(--status-amber)]'
+                      : lg.isPrimary
+                        ? 'font-semibold text-[var(--text-primary)]'
+                        : 'text-[var(--text-tertiary)]',
                 )}
               >
                 <span>{kind === 'date' ? lg.date || '—' : kind === 'flight' ? lg.code || '—' : lg.time || '—'}</span>
@@ -412,6 +416,9 @@ export function MasterTableView({
                 )}
                 {kind === 'time' && idx === 0 && conflictMsg && (
                   <span className="rounded bg-rose-500/15 px-1 text-[9.5px] font-semibold text-rose-500">冲突</span>
+                )}
+                {kind === 'time' && idx === 0 && !conflictMsg && warnMsg && (
+                  <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-500">提醒</span>
                 )}
               </div>
             ))}
