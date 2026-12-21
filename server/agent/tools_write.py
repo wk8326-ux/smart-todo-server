@@ -624,7 +624,7 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 origin="agent",
             )
             pm = p.get("preview_meta") or {}
-            ops = p.get("operations") or []
+            ops = pm.get("mapping_rows") or p.get("diffs") or []
             if ops:
                 deps.tool_events.append({
                     "kind": "business_plan",

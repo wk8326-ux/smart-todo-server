@@ -222,7 +222,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_swap["operations"]), 2)
+        self.assertEqual(len(plan_swap["diffs"]), 2)
         svc.execute(self.project_id, plan_swap["id"], human_review=True, account=self.admin_acc, is_admin=True)
         with self.storage.logistics.transaction(self.project_id) as conn:
             self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_301_twin'").fetchone()["room_no"], "303")
@@ -250,7 +250,7 @@ class RoomNumberSyncTests(unittest.TestCase):
         pm = plan["preview_meta"]
         # 李明 has hotel h_sm & no room & 1534 doesn't exist -> create_and_assign
         self.assertEqual(len(plan["diffs"]), 1)
-        self.assertEqual(plan["operations"][0]["data"]["op_type"], "create_and_assign")
+        self.assertEqual((plan.get("preview_meta") or {}).get("mapping_rows", [{}])[0].get("action"), "新建房号并落位")
         # 孙七 has no hotel & 1999 not in any hotel -> need_hotel
         # 张伟 has 2 matches -> duplicate_guest_name with dept
         kinds = {x["kind"] for x in pm["need_clarify"]}
@@ -312,7 +312,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_pair2["operations"]), 1)
+        self.assertEqual(len(plan_pair2["diffs"]), 1)
         svc.execute(self.project_id, plan_pair2["id"], human_review=True, account=self.admin_acc, is_admin=True)
         # Verify board conflicts do NOT report overcap for paired 2 guests in big-bed 205
         board = self.storage.get_logistics_board(self.project_id)
@@ -327,7 +327,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_pair3_no_bed["operations"]), 0)
+        self.assertEqual(len(plan_pair3_no_bed["diffs"]), 0)
 
         plan_pair3_bed = svc.prepare(
             self.project_id,
@@ -336,7 +336,7 @@ class RoomNumberSyncTests(unittest.TestCase):
             account=self.admin_acc,
             is_admin=True,
         )
-        self.assertEqual(len(plan_pair3_bed["operations"]), 1)
+        self.assertEqual(len(plan_pair3_bed["diffs"]), 1)
         svc.execute(self.project_id, plan_pair3_bed["id"], human_review=True, account=self.admin_acc, is_admin=True)
         board2 = self.storage.get_logistics_board(self.project_id)
         overcaps2 = [c for c in (board2.get("room_conflicts") or []) if c.get("room_id") == "rm_205_king" and c.get("kind") == "overcap"]
