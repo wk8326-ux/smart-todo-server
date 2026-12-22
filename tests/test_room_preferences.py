@@ -302,7 +302,7 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
             )
         b0 = st.get_logistics_board(pid)
         ids = {g["name"]: g["guest_id"] for g in b0["guests"]}
-        rooms = [r for r in b0["rooms"] if r["room_type"] == "标间"]
+        rooms = b0["rooms"]
         r1, r2, r3 = rooms[0]["room_id"], rooms[1]["room_id"], rooms[2]["room_id"]
 
         # Scenario A: Bind first -> hard-block outsider entering & paired guest joining outsider
