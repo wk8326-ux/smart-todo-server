@@ -209,8 +209,29 @@ def test_real_http_disconnect_cancels_worker(tmp_path):
             assert response.status == 200
             assert started.wait(3)
             # Closing the read-side file and socket represents a closed tab.
+            # SSE disconnect is intentionally decoupled from worker cancellation so
+            # users can refresh/reconnect; explicit /api/chat/stop must cancel it.
             response.close()
             conn.close()
+            assert not stopped.wait(0.6)
+            conn2 = http.client.HTTPConnection('127.0.0.1', bridge.port, timeout=10)
+            try:
+                conn2.request('GET', '/api/chat/threads', headers={'Cookie': cookie})
+                r_thr = conn2.getresponse()
+                threads = json.loads(r_thr.read().decode('utf-8')).get('threads') or []
+                assert threads
+                tid = threads[0]['thread_id']
+                conn2.request(
+                    'POST',
+                    '/api/chat/stop',
+                    json.dumps({'thread_id': tid}),
+                    {'Content-Type': 'application/json', 'Cookie': cookie},
+                )
+                r_stop = conn2.getresponse()
+                assert r_stop.status == 200
+                r_stop.read()
+            finally:
+                conn2.close()
             assert stopped.wait(6)
         finally:
             conn.close()

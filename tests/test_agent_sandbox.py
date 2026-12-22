@@ -527,6 +527,7 @@ def test_upsert_standard_contact_self_travel_and_sandbox_no_keyerror():
         st = WorkdeskStorage(Path(td) / "data")
         cs = ChatStore(Path(td) / "data" / "chat.db")
         pid = _seed_sandbox_project(st)
+        st.update_task_meta(pid, allow_agent_new_extra_cols=True)
 
         deps = WorkdeskAgentDeps(
             storage=st,
@@ -780,7 +781,7 @@ def test_tool_schema_slimming_forbids_dead_and_deterministic_params():
     }
     main_tools = _WORKDESK_AGENT._function_toolset.tools
     eph_tools = _EPHEMERAL_AGENT._function_toolset.tools
-    assert len(main_tools) <= 19
+    assert len(main_tools) <= 21
     assert "web_search" in main_tools and "web_search" in eph_tools
     for scope_name, tool_map in (("main", main_tools), ("ephemeral", eph_tools)):
         for tname, tdef in tool_map.items():

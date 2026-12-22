@@ -163,9 +163,9 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
         out = _batch_upsert_master_guests_impl(
             admin_deps,
             guests=[
-                {"name": "于敬", "extra_fields": {"出票状态": "已出票", "票号": "784-1234567890"}},
-                {"name": "张涛静", "extra_fields": {"出票状态": "已出票", "票号": "784-9876543210"}},
-                {"name": "不存在的人", "extra_fields": {"出票状态": "已出票"}},
+                {"name": "于敬", "extra_fields": {"去程出票": "已出票", "去程票号": "784-1234567890"}},
+                {"name": "张涛静", "extra_fields": {"去程出票": "已出票", "去程票号": "784-9876543210"}},
+                {"name": "不存在的人", "extra_fields": {"去程出票": "已出票"}},
             ],
             create_missing=False,
             notification_mode="silent",
@@ -180,9 +180,9 @@ def test_max_tool_steps_up_to_100_and_batch_upsert_tool():
         g_map = {g["name"]: g for g in board["guests"]}
         ef_yj = g_map["于敬"]["extra_fields"]
         assert ef_yj["原有列"] == "保留"
-        assert ef_yj["出票状态"] == "已出票"
-        assert ef_yj["票号"] == "784-1234567890"
-        assert g_map["张涛静"]["extra_fields"]["出票状态"] == "已出票"
+        assert ef_yj["去程出票"] == "已出票"
+        assert ef_yj["去程票号"] == "784-1234567890"
+        assert g_map["张涛静"]["extra_fields"]["去程出票"] == "已出票"
 
 
 def test_reconcile_table_with_master_and_module_summary_and_actionable_errors():
@@ -325,7 +325,7 @@ def test_phase1_staging_apply_idempotency_and_tool_traces():
         blocked = _apply_reconcile_job_impl(
             deps,
             reconcile_job_id=jid,
-            set_extra_fields={"出票状态": "已出票"},
+            set_extra_fields={"去程出票": "已出票"},
             notification_mode="silent",
             project_id=pid,
         )
@@ -336,7 +336,7 @@ def test_phase1_staging_apply_idempotency_and_tool_traces():
         applied = _apply_reconcile_job_impl(
             deps,
             reconcile_job_id=jid,
-            set_extra_fields={"出票状态": "已出票"},
+            set_extra_fields={"去程出票": "已出票"},
             disambiguation_map={"李雷": gid_ll1},
             exclude_names=["张涛静"],
             notification_mode="silent",
@@ -349,22 +349,22 @@ def test_phase1_staging_apply_idempotency_and_tool_traces():
         board = storage.get_logistics_board(pid)
         by_id = {g["guest_id"]: g for g in board["guests"]}
         by_name_unique = {g["name"]: g for g in board["guests"] if g["name"] != "李雷"}
-        assert by_name_unique["于敬"]["extra_fields"]["出票状态"] == "已出票"
-        assert "出票状态" not in (by_name_unique["张涛静"].get("extra_fields") or {})
-        assert by_id[gid_ll1]["extra_fields"]["出票状态"] == "已出票"
+        assert by_name_unique["于敬"]["extra_fields"]["去程出票"] == "已出票"
+        assert "去程出票" not in (by_name_unique["张涛静"].get("extra_fields") or {})
+        assert by_id[gid_ll1]["extra_fields"]["去程出票"] == "已出票"
 
         # 2c. Natural idempotency: re-applying the same reconcile_job_id returns already_applied
         replay = _apply_reconcile_job_impl(
             deps,
             reconcile_job_id=jid,
-            set_extra_fields={"出票状态": "重复写入"},
+            set_extra_fields={"去程出票": "重复写入"},
             notification_mode="silent",
             project_id=pid,
         )
         assert replay["status"] == "already_applied"
         board2 = storage.get_logistics_board(pid)
         by_name2 = {g["name"]: g for g in board2["guests"] if g["name"] != "李雷"}
-        assert by_name2["于敬"]["extra_fields"]["出票状态"] == "已出票"
+        assert by_name2["于敬"]["extra_fields"]["去程出票"] == "已出票"
 
 
 def test_phase2_schema_mode_dedup_and_pending_review_propagation():
@@ -432,7 +432,7 @@ def test_phase2_schema_mode_dedup_and_pending_review_propagation():
         res = _apply_reconcile_job_impl(
             deps,
             reconcile_job_id=rec["reconcile_job_id"],
-            set_extra_fields={"出票状态": "已出票"},
+            set_extra_fields={"去程出票": "已出票"},
             notification_mode="silent",
             project_id=pid,
         )
