@@ -751,9 +751,9 @@ def stream_workdesk_agent(
                         image_parts = (
                             [
                                 BinaryContent(data=im["data"], media_type=im["media_type"])
-                                for im in load_chat_image_attachments(deps.storage, deps.current_attachments)
+                                for im in load_chat_image_attachments(deps.storage, deps.thread_attachments)
                             ]
-                            if BinaryContent is not None and deps.current_attachments
+                            if BinaryContent is not None and deps.thread_attachments
                             else []
                         )
                         model_user_input: Any = [effective_prompt, *image_parts] if image_parts else effective_prompt
