@@ -564,13 +564,17 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
 
             try:
                 r_act = deps.storage.logistics_room_action(pid, "set_room_pref", payload)
-                results.append({
+                item_warns = [str(w) for w in (r_act.get("warnings") or []) if str(w).strip()]
+                entry: dict[str, Any] = {
                     "names": resolved_names,
                     "guest_ids": resolved_ids,
                     "mode": r_act.get("mode") or mode or "keep",
                     "room_type_pref": r_act.get("room_type_pref") if "room_type_pref" in r_act else payload.get("room_type_pref"),
                     "room_group_id": r_act.get("room_group_id") or "",
-                })
+                }
+                if item_warns:
+                    entry["warnings"] = item_warns
+                results.append(entry)
             except Exception as exc:
                 errors.append({"index": idx, "names": resolved_names, "error": str(exc)})
 
@@ -581,12 +585,16 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
                 "status": "done",
                 "updated_count": len(results),
             })
-        return {
+        all_warnings = [w for r in results for w in (r.get("warnings") or [])]
+        ret_obj: dict[str, Any] = {
             "ok": len(errors) == 0,
             "updated_count": len(results),
             "results": results,
             "errors": errors,
         }
+        if all_warnings:
+            ret_obj["warnings"] = all_warnings
+        return ret_obj
 
     @agent.tool(prepare=_prep_rooms_assign_tool)
     def plan_room_number_sync(

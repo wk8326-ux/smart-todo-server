@@ -3,10 +3,13 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
+  pointerWithin,
+  rectIntersection,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
@@ -267,7 +270,13 @@ function getEffectiveHotels(board?: LogisticsBoard): Array<HotelConfig & { id: s
 }
 
 /* ========== 高密度可拖拽人员条（房内 & 待分池双态，全部图形化图标 + 偏好彩标） ========== */
-function CompactGuestRow({
+const roomsCollisionDetection: CollisionDetection = (args) => {
+  const pointerHits = pointerWithin(args);
+  if (pointerHits.length > 0) return pointerHits;
+  return rectIntersection(args);
+};
+
+const CompactGuestRow = React.memo(function CompactGuestRow({
   dragId,
   guest,
   stay,
@@ -277,6 +286,7 @@ function CompactGuestRow({
   selectedDay,
   inRoom,
   isSearchHit,
+  isPending,
   canEdit,
   extraAction,
   onClickRow,
@@ -293,6 +303,7 @@ function CompactGuestRow({
   selectedDay: string;
   inRoom?: boolean;
   isSearchHit?: boolean;
+  isPending?: boolean;
   canEdit: boolean;
   extraAction?: React.ReactNode;
   onClickRow?: () => void;
@@ -341,6 +352,7 @@ function CompactGuestRow({
                 ? 'border-pink-500/45 bg-pink-500/[0.09] hover:border-pink-500/70'
                 : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:border-[var(--border-default)]',
           isCheckedIn && !isSearchHit && 'ring-1 ring-emerald-500/40',
+          isPending && 'opacity-75 ring-1 ring-indigo-400/50',
           isDragging && 'opacity-30',
         )}
       >
@@ -428,6 +440,7 @@ function CompactGuestRow({
                 续
               </span>
             )}
+            {isPending && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-indigo-400" aria-label="同步中" />}
             {isLocked && <Lock className="h-2.5 w-2.5 text-amber-500 dark:text-amber-400" />}
             {isCheckedIn && <Check className="h-2.5 w-2.5 text-emerald-700 dark:text-emerald-400" />}
             {onRemove && (
@@ -458,6 +471,7 @@ function CompactGuestRow({
       className={cn(
         'group rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-1.5 transition-colors select-none touch-none hover:border-[var(--border-default)]',
         canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
+        isPending && 'opacity-75 ring-1 ring-indigo-400/50',
         isDragging && 'opacity-30',
       )}
     >
@@ -478,6 +492,7 @@ function CompactGuestRow({
           <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">{guest.name}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {isPending && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-indigo-400" aria-label="同步中" />}
           {dateRange && <span className="text-[10.5px] text-[var(--text-tertiary)] tabular-nums">{dateRange}</span>}
           {extraAction}
         </div>
@@ -489,10 +504,10 @@ function CompactGuestRow({
       </div>
     </div>
   );
-}
+});
 
 /* ========== 高密度房间卡 ========== */
-function HighDensityRoomCard({
+const HighDensityRoomCard = React.memo(function HighDensityRoomCard({
   room,
   dayStays,
   guestMap,
@@ -503,6 +518,7 @@ function HighDensityRoomCard({
   selected,
   onToggleSelect,
   matchedGuestIds,
+  pendingGuestIds,
   isClosedDay,
   canEdit,
   onPickGuest,
@@ -524,6 +540,7 @@ function HighDensityRoomCard({
   selected?: boolean;
   onToggleSelect?: () => void;
   matchedGuestIds: Set<string>;
+  pendingGuestIds?: Set<string>;
   isClosedDay: boolean;
   canEdit: boolean;
   onPickGuest: () => void;
@@ -755,6 +772,7 @@ function HighDensityRoomCard({
                   selectedDay={selectedDay}
                   inRoom
                   isSearchHit={matchedGuestIds.has(g.guest_id)}
+                  isPending={Boolean(pendingGuestIds?.has(g.guest_id))}
                   canEdit={canEdit && !isClosedDay}
                   onClickRow={() => onOpenStayModal(st)}
                   onClickPref={() => onOpenPref(g)}
@@ -818,7 +836,11 @@ function HighDensityRoomCard({
             <span>
               {conflict.kind === 'mixed_gender'
                 ? '混住'
-                : conflict.kind === 'trip_mismatch'
+                : conflict.kind === 'paired_mismatch'
+                  ? '同住错配'
+                  : conflict.kind === 'paired_split'
+                    ? '同住拆散'
+                    : conflict.kind === 'trip_mismatch'
                   ? '行程外'
                   : conflict.kind === 'hotel_mismatch'
                     ? '跨店'
@@ -841,13 +863,13 @@ function HighDensityRoomCard({
       </div>
     </div>
   );
-}
+});
 
 /* ========== 真·酒店 PMS 交互式房态甘特时间轴（跨房拖拽 + 左右边缘拖拉改日期 + 池拖入某房某天） ========== */
 const GANTT_DAY_W = 104;
 const GANTT_LANE_H = 26;
 
-function GanttDropCell({
+const GanttDropCell = React.memo(function GanttDropCell({
   roomId,
   day,
   isSelectedDay,
@@ -881,9 +903,9 @@ function GanttDropCell({
       )}
     />
   );
-}
+});
 
-function GanttStayBar({
+const GanttStayBar = React.memo(function GanttStayBar({
   stay,
   room,
   guest,
@@ -1051,7 +1073,7 @@ function GanttStayBar({
       )}
     </div>
   );
-}
+});
 
 function InteractiveGanttBoard({
   rooms,
@@ -1261,6 +1283,17 @@ export function RoomsView({
 
   const [activeDragGuest, setActiveDragGuest] = React.useState<GuestRecord | null>(null);
   const [busyAction, setBusyAction] = React.useState('');
+  const pendingCountsRef = React.useRef<Map<string, number>>(new Map());
+  const [pendingGuestIds, setPendingGuestIds] = React.useState<Set<string>>(() => new Set());
+
+  const markGuestPending = React.useCallback((gid: string, delta: 1 | -1) => {
+    if (!gid) return;
+    const prev = pendingCountsRef.current.get(gid) || 0;
+    const next = Math.max(0, prev + delta);
+    if (next === 0) pendingCountsRef.current.delete(gid);
+    else pendingCountsRef.current.set(gid, next);
+    setPendingGuestIds(new Set(pendingCountsRef.current.keys()));
+  }, []);
 
   // 五大实战弹窗
   const [pickerRoom, setPickerRoom] = React.useState<RoomRecord | null>(null);
@@ -1300,7 +1333,7 @@ export function RoomsView({
     types: Array<{ id?: string; name: string; cap: number; count: number; unit_price: number }>;
   } | null>(null);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 3 } }));
   const { setNodeRef: setPoolDropRef, isOver: isPoolOver } = useDroppable({ id: 'pool::unassign' });
   const poolPanelRef = React.useRef<PanelImperativeHandle | null>(null);
   const poolScrollRef = React.useRef<HTMLDivElement | null>(null);
@@ -1782,12 +1815,20 @@ export function RoomsView({
     }
   };
 
-  const runAction = async (action: RoomActionName, payload: Record<string, unknown>, okMsg: string) => {
+  const runAction = async (action: RoomActionName, payload: Record<string, unknown>, okMsg: string): Promise<boolean> => {
     setBusyAction(action);
     try {
-      await logisticsRoomAction(projectId, action, payload);
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      const res = await logisticsRoomAction(projectId, action, payload);
+      if (res && res.logistics_board) {
+        qc.setQueryData(['logistics-board', projectId], res.logistics_board);
+      } else {
+        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      }
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
+      const actionRes = (res?.action_result || null) as { warnings?: string[] } | null;
+      const warnings = Array.isArray(actionRes?.warnings)
+        ? actionRes!.warnings.map((w) => String(w || '').trim()).filter(Boolean)
+        : [];
       if (!isHotelRestricted && action !== 'undo' && UNDOABLE_ACTIONS.has(action)) {
         toast(okMsg, 'success', {
           action: {
@@ -1800,8 +1841,13 @@ export function RoomsView({
       } else {
         toast(okMsg, 'success');
       }
+      if (warnings.length > 0) {
+        toast(warnings.slice(0, 2).join('；'), 'neutral');
+      }
+      return true;
     } catch (err) {
       toast(err instanceof Error ? err.message : '操作失败', 'error');
+      return false;
     } finally {
       setBusyAction('');
     }
@@ -1851,6 +1897,44 @@ export function RoomsView({
     const sourceRoomId = sep >= 0 ? rest.slice(sep + 2) : '';
     if (!guestId) return;
 
+    const boardKey = ['logistics-board', projectId] as const;
+
+    const applyOptimisticPlace = (targetRoomId: string, fromDay: string) => {
+      const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+      if (!prevBoard) return prevBoard;
+      const w = tripWindows[guestId];
+      const baseCi = w?.check_in || fromDay || effectiveDay;
+      const baseCo = w?.check_out || addDaysYmd(baseCi, 1);
+      const effCi = fromDay && baseCi < fromDay && fromDay < baseCo ? fromDay : baseCi;
+      const effCo = baseCo > effCi ? baseCo : addDaysYmd(effCi, 1);
+      const prevStays = prevBoard.room_stays || [];
+      const nextStays: RoomStayRecord[] = [];
+      for (const st of prevStays) {
+        if (st.guest_id !== guestId) {
+          nextStays.push(st);
+          continue;
+        }
+        if (st.check_out <= effCi) {
+          nextStays.push(st);
+          continue;
+        }
+        if (st.check_in < effCi && st.check_out > effCi) {
+          nextStays.push({ ...st, check_out: effCi });
+        }
+      }
+      nextStays.push({
+        stay_id: `opt_${guestId}_${Date.now()}`,
+        room_id: targetRoomId,
+        guest_id: guestId,
+        check_in: effCi,
+        check_out: effCo,
+        status: 'planned',
+        checked_in_days: [],
+      });
+      qc.setQueryData<LogisticsBoard>(boardKey, { ...prevBoard, room_stays: nextStays });
+      return prevBoard;
+    };
+
     if (overId === 'pool::unassign' && sourceRoomId) {
       if (!canMove) {
         toast('当前账号无调房/退池权限', 'error');
@@ -1864,14 +1948,33 @@ export function RoomsView({
         matchStay ||
         (staysByRoom.get(sourceRoomId) || []).find((st) => st.guest_id === guestId);
       if (fallbackStay?.stay_id) {
-        await runAction('remove_stay', { stay_id: fallbackStay.stay_id }, '已移出当前入住段');
+        const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+        if (prevBoard) {
+          qc.setQueryData<LogisticsBoard>(boardKey, {
+            ...prevBoard,
+            room_stays: (prevBoard.room_stays || []).filter((st) => st.stay_id !== fallbackStay.stay_id),
+          });
+        }
+        void qc.cancelQueries({ queryKey: boardKey });
+        markGuestPending(guestId, 1);
+        try {
+          const ok = await runAction('remove_stay', { stay_id: fallbackStay.stay_id }, '已移出当前入住段');
+          if (!ok && prevBoard) qc.setQueryData(boardKey, prevBoard);
+        } finally {
+          markGuestPending(guestId, -1);
+        }
       } else {
         const srcRoom = (board?.rooms || []).find((r) => r.room_id === sourceRoomId);
         const exactSlotIdx = Array.isArray(srcRoom?.slots)
           ? srcRoom.slots.findIndex((sl) => sl && sl.guest_id === guestId)
           : -1;
         if (exactSlotIdx >= 0) {
-          await runAction('remove_slot', { room_id: sourceRoomId, slot_index: exactSlotIdx }, '已移出当前房间');
+          markGuestPending(guestId, 1);
+          try {
+            await runAction('remove_slot', { room_id: sourceRoomId, slot_index: exactSlotIdx }, '已移出当前房间');
+          } finally {
+            markGuestPending(guestId, -1);
+          }
         } else {
           toast('未定位到该入住记录，请刷新页面后重试', 'error');
         }
@@ -1886,11 +1989,20 @@ export function RoomsView({
       const [, targetRoomId, targetDay] = overId.split('::');
       if (!targetRoomId) return;
       if (targetRoomId === sourceRoomId && (!targetDay || targetDay === effectiveDay)) return;
-      await runAction(
-        'place_guest_stay',
-        { room_id: targetRoomId, guest_id: guestId, from_day: targetDay || effectiveDay, check_cap: true },
-        `已排入房态时间轴（${shortMd(targetDay || effectiveDay)}起）`,
-      );
+      const fromDay = targetDay || effectiveDay;
+      const prevBoard = applyOptimisticPlace(targetRoomId, fromDay);
+      void qc.cancelQueries({ queryKey: boardKey });
+      markGuestPending(guestId, 1);
+      try {
+        const ok = await runAction(
+          'place_guest_stay',
+          { room_id: targetRoomId, guest_id: guestId, from_day: fromDay, check_cap: true },
+          `已排入房态时间轴（${shortMd(fromDay)}起）`,
+        );
+        if (!ok && prevBoard) qc.setQueryData(boardKey, prevBoard);
+      } finally {
+        markGuestPending(guestId, -1);
+      }
       return;
     }
     if (overId.startsWith('room::')) {
@@ -1900,11 +2012,19 @@ export function RoomsView({
       }
       const targetRoomId = overId.slice(6);
       if (targetRoomId === sourceRoomId) return;
-      await runAction(
-        'place_guest_stay',
-        { room_id: targetRoomId, guest_id: guestId, from_day: effectiveDay, check_cap: true },
-        '已更新房间分配',
-      );
+      const prevBoard = applyOptimisticPlace(targetRoomId, effectiveDay);
+      void qc.cancelQueries({ queryKey: boardKey });
+      markGuestPending(guestId, 1);
+      try {
+        const ok = await runAction(
+          'place_guest_stay',
+          { room_id: targetRoomId, guest_id: guestId, from_day: effectiveDay, check_cap: true },
+          '已更新房间分配',
+        );
+        if (!ok && prevBoard) qc.setQueryData(boardKey, prevBoard);
+      } finally {
+        markGuestPending(guestId, -1);
+      }
     }
   };
 
@@ -2107,7 +2227,7 @@ export function RoomsView({
   const batchIds = filteredPool.map((g) => g.guest_id);
 
   return (
-    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={roomsCollisionDetection} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
         {/* 第 1 行：酒店卡片切换 + 智能批量按钮 + 撤回 + 更多（含 4 级明确范围清空与房费核算） */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
@@ -2632,6 +2752,7 @@ export function RoomsView({
                             windowInfo={tripWindows[g.guest_id]}
                             pref={resolveGuestPref(g, groupMembersMap)}
                             selectedDay={effectiveDay}
+                            isPending={pendingGuestIds.has(g.guest_id)}
                             canEdit={canEdit && !isClosedDay && !(poolScope === 'other' && Boolean(otherHotelLockedGuests[g.guest_id]))}
                             onClickPref={() => openPrefModal(g)}
                             extraAction={
@@ -2947,6 +3068,7 @@ export function RoomsView({
                                 selected={selectedRoomIds.includes(rm.room_id)}
                                 onToggleSelect={() => toggleSelectRoom(rm.room_id)}
                                 matchedGuestIds={matchedSeatedGuestIds}
+                                pendingGuestIds={pendingGuestIds}
                                 isClosedDay={isClosedDay}
                                 canEdit={canEdit}
                                 onPickGuest={() => {
@@ -2960,13 +3082,24 @@ export function RoomsView({
                                   runAction(op as RoomActionName, { room_id: rm.room_id, ...(extra || {}) }, '已更新房间状态')
                                 }
                                 onRemoveStay={(stayId, guestId) => {
-                                  if (stayId) {
-                                    void runAction('remove_stay', { stay_id: stayId }, '已退回待分池');
-                                    return;
-                                  }
-                                  const foundStay = (staysByRoom.get(rm.room_id) || []).find((st) => st.guest_id === guestId);
-                                  if (foundStay?.stay_id) {
-                                    void runAction('remove_stay', { stay_id: foundStay.stay_id }, '已退回待分池');
+                                  const targetStayId =
+                                    stayId ||
+                                    (staysByRoom.get(rm.room_id) || []).find((st) => st.guest_id === guestId)?.stay_id ||
+                                    '';
+                                  if (targetStayId) {
+                                    const boardKey = ['logistics-board', projectId] as const;
+                                    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+                                    if (prevBoard) {
+                                      qc.setQueryData<LogisticsBoard>(boardKey, {
+                                        ...prevBoard,
+                                        room_stays: (prevBoard.room_stays || []).filter((st) => st.stay_id !== targetStayId),
+                                      });
+                                    }
+                                    void qc.cancelQueries({ queryKey: boardKey });
+                                    markGuestPending(guestId, 1);
+                                    void runAction('remove_stay', { stay_id: targetStayId }, '已退回待分池').then((ok) => {
+                                      if (!ok && prevBoard) qc.setQueryData(boardKey, prevBoard);
+                                    }).finally(() => markGuestPending(guestId, -1));
                                     return;
                                   }
                                   const slotIdx = Array.isArray(rm.slots) ? rm.slots.findIndex((sl) => sl && sl.guest_id === guestId) : -1;
@@ -3084,7 +3217,7 @@ export function RoomsView({
         </DialogContent>
       </Dialog>
 
-      <DragOverlay>
+      <DragOverlay dropAnimation={null} className="pointer-events-none will-change-transform">
         {activeDragGuest && (
           <div className="rounded-[7px] border border-indigo-400 bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
             {activeDragGuest.name}

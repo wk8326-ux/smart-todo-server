@@ -273,3 +273,84 @@ def test_prep_attachment_sees_history_and_room_demand_nightly_preset():
         assert "B3:B4" in merged_ranges
         assert "C3:C4" in merged_ranges
         assert "D3:D4" in merged_ranges
+
+
+def test_paired_room_guard_conflicts_and_binding_warnings():
+    with tempfile.TemporaryDirectory() as td:
+        st = WorkdeskStorage(Path(td) / "data")
+        task = st.create_task(title="同住防线测试")
+        pid = task["id"]
+        st.save_hotels_config(
+            pid,
+            [
+                {
+                    "id": "h1",
+                    "name": "商贸酒店",
+                    "types": [{"id": "rt_twin", "name": "标间", "cap": 2, "count": 4}],
+                }
+            ],
+        )
+        for name, dept, gender in (
+            ("胡世武", "一部", "男"),
+            ("刘铁峰", "四部", "男"),
+            ("尹逊路", "六部", "男"),
+            ("常永军", "三部", "男"),
+        ):
+            st.logistics.upsert_master_guest(
+                pid,
+                {"name": name, "dept": dept, "gender": gender, "arr_date": "2026-12-24", "dep_date": "2026-12-26"},
+            )
+        st.sync_trips_from_master(pid)
+        b0 = st.get_logistics_board(pid)
+        ids = {g["name"]: g["guest_id"] for g in b0["guests"]}
+        rooms = [r for r in b0["rooms"] if r["room_type"] == "标间"]
+        r1, r2, r3 = rooms[0]["room_id"], rooms[1]["room_id"], rooms[2]["room_id"]
+
+        # Scenario A: Bind first -> hard-block outsider entering & paired guest joining outsider
+        res_bind = st.logistics_room_action(
+            pid,
+            "set_room_pref",
+            {"guest_ids": [ids["胡世武"], ids["刘铁峰"]], "mode": "paired", "room_type_pref": "标间"},
+        )
+        assert res_bind["mode"] == "paired"
+        assert res_bind.get("warnings") == []
+
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["胡世武"], "from_day": "2026-12-24", "check_cap": True})
+        # Partner can join the same room
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["刘铁峰"], "from_day": "2026-12-24", "check_cap": True})
+        # Unrelated outsider blocked from joining 胡世武's room even if room has spare bed (check with single member in r2)
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["尹逊路"], "from_day": "2026-12-24", "check_cap": True})
+        try:
+            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["胡世武"], "from_day": "2026-12-24", "check_cap": True})
+            raise AssertionError("Expected paired guest blocked from joining outsider room")
+        except ValueError as exc:
+            assert "同住" in str(exc) and "尹逊路" in str(exc)
+
+        # Remove 刘铁峰 so r1 has 1 bed free, then try placing 常永军 into r1 -> MUST be blocked
+        b_mid = st.get_logistics_board(pid)
+        liu_stay = next(s for s in b_mid["room_stays"] if s["guest_id"] == ids["刘铁峰"])
+        st.logistics_room_action(pid, "remove_stay", {"stay_id": liu_stay["stay_id"]})
+        try:
+            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "from_day": "2026-12-24", "check_cap": True})
+            raise AssertionError("Expected outsider blocked from joining paired guest room")
+        except ValueError as exc:
+            assert "同住" in str(exc) and "刘铁峰" in str(exc)
+
+        # Scenario B: Assign first (legacy order) -> bind later -> emits warnings + paired_mismatch & paired_split conflicts
+        st.logistics_room_action(pid, "set_room_pref", {"guest_id": ids["胡世武"], "mode": "default", "unbind": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "from_day": "2026-12-24", "check_cap": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r3, "guest_id": ids["刘铁峰"], "from_day": "2026-12-24", "check_cap": True})
+
+        res_late = st.logistics_room_action(
+            pid,
+            "set_room_pref",
+            {"guest_ids": [ids["胡世武"], ids["刘铁峰"]], "mode": "paired", "room_type_pref": "标间"},
+        )
+        warns = res_late.get("warnings") or []
+        assert any("常永军" in w for w in warns), warns
+        assert any("分居" in w for w in warns), warns
+
+        b_cf = st.get_logistics_board(pid)
+        kinds = {c.get("kind") for c in (b_cf.get("stay_conflicts") or [])}
+        assert "paired_mismatch" in kinds, b_cf.get("stay_conflicts")
+        assert "paired_split" in kinds, b_cf.get("stay_conflicts")

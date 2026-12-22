@@ -4850,6 +4850,22 @@ class LogisticsStore:
                             "severity": "conflict",
                             "desc": f"房间「{rm_label}」在 {cf.get('day')} 晚存在异性合住，请人工核对调整",
                         })
+                elif ckind == "paired_mismatch":
+                    alerts.append({
+                        "id": f"rm_pmis_{rid}",
+                        "module": "rooms",
+                        "target_id": rid,
+                        "severity": "conflict",
+                        "desc": str(cf.get("desc") or f"房间「{rm_label}」在 {cf.get('day')} 晚存在同住错配，请核对调整"),
+                    })
+                elif ckind == "paired_split":
+                    alerts.append({
+                        "id": f"rm_psplit_{rid}",
+                        "module": "rooms",
+                        "target_id": rid,
+                        "severity": "conflict",
+                        "desc": str(cf.get("desc") or f"房间「{rm_label}」在 {cf.get('day')} 晚有同住成员被拆散，请合并至同一房间"),
+                    })
         else:
             for rm in rooms:
                 slots = _normalize_slots(rm["slots_json"])
@@ -6376,6 +6392,18 @@ class LogisticsStore:
         trip_windows: dict[str, dict[str, str]] | None = None,
     ) -> list[dict[str, Any]]:
         guest_map = {g["guest_id"]: g for g in guests}
+        paired_groups: dict[str, list[dict[str, Any]]] = {}
+        for g in guests:
+            if str(g.get("status") or "active") != "active" or g.get("attendance_status") == "cancelled":
+                continue
+            rgid = str(g.get("room_group_id") or "").strip()
+            if rgid and str(g.get("room_pref_mode") or "").strip() == "paired":
+                paired_groups.setdefault(rgid, []).append(g)
+        paired_groups = {k: v for k, v in paired_groups.items() if len(v) >= 2}
+        guest_paired_grp: dict[str, str] = {
+            m["guest_id"]: k for k, v in paired_groups.items() for m in v
+        }
+        mismatch_room_days: set[tuple[str, str]] = set()
         stays_by_room: dict[str, list[dict[str, Any]]] = {}
         for st in stays:
             stays_by_room.setdefault(st["room_id"], []).append(st)
@@ -6435,6 +6463,59 @@ class LogisticsStore:
                                 "stay_ids": [s["stay_id"] for s in active],
                                 "guest_ids": [s["guest_id"] for s in active],
                             })
+                if len(active) >= 2:
+                    rm_paired_grps = {
+                        guest_paired_grp[s["guest_id"]]
+                        for s in active
+                        if s["guest_id"] in guest_paired_grp
+                    }
+                    if rm_paired_grps:
+                        single_grp = next(iter(rm_paired_grps)) if len(rm_paired_grps) == 1 else ""
+                        all_same_grp = bool(single_grp) and all(
+                            guest_paired_grp.get(s["guest_id"]) == single_grp for s in active
+                        )
+                        if not all_same_grp:
+                            mismatch_room_days.add((rid, day))
+                            rm_no_lbl = rm.get("room_no") or rid
+                            paired_parts: list[str] = []
+                            for pg_id in sorted(rm_paired_grps):
+                                in_names = [
+                                    str((guest_map.get(s["guest_id"]) or {}).get("name") or s["guest_id"])
+                                    for s in active
+                                    if guest_paired_grp.get(s["guest_id"]) == pg_id
+                                ]
+                                all_m_names = [
+                                    str(m.get("name") or m["guest_id"])
+                                    for m in paired_groups.get(pg_id, [])
+                                ]
+                                mates = [nm for nm in all_m_names if nm not in in_names]
+                                if mates:
+                                    paired_parts.append(f"{'、'.join(in_names)}(绑定{'、'.join(mates)})")
+                                else:
+                                    paired_parts.append(f"{'、'.join(in_names)}(同住组)")
+                            unpaired_names = [
+                                str((guest_map.get(s["guest_id"]) or {}).get("name") or s["guest_id"])
+                                for s in active
+                                if s["guest_id"] not in guest_paired_grp
+                            ]
+                            if unpaired_names:
+                                p_desc = f"房间 {rm_no_lbl} 在 {day} 晚同住错配：{'；'.join(paired_parts)} 与非同组人员 {'、'.join(unpaired_names)} 混住"
+                            else:
+                                p_desc = f"房间 {rm_no_lbl} 在 {day} 晚同住错配：多个同住组 {'；'.join(paired_parts)} 混住"
+                            conflicts.append({
+                                "conflict_id": f"{rid}_{day}_paired_mismatch",
+                                "kind": "paired_mismatch",
+                                "room_id": rid,
+                                "hotel_id": rm.get("hotel_id") or "",
+                                "hotel_name": rm.get("hotel_name") or "",
+                                "room_no": rm_no_lbl,
+                                "day": day,
+                                "cap": max_cap,
+                                "count": len(active),
+                                "stay_ids": [s["stay_id"] for s in active],
+                                "guest_ids": [s["guest_id"] for s in active],
+                                "desc": p_desc,
+                            })
         # Also detect double-booked guests (same guest occupying 2+ rooms on the same night)
         stays_by_guest: dict[str, list[dict[str, Any]]] = {}
         for st in stays:
@@ -6462,6 +6543,47 @@ class LogisticsStore:
                         "guest_ids": [gid],
                     })
                     break
+        # Detect paired groups split across different rooms on overlapping nights
+        for pg_id, members in sorted(paired_groups.items()):
+            m_ids = [m["guest_id"] for m in members]
+            m_names = [str(m.get("name") or m["guest_id"]) for m in members]
+            for day in timeline_days:
+                grp_day_stays = [
+                    st for mg in m_ids
+                    for st in (stays_by_guest.get(mg) or [])
+                    if st["check_in"] <= day < st["check_out"]
+                ]
+                distinct_rids = sorted({st["room_id"] for st in grp_day_stays})
+                if len(distinct_rids) >= 2:
+                    anchor_rid = next(
+                        (r_id for r_id in distinct_rids if (r_id, day) not in mismatch_room_days),
+                        distinct_rids[0],
+                    )
+                    anchor_rm = rm_map.get(anchor_rid) or {}
+                    room_parts: list[str] = []
+                    for r_id in distinct_rids:
+                        rm_o = rm_map.get(r_id) or {}
+                        r_lbl = rm_o.get("room_no") or r_id
+                        nms = [
+                            str((guest_map.get(st["guest_id"]) or {}).get("name") or st["guest_id"])
+                            for st in grp_day_stays
+                            if st["room_id"] == r_id
+                        ]
+                        room_parts.append(f"{r_lbl}({'、'.join(nms)})")
+                    conflicts.append({
+                        "conflict_id": f"psplit_{pg_id}_{day}",
+                        "kind": "paired_split",
+                        "room_id": anchor_rid,
+                        "hotel_id": anchor_rm.get("hotel_id") or "",
+                        "hotel_name": anchor_rm.get("hotel_name") or "",
+                        "room_no": anchor_rm.get("room_no") or anchor_rid,
+                        "day": day,
+                        "cap": 1,
+                        "count": len(distinct_rids),
+                        "stay_ids": [st["stay_id"] for st in grp_day_stays],
+                        "guest_ids": sorted({st["guest_id"] for st in grp_day_stays}),
+                        "desc": f"同住组（{'、'.join(m_names)}）在 {day} 晚被拆散至多间房：{'；'.join(room_parts)}",
+                    })
         # Detect stays outside guest's trip_windows (time/date mismatch) and hotel mismatch
         if trip_windows:
             for st in stays:
@@ -6779,15 +6901,67 @@ class LogisticsStore:
                         "room_pref_mode": str(gr["room_pref_mode"] or "").strip(),
                         "room_group_id": str(gr["room_group_id"] or "").strip(),
                     }
+            in_paired_gid = (
+                in_g_dict["room_group_id"]
+                if in_g_dict["room_pref_mode"] == "paired" and in_g_dict["room_group_id"]
+                else ""
+            )
+            check_grp_ids = {
+                om["room_group_id"]
+                for om in occ_meta.values()
+                if om.get("mode") == "paired" and om.get("room_group_id")
+            }
+            if in_paired_gid:
+                check_grp_ids.add(in_paired_gid)
+            group_members_map: dict[str, list[dict[str, str]]] = {}
+            if check_grp_ids:
+                g_ph = ",".join("?" for _ in check_grp_ids)
+                for mr in conn.execute(
+                    f"SELECT guest_id, name, room_group_id FROM guests WHERE status = 'active' AND attendance_status != 'cancelled' AND room_pref_mode = 'paired' AND room_group_id IN ({g_ph})",
+                    tuple(check_grp_ids),
+                ).fetchall():
+                    group_members_map.setdefault(str(mr["room_group_id"]), []).append(
+                        {"guest_id": str(mr["guest_id"]), "name": str(mr["name"] or mr["guest_id"])}
+                    )
             rm_dict = dict(rm)
+            rm_label_cap = rm["room_no"] or target_room_id
             for d in _iter_iso_dates(new_ci, new_co):
                 day_stays = [s for s in tgt_stays if s["check_in"] <= d < s["check_out"]]
                 for s_occ in day_stays:
                     om = occ_meta.get(s_occ["guest_id"]) or {}
                     if om.get("mode") == "solo":
-                        raise ValueError(f"房间 {rm['room_no'] or target_room_id} 在 {d} 已被「{om.get('name') or s_occ['guest_id']}」设为单住独享，无法拼入其他人")
+                        raise ValueError(f"房间 {rm_label_cap} 在 {d} 已被「{om.get('name') or s_occ['guest_id']}」设为单住独享，无法拼入其他人")
                 if in_solo and (day_stays or ph_cnt > 0):
-                    raise ValueError(f"「{in_name}」已设为必须单住，无法排入 {d} 已有占用的房间 {rm['room_no'] or target_room_id}")
+                    raise ValueError(f"「{in_name}」已设为必须单住，无法排入 {d} 已有占用的房间 {rm_label_cap}")
+                for s_occ in day_stays:
+                    om = occ_meta.get(s_occ["guest_id"]) or {}
+                    occ_paired_gid = (
+                        om.get("room_group_id", "")
+                        if om.get("mode") == "paired" and om.get("room_group_id")
+                        else ""
+                    )
+                    if occ_paired_gid and in_paired_gid != occ_paired_gid:
+                        partners = [
+                            m["name"]
+                            for m in group_members_map.get(occ_paired_gid, [])
+                            if m["guest_id"] != s_occ["guest_id"]
+                        ]
+                        p_lbl = f"（已绑定与 {'、'.join(partners)} 同住）" if partners else "（已绑定同住组）"
+                        raise ValueError(
+                            f"房间 {rm_label_cap} 在 {d} 晚已有同住成员「{om.get('name') or s_occ['guest_id']}」{p_lbl}，"
+                            f"无法拼入非同组人员「{in_name}」，请先调房或解除绑定"
+                        )
+                    if in_paired_gid and occ_paired_gid != in_paired_gid:
+                        partners = [
+                            m["name"]
+                            for m in group_members_map.get(in_paired_gid, [])
+                            if m["guest_id"] != guest_id
+                        ]
+                        p_lbl = f"与「{'、'.join(partners)}」" if partners else "同住组"
+                        raise ValueError(
+                            f"「{in_name}」已绑定{p_lbl}同住，无法拼入 {d} 晚已有非同组人员「{om.get('name') or s_occ['guest_id']}」的房间 {rm_label_cap}，"
+                            f"请先将对方移出或解除绑定"
+                        )
                 day_guest_rows = [in_g_dict] + [occ_meta.get(s_occ["guest_id"], {}) for s_occ in day_stays]
                 eff_cap = _effective_room_capacity(rm_dict, day_guest_rows)
                 occ = len(day_stays) + ph_cnt
@@ -7267,7 +7441,69 @@ class LogisticsStore:
                         )
                     for og in old_groups:
                         _dissolve_if_singleton(og)
-                    return {"status": "ok", "mode": "paired", "room_group_id": new_grp_id, "guest_ids": members, "room_type_pref": eff_pref}
+                    warnings: list[str] = []
+                    m_ph = ",".join("?" for _ in members)
+                    m_set = set(members)
+                    m_name_map = {
+                        str(r["guest_id"]): str(r["name"] or r["guest_id"])
+                        for r in conn.execute(f"SELECT guest_id, name FROM guests WHERE guest_id IN ({m_ph})", tuple(members)).fetchall()
+                    }
+                    m_stays = [
+                        dict(r)
+                        for r in conn.execute(
+                            f"""
+                            SELECT s.stay_id, s.guest_id, s.room_id, s.check_in, s.check_out,
+                                   rm.hotel_name, rm.room_no
+                            FROM room_stays s
+                            JOIN rooms rm ON rm.room_id = s.room_id
+                            WHERE s.status != 'cancelled' AND s.guest_id IN ({m_ph})
+                            """,
+                            tuple(members),
+                        ).fetchall()
+                    ]
+                    seen_out_warn: set[tuple[str, str]] = set()
+                    for st_m in m_stays:
+                        other_rows = conn.execute(
+                            """
+                            SELECT s.guest_id, g.name
+                            FROM room_stays s
+                            LEFT JOIN guests g ON g.guest_id = s.guest_id
+                            WHERE s.room_id = ? AND s.status != 'cancelled'
+                              AND s.guest_id NOT IN ({m_ph})
+                              AND s.check_in < ? AND s.check_out > ?
+                            """.format(m_ph=m_ph),
+                            (st_m["room_id"], *members, st_m["check_out"], st_m["check_in"]),
+                        ).fetchall()
+                        if other_rows:
+                            wkey = (st_m["guest_id"], st_m["room_id"])
+                            if wkey in seen_out_warn:
+                                continue
+                            seen_out_warn.add(wkey)
+                            out_names = sorted({str(orow["name"] or orow["guest_id"]) for orow in other_rows})
+                            rno_lbl = f"{st_m.get('hotel_name') or ''} {st_m.get('room_no') or st_m['room_id']}".strip()
+                            warnings.append(
+                                f"「{m_name_map.get(st_m['guest_id'], st_m['guest_id'])}」目前在 {rno_lbl}"
+                                f"（{str(st_m['check_in'])[5:]}~{str(st_m['check_out'])[5:]}）仍与非同住人「{'、'.join(out_names)}」同住，请及时调整房间"
+                            )
+                    split_labels: set[str] = set()
+                    for i_a in range(len(m_stays)):
+                        for i_b in range(i_a + 1, len(m_stays)):
+                            sa, sb = m_stays[i_a], m_stays[i_b]
+                            if sa["guest_id"] == sb["guest_id"] or sa["room_id"] == sb["room_id"]:
+                                continue
+                            if sa["check_in"] < sb["check_out"] and sa["check_out"] > sb["check_in"]:
+                                split_labels.add(f"{m_name_map.get(sa['guest_id'], sa['guest_id'])}在{sa.get('room_no') or sa['room_id']}")
+                                split_labels.add(f"{m_name_map.get(sb['guest_id'], sb['guest_id'])}在{sb.get('room_no') or sb['room_id']}")
+                    if split_labels:
+                        warnings.append(f"同住成员当前分居不同房间（{'、'.join(sorted(split_labels))}），请及时合并至同一房间")
+                    return {
+                        "status": "ok",
+                        "mode": "paired",
+                        "room_group_id": new_grp_id,
+                        "guest_ids": members,
+                        "room_type_pref": eff_pref,
+                        "warnings": warnings,
+                    }
 
                 # Mode omitted -> only update room_type_pref (propagated to whole group if member is paired)
                 if has_type_pref:
