@@ -343,6 +343,53 @@ def business_routes(bridge: Any) -> list[Route]:
         )
         return json_resp(bridge, {"ok": True, "request": updated}, status=200)
 
+
+    async def collab_unread_summary(request: Request):
+        sess = resolve_session(bridge, request)
+        if not sess["authenticated"]:
+            return json_resp(bridge, {"error": "请先登录"}, status=HTTPStatus.UNAUTHORIZED)
+        acc = sess.get("account") or {}
+        is_adm = _business_admin_session(sess)
+        tasks = bridge.storage.list_tasks()
+        allowed = set(acc.get("allowed_projects") or [])
+        svc = BusinessService(bridge.storage)
+        summary: dict[str, dict[str, int]] = {}
+        for t in tasks:
+            pid = str(t.get("id") or "")
+            if not pid:
+                continue
+            if not is_adm and pid not in allowed:
+                continue
+            latest_ts = 0
+            pending_cnt = 0
+            try:
+                plans = svc.feed(pid, account=acc, is_admin=is_adm)
+                for p in plans:
+                    ts = int(p.get("created_at") or 0)
+                    if ts > latest_ts:
+                        latest_ts = ts
+                    st = str(p.get("status") or "")
+                    fups = p.get("followups") or {}
+                    has_pending_fu = st == "applied" and bool(fups) and any(
+                        v not in {"completed", "acknowledged"} for v in fups.values()
+                    )
+                    if st == "pending" or has_pending_fu:
+                        pending_cnt += 1
+            except Exception:
+                pass
+            if bridge._chat_store is not None and not acc.get("allowed_hotels"):
+                try:
+                    for r in bridge._chat_store.list_change_requests(pid):
+                        ts = int(r.get("created_at") or 0)
+                        if ts > latest_ts:
+                            latest_ts = ts
+                        if str(r.get("status") or "") in {"pending", "needs_followup"}:
+                            pending_cnt += 1
+                except Exception:
+                    pass
+            summary[pid] = {"latest_ts": latest_ts, "pending_count": pending_cnt}
+        return json_resp(bridge, {"ok": True, "projects": summary}, status=200)
+
     return [
         Route("/api/business/capabilities", business_capabilities, methods=["GET"]),
         Route("/api/business/plan/preview", business_plan_preview, methods=["GET"]),
@@ -357,6 +404,7 @@ def business_routes(bridge: Any) -> list[Route]:
         Route("/api/master/guest/remove", business_plan_action, methods=["POST"]),
         Route("/api/master/guest/upsert", business_plan_action, methods=["POST"]),
         Route("/api/collab/requests", collab_list, methods=["GET"]),
+        Route("/api/collab/unread_summary", collab_unread_summary, methods=["GET"]),
         Route("/api/collab/requests", collab_create, methods=["POST"]),
         Route("/api/collab/admin_approve_all", collab_admin_approve_all, methods=["POST"]),
         Route("/api/collab/requests/decide", collab_decide, methods=["POST"]),

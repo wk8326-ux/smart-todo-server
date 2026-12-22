@@ -683,6 +683,18 @@ export async function listCollabRequests(projectId: string): Promise<{ ok: boole
   return fetchJson(`/api/collab/requests?project_id=${encodeURIComponent(projectId)}`);
 }
 
+export interface CollabUnreadProjectSummary {
+  latest_ts: number;
+  pending_count: number;
+}
+
+export async function getCollabUnreadSummary(): Promise<{
+  ok: boolean;
+  projects: Record<string, CollabUnreadProjectSummary>;
+}> {
+  return fetchJson('/api/collab/unread_summary');
+}
+
 export async function createCollabRequest(payload: {
   project_id: string;
   target_entity: string;
@@ -1046,6 +1058,7 @@ export interface AiUsageResponse {
 
 export interface PlanPreviewDiffChange {
   field: string;
+  field_label?: string;
   before?: unknown;
   after?: unknown;
   is_overwrite?: boolean;

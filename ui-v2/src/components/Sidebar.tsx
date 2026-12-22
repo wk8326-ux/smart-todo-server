@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Archive,
   ArrowUpRight,
@@ -27,6 +28,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import type { AuthSession, ChatThread, ProjectItem } from '../lib/api';
+import { getCollabUnreadSummary } from '../lib/api';
 import type { ProjectSubPage } from './DashboardView';
 import { cn, formatRelativeDate } from '../lib/utils';
 import {
@@ -97,6 +99,17 @@ const PROJECT_PAGES: Array<{ id: ProjectSubPage; label: string; icon: React.Reac
   { id: 'meals', label: '餐食排桌', icon: <Utensils className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
   { id: 'collab', label: '协同变更', icon: <GitPullRequest className="h-3.5 w-3.5 shrink-0 opacity-75" /> },
 ];
+
+const COLLAB_SEEN_MAP_KEY = 'zywoo_v2_collab_seen_map';
+
+function loadCollabSeenMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(COLLAB_SEEN_MAP_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadExpandedProjects(): Record<string, boolean> {
   try {
@@ -207,6 +220,27 @@ export function Sidebar({
 
   const displayName =
     session.account?.display_name || session.account?.username || (session.is_admin ? '管理员' : '协作者');
+  const [collabSeenMap, setCollabSeenMap] = React.useState<Record<string, number>>(loadCollabSeenMap);
+
+  React.useEffect(() => {
+    const onSeen = () => setCollabSeenMap(loadCollabSeenMap());
+    window.addEventListener('zywoo-collab-seen', onSeen);
+    window.addEventListener('storage', onSeen);
+    return () => {
+      window.removeEventListener('zywoo-collab-seen', onSeen);
+      window.removeEventListener('storage', onSeen);
+    };
+  }, []);
+
+  const collabUnreadQuery = useQuery({
+    queryKey: ['collab-unread-summary', session?.account?.id || 'admin'],
+    queryFn: () => getCollabUnreadSummary(),
+    enabled: Boolean(session?.authenticated),
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+  });
+  const collabUnreadProjects = collabUnreadQuery.data?.projects || {};
+
   const avatarLetter = displayName.trim().slice(0, 1).toUpperCase() || 'Z';
 
   const renderThreadRow = (t: ChatThread, indent = false) => {
@@ -410,7 +444,19 @@ export function Sidebar({
                               )}
                             >
                               {pg.icon}
-                              <span className="truncate">{pg.label}</span>
+                              <span className="truncate flex-1">{pg.label}</span>
+                              {pg.id === 'collab' &&
+                                !isPgActive &&
+                                Number(collabUnreadProjects[proj.id]?.latest_ts || 0) >
+                                  Number(collabSeenMap[proj.id] || 0) && (
+                                  <span
+                                    title="有新的协同变更未查看"
+                                    className="relative flex h-2 w-2 shrink-0"
+                                  >
+                                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                                    <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
+                                  </span>
+                                )}
                             </button>
                           );
                         })}

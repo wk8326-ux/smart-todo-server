@@ -46,6 +46,80 @@ function fmtCollabTime(val?: number | string): string {
   return formatShortTime(val);
 }
 
+const COLLAB_SEEN_MAP_KEY = 'zywoo_v2_collab_seen_map';
+
+const FIELD_LABELS_ZH: Record<string, string> = {
+  name: '姓名',
+  dept: '部门',
+  gender: '性别',
+  mobile: '手机号',
+  id_card: '身份证号',
+  is_staff: '工作人员',
+  self_travel: '行程自理',
+  source_note: '来源备注',
+  diet_note: '饮食备注',
+  attendance_status: '参会状态',
+  role: '角色/职务',
+  note: '备注',
+  assigned_hotel_id: '分配酒店',
+  arr_date: '去程日期',
+  arr_flight: '去程航班/车次',
+  arr_time: '去程时刻',
+  arr_route: '去程航线',
+  dep_date: '返程日期',
+  dep_flight: '返程航班/车次',
+  dep_time: '返程时刻',
+  dep_route: '返程航线',
+  room_pref_mode: '住宿偏好',
+  room_type_pref: '房型偏好',
+  room_no: '房号',
+  room_type: '房型',
+};
+
+function labelForField(field?: string, fieldLabel?: string): string {
+  if (fieldLabel && fieldLabel.trim()) return fieldLabel.trim();
+  const k = String(field || '').trim();
+  return FIELD_LABELS_ZH[k] || k;
+}
+
+function formatDiffVal(val: unknown, isBefore: boolean): string {
+  if (val === null || val === undefined || val === '') {
+    return isBefore ? '（空）' : '（已清空）';
+  }
+  if (typeof val === 'boolean') return val ? '是' : '否';
+  if (Array.isArray(val)) {
+    if (val.length === 0) return isBefore ? '（空）' : '（已清空）';
+    return val.map((x) => formatDiffVal(x, isBefore)).join('；');
+  }
+  if (typeof val === 'object') {
+    const o = val as Record<string, unknown>;
+    const parts = [
+      o.hotel ? String(o.hotel) : '',
+      o.room ? String(o.room) : '',
+      o.check_in || o.check_out ? `${String(o.check_in || '')}~${String(o.check_out || '')}` : '',
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' ') : JSON.stringify(val);
+  }
+  return String(val);
+}
+
+function markCollabProjectSeen(projectId: string, latestTs: number) {
+  if (!projectId) return;
+  try {
+    const raw = localStorage.getItem(COLLAB_SEEN_MAP_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const prev = Number(map[projectId] || 0);
+    const next = Math.max(prev, latestTs || 0, Math.floor(Date.now() / 1000));
+    if (next !== prev) {
+      map[projectId] = next;
+      localStorage.setItem(COLLAB_SEEN_MAP_KEY, JSON.stringify(map));
+      window.dispatchEvent(new Event('zywoo-collab-seen'));
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function CollabView({
   projectId,
   session,
@@ -142,6 +216,12 @@ export function CollabView({
     queryFn: () => listCollabRequests(projectId),
     staleTime: 12_000,
   });
+
+  React.useEffect(() => {
+    const list = reqQuery.data?.requests || [];
+    const maxTs = list.reduce((acc, r) => Math.max(acc, Number(r.created_at || 0)), 0);
+    markCollabProjectSeen(projectId, maxTs);
+  }, [projectId, reqQuery.data]);
 
   const hasPendingFollowup = (r: CollabRequestItem): boolean => {
     if (r.status !== 'applied') return false;
@@ -298,7 +378,7 @@ export function CollabView({
         </div>
 
         {item.summary && (
-          <p className="text-[13px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+          <p className="line-clamp-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)] break-words" title={item.summary}>
             {item.summary}
           </p>
         )}
@@ -406,7 +486,11 @@ export function CollabView({
                                     : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]',
                                 )}
                               >
-                                {ch.field}: {ch.before ? `${String(ch.before)} → ` : ''}{String(ch.after ?? '')}
+                                <span className="font-medium opacity-85">{labelForField(ch.field, ch.field_label)}</span>
+                                <span>：</span>
+                                <span className="opacity-75">{formatDiffVal(ch.before, true)}</span>
+                                <span className="mx-0.5 opacity-60">→</span>
+                                <span className="font-medium">{formatDiffVal(ch.after, false)}</span>
                               </span>
                             ))}
                           </div>

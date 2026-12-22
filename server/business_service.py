@@ -30,6 +30,184 @@ def _guest_row_hash(row: dict | None) -> str:
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
 
 
+
+_FIELD_LABELS_ZH: dict[str, str] = {
+    'name': '姓名',
+    'dept': '部门',
+    'gender': '性别',
+    'mobile': '手机号',
+    'id_card': '身份证号',
+    'is_staff': '工作人员',
+    'self_travel': '行程自理',
+    'source_note': '来源备注',
+    'diet_note': '饮食备注',
+    'attendance_status': '参会状态',
+    'role': '角色/职务',
+    'note': '备注',
+    'assigned_hotel_id': '分配酒店',
+    'arr_date': '去程日期',
+    'arr_flight': '去程航班/车次',
+    'arr_time': '去程时刻',
+    'arr_route': '去程航线',
+    'dep_date': '返程日期',
+    'dep_flight': '返程航班/车次',
+    'dep_time': '返程时刻',
+    'dep_route': '返程航线',
+    'room_pref_mode': '住宿偏好',
+    'room_type_pref': '房型偏好',
+    'room_no': '房号',
+    'room_type': '房型',
+}
+
+
+def _field_label_zh(field: str) -> str:
+    f = str(field or '').strip()
+    return _FIELD_LABELS_ZH.get(f, f)
+
+
+def _fmt_val_zh(val: Any, *, is_before: bool = False) -> str:
+    if val is None or val == '':
+        return '（空）' if is_before else '（已清空）'
+    if isinstance(val, bool):
+        return '是' if val else '否'
+    if isinstance(val, dict):
+        parts = []
+        if val.get('hotel'):
+            parts.append(str(val['hotel']))
+        if val.get('room'):
+            parts.append(str(val['room']))
+        if val.get('check_in') or val.get('check_out'):
+            parts.append(f"{val.get('check_in', '')}~{val.get('check_out', '')}")
+        return ' '.join(parts) if parts else json.dumps(val, ensure_ascii=False)
+    if isinstance(val, list):
+        if not val:
+            return '（空）' if is_before else '（已清空）'
+        return '；'.join(_fmt_val_zh(x, is_before=is_before) for x in val[:3])
+    return str(val)
+
+
+def _humanize_plan_feed(p: dict[str, Any]) -> tuple[str, str]:
+    """Generate human-readable (title, summary) for a business_plan in collab feed."""
+    kind = str(p.get('kind') or '')
+    diffs = p.get('diffs') if isinstance(p.get('diffs'), list) else []
+    n = len(diffs)
+    reasons = [str(r).strip() for r in (p.get('review_reasons') or []) if str(r).strip()]
+
+    names = [str(d.get('name') or '').strip() for d in diffs if isinstance(d, dict) and str(d.get('name') or '').strip()]
+    if len(names) == 0:
+        who = f'{n} 项'
+    elif len(names) <= 2:
+        who = '、'.join(names)
+    else:
+        who = f"{'、'.join(names[:2])} 等 {len(names)} 人"
+
+    if kind == 'master_remove':
+        title = f"移出人员：{who}" if names else f"移出 {n} 位人员"
+        summary = '；'.join(reasons) if reasons else f"已从人员总表移出 {who}，并同步清理关联的住宿与接送安排"
+        return title, summary
+
+    if kind == 'room_number_sync':
+        pm = p.get('preview_meta') or {}
+        mrows = pm.get('mapping_rows') if isinstance(pm.get('mapping_rows'), list) else []
+        if mrows:
+            preview_bits = []
+            for mr in mrows[:2]:
+                act = str(mr.get('action') or '')
+                fr = str(mr.get('from_room_no') or '')
+                to = str(mr.get('to_room_no') or '')
+                occ = mr.get('occupants') or []
+                occ_lbl = str(occ[0]).split('(')[0] if occ else ''
+                if fr and to and fr != to:
+                    preview_bits.append(f"{occ_lbl + ' ' if occ_lbl else ''}{fr}→{to}")
+                elif to:
+                    preview_bits.append(f"{occ_lbl + ' ' if occ_lbl else ''}{act}{to}")
+            suffix = f" 等 {len(mrows)} 项" if len(mrows) > 2 else ''
+            title = f"房号/落位同步：{'、'.join(preview_bits)}{suffix}" if preview_bits else f"房号/落位同步（{len(mrows)} 项）"
+            summary = '；'.join(reasons) if reasons else '；'.join(preview_bits) + (f"（共 {len(mrows)} 项）" if len(mrows) > 2 else '')
+            return title, summary or '已完成房号与住客落位同步'
+        title = f"房号/落位同步（{n} 项）"
+        summary = '；'.join(reasons) if reasons else '已完成房号与住客落位同步'
+        return title, summary
+
+    if kind == 'room_assign':
+        title = f"调整住宿：{who}" if names else f"调整 {n} 项住宿安排"
+        summary = '；'.join(reasons) if reasons else f"已更新 {who} 的住宿房间排期"
+        return title, summary
+
+    if kind == 'transfer_action':
+        title = '更新接送排车方案'
+        summary = '；'.join(reasons) if reasons else '接送机/站排车安排已更新'
+        return title, summary
+
+    if kind == 'meal_update':
+        title = f"调整餐食排桌（{n} 项）"
+        summary = '；'.join(reasons) if reasons else '餐食桌次安排已更新'
+        return title, summary
+
+    # Default: master_upsert
+    all_new = bool(diffs) and all(isinstance(d, dict) and d.get('is_new') for d in diffs)
+    if all_new:
+        title = f"新增人员：{who}"
+        summary = '；'.join(reasons) if reasons else f"向人员总表新增 {who}，请各下游板块关注并安排"
+        return title, summary
+
+    all_fields: list[str] = []
+    for d in diffs:
+        if not isinstance(d, dict):
+            continue
+        for ch in (d.get('changes') or []):
+            if isinstance(ch, dict):
+                fn = str(ch.get('field') or '').strip()
+                if fn and fn not in all_fields:
+                    all_fields.append(fn)
+
+    arr_set = {'arr_date', 'arr_flight', 'arr_time', 'arr_route'}
+    dep_set = {'dep_date', 'dep_flight', 'dep_time', 'dep_route'}
+    ticket_set = {'去程出票', '去程实际航班', '去程票号', '返程出票', '返程实际航班', '返程票号'}
+    fset = set(all_fields)
+    cats: list[str] = []
+    if (fset & arr_set) and (fset & dep_set):
+        cats.append('往返行程')
+    elif fset & arr_set:
+        cats.append('去程行程')
+    elif fset & dep_set:
+        cats.append('返程行程')
+    if fset & ticket_set:
+        cats.append('票务信息')
+    other_fields = [f for f in all_fields if f not in (arr_set | dep_set | ticket_set)]
+    if other_fields:
+        if not cats:
+            cats.append('、'.join(_field_label_zh(f) for f in other_fields[:2]))
+        elif len(cats) == 1:
+            cats.append(_field_label_zh(other_fields[0]))
+
+    cat_str = '、'.join(cats[:2]) if cats else '人员信息'
+    title = f"更新 {who} {cat_str}"
+
+    if reasons:
+        summary = '；'.join(reasons)
+    else:
+        brief_parts: list[str] = []
+        for d in diffs[:2]:
+            if not isinstance(d, dict):
+                continue
+            dname = str(d.get('name') or '').strip()
+            chs = [c for c in (d.get('changes') or []) if isinstance(c, dict)]
+            if not chs:
+                continue
+            c0 = chs[0]
+            flbl = _field_label_zh(str(c0.get('field') or ''))
+            b_txt = _fmt_val_zh(c0.get('before'), is_before=True)
+            a_txt = _fmt_val_zh(c0.get('after'), is_before=False)
+            extra_cnt = f" 等 {len(chs)} 项" if len(chs) > 1 else ''
+            brief_parts.append(f"{dname}：{flbl} {b_txt}→{a_txt}{extra_cnt}")
+        if brief_parts:
+            summary = '；'.join(brief_parts) + (f"（共 {n} 人）" if n > 2 else '')
+        else:
+            summary = f"已更新 {who} 的 {cat_str}"
+    return title, summary
+
+
 class BusinessService:
     def __init__(self, storage: Any):
         self.storage = storage
@@ -884,8 +1062,8 @@ class BusinessService:
                 'module_details': m_details,
                 'assigned_modules': assigned_mods,
                 'module_owners': mod_owners,
-                'target_entity': f"{len(p['diffs'])} 项业务变更",
-                'summary': '；'.join(p['review_reasons']) or '数据已同步',
+                'target_entity': _humanize_plan_feed(p)[0],
+                'summary': _humanize_plan_feed(p)[1],
                 'can_review': can_review,
                 'can_execute': not p['issues'],
                 'approvals': [
@@ -1012,7 +1190,20 @@ class BusinessService:
                 'total': len(diffs),
                 'overwrite_count': sum(1 for d in diffs if isinstance(d, dict) and d.get('has_overwrite')),
                 'can_rollback': bool(plan.get('undo_snapshot')) and plan.get('status') == 'applied',
-                'items': diffs[:30],
+                'items': [
+                    {
+                        **d,
+                        'changes': [
+                            {**ch, 'field_label': _field_label_zh(str(ch.get('field') or ''))}
+                            if isinstance(ch, dict)
+                            else ch
+                            for ch in (d.get('changes') or [])
+                        ],
+                    }
+                    if isinstance(d, dict)
+                    else d
+                    for d in diffs[:30]
+                ],
                 'truncated': len(diffs) > 30,
             }
 
