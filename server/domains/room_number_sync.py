@@ -1306,23 +1306,96 @@ def execute_room_number_sync(
             to_delete = [st_row for st_row in before_stays if st_row["stay_id"] in rep_set]
         else:
             to_delete = before_stays
+        carried_ci: list[str] = []
         for st_row in to_delete:
             touched_rids.add(st_row["room_id"])
+            try:
+                old_ci = json.loads(st_row.get("checked_in_days_json") or "[]")
+                if isinstance(old_ci, list):
+                    carried_ci.extend(str(x) for x in old_ci)
+            except Exception:
+                pass
             conn.execute("DELETE FROM room_stays WHERE stay_id = ?", (st_row["stay_id"],))
 
-        store._move_guest_stay_from_day(
-            conn,
-            gid,
-            target_rid,
-            "",
-            d["check_in"],
-            d["check_out"],
-            set(),
-            now,
-            check_cap=True,
-            check_lock=False,
-        )
-        conn.execute("UPDATE guests SET assigned_hotel_id = ?, updated_at = ? WHERE guest_id = ?", (hid, now, gid))
+        remaining_stays = conn.execute(
+            "SELECT stay_id, room_id, check_in, check_out FROM room_stays WHERE guest_id = ? AND status != 'cancelled'",
+            (gid,),
+        ).fetchall()
+        if remaining_stays:
+            # Preserve untouched segments: validate capacity & solo on target_rid and insert exact replacement stay
+            new_ci, new_co = d["check_in"], d["check_out"]
+            rm_tgt = conn.execute("SELECT * FROM rooms WHERE room_id = ?", (target_rid,)).fetchone()
+            if not rm_tgt:
+                raise ValueError(f"目标房间 {target_rid} 不存在")
+            rm_tgt_dict = dict(rm_tgt)
+            ph_cnt = sum(1 for sl in _normalize_slots(rm_tgt_dict.get("slots_json") or "[]") if sl["type"] == "placeholder")
+            tgt_stays = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM room_stays WHERE room_id = ? AND guest_id != ? AND status != 'cancelled'",
+                    (target_rid, gid),
+                ).fetchall()
+            ]
+            in_g_dict = {
+                "name": str(g_row["name"] or gid),
+                "room_pref_mode": str(g_row["room_pref_mode"] or "").strip(),
+                "room_group_id": str(g_row["room_group_id"] or "").strip(),
+            }
+            occ_gids = {st["guest_id"] for st in tgt_stays}
+            occ_meta: dict[str, dict[str, str]] = {}
+            if occ_gids:
+                ph_q = ",".join("?" for _ in occ_gids)
+                for gr in conn.execute(
+                    f"SELECT guest_id, name, room_pref_mode, room_group_id FROM guests WHERE guest_id IN ({ph_q})",
+                    tuple(occ_gids),
+                ).fetchall():
+                    occ_meta[gr["guest_id"]] = {
+                        "name": str(gr["name"] or gr["guest_id"]),
+                        "room_pref_mode": str(gr["room_pref_mode"] or "").strip(),
+                        "room_group_id": str(gr["room_group_id"] or "").strip(),
+                    }
+            for day_s in _iter_iso_dates(new_ci, new_co):
+                day_stays = [st for st in tgt_stays if st["check_in"] <= day_s < st["check_out"]]
+                if in_g_dict["room_pref_mode"] == "solo" and (day_stays or ph_cnt > 0):
+                    raise ValueError(f"「{in_g_dict['name']}」已设为必须单住，无法排入 {day_s} 已有占用的房间 {rm_tgt_dict.get('room_no') or target_rid}")
+                for st_occ in day_stays:
+                    om = occ_meta.get(st_occ["guest_id"]) or {}
+                    if om.get("room_pref_mode") == "solo":
+                        raise ValueError(f"房间 {rm_tgt_dict.get('room_no') or target_rid} 在 {day_s} 已被「{om.get('name') or st_occ['guest_id']}」设为单住独享")
+                day_rows = [in_g_dict] + [occ_meta.get(st_occ["guest_id"], {}) for st_occ in day_stays]
+                eff_cap = _effective_room_capacity(rm_tgt_dict, day_rows)
+                if len(day_stays) + ph_cnt >= eff_cap:
+                    raise ValueError(f"房间 {rm_tgt_dict.get('room_no') or target_rid} 在 {day_s} 晚已满（{len(day_stays) + ph_cnt}/{eff_cap}）")
+            ci_sorted = sorted(set(x for x in carried_ci if new_ci <= x < new_co))
+            new_sid = f"stay_{target_rid}_{gid}_{uuid.uuid4().hex[:6]}"
+            conn.execute(
+                "INSERT INTO room_stays(stay_id, guest_id, room_id, check_in, check_out, checked_in_days_json, status, switched_from, switched_to, note, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', ?)",
+                (
+                    new_sid,
+                    gid,
+                    target_rid,
+                    new_ci,
+                    new_co,
+                    json.dumps(ci_sorted, ensure_ascii=False),
+                    "checked_in" if ci_sorted else "assigned",
+                    now,
+                ),
+            )
+        else:
+            store._move_guest_stay_from_day(
+                conn,
+                gid,
+                target_rid,
+                "",
+                d["check_in"],
+                d["check_out"],
+                set(),
+                now,
+                check_cap=True,
+                check_lock=False,
+            )
+            conn.execute("UPDATE guests SET assigned_hotel_id = ?, updated_at = ? WHERE guest_id = ?", (hid, now, gid))
         if was_locked:
             conn.execute("UPDATE rooms SET locked = 1, updated_at = ? WHERE room_id = ?", (now, target_rid))
         for trid in touched_rids:
