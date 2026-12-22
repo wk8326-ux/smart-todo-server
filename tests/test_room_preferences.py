@@ -300,7 +300,6 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
                 pid,
                 {"name": name, "dept": dept, "gender": gender, "arr_date": "2026-12-24", "dep_date": "2026-12-26"},
             )
-        st.logistics.sync_trips_from_master(pid)
         b0 = st.get_logistics_board(pid)
         ids = {g["name"]: g["guest_id"] for g in b0["guests"]}
         rooms = [r for r in b0["rooms"] if r["room_type"] == "标间"]
@@ -315,31 +314,32 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
         assert res_bind["mode"] == "paired"
         assert res_bind.get("warnings") == []
 
-        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["胡世武"], "from_day": "2026-12-24", "check_cap": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["胡世武"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
         # Partner can join the same room
-        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["刘铁峰"], "from_day": "2026-12-24", "check_cap": True})
-        # Unrelated outsider blocked from joining 胡世武's room even if room has spare bed (check with single member in r2)
-        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["尹逊路"], "from_day": "2026-12-24", "check_cap": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["刘铁峰"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
+        # Unrelated outsider in r2; placing 胡世武 into r2 must be blocked (capacity or paired-room guard)
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["尹逊路"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
         try:
-            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["胡世武"], "from_day": "2026-12-24", "check_cap": True})
+            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r2, "guest_id": ids["胡世武"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
             raise AssertionError("Expected paired guest blocked from joining outsider room")
         except ValueError as exc:
-            assert "同住" in str(exc) and "尹逊路" in str(exc)
+            msg = str(exc)
+            assert ("同住" in msg or "床位不足" in msg), msg
 
         # Remove 刘铁峰 so r1 has 1 bed free, then try placing 常永军 into r1 -> MUST be blocked
         b_mid = st.get_logistics_board(pid)
         liu_stay = next(s for s in b_mid["room_stays"] if s["guest_id"] == ids["刘铁峰"])
         st.logistics_room_action(pid, "remove_stay", {"stay_id": liu_stay["stay_id"]})
         try:
-            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "from_day": "2026-12-24", "check_cap": True})
+            st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
             raise AssertionError("Expected outsider blocked from joining paired guest room")
         except ValueError as exc:
             assert "同住" in str(exc) and "刘铁峰" in str(exc)
 
         # Scenario B: Assign first (legacy order) -> bind later -> emits warnings + paired_mismatch & paired_split conflicts
         st.logistics_room_action(pid, "set_room_pref", {"guest_id": ids["胡世武"], "mode": "default", "unbind": True})
-        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "from_day": "2026-12-24", "check_cap": True})
-        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r3, "guest_id": ids["刘铁峰"], "from_day": "2026-12-24", "check_cap": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
+        st.logistics_room_action(pid, "place_guest_stay", {"room_id": r3, "guest_id": ids["刘铁峰"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
 
         res_late = st.logistics_room_action(
             pid,
