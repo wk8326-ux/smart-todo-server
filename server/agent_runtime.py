@@ -629,10 +629,7 @@ def stream_workdesk_agent(
     if model_override is None and not llm_cfg["configured"]:
         yield {"type": "not_configured", "model": llm_cfg["model"]}
         return
-    if cancel_event is not None:
-        deps.cancel_event = cancel_event
-    elif deps.cancel_event is None:
-        deps.cancel_event = threading.Event()
+    deps.cancel_event = cancel_event if cancel_event is not None else threading.Event()
     ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=512)
     finished = threading.Event()
 
