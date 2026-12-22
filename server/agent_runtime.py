@@ -36,7 +36,7 @@ os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 import httpx
 try:
     from pydantic import BaseModel, Field
-    from pydantic_ai import Agent, ModelRetry, RunContext
+    from pydantic_ai import Agent, BinaryContent, ModelRetry, RunContext
     from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.exceptions import UsageLimitExceeded
     from pydantic_ai.messages import (
@@ -59,6 +59,7 @@ try:
     AI_RUNTIME_AVAILABLE = True
 except ImportError:
     AI_RUNTIME_AVAILABLE = False
+    BinaryContent = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
