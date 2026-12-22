@@ -601,6 +601,8 @@ def register_write_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
           - `room_type`（可选，如 "标间"/"大床"/"套房"，用于同号异型消歧或建房）
           - `dept`（可选，重名消歧）
           - `extra_bed`（可选 bool，是否加床 +1）
+          - `stay_id` / `scope`（多段入住澄清后可指定具体 `stay_id` 仅迁该段，或 `scope="all"` 合并全期迁移）
+          - `create_if_missing`（跨酒店/跨房型目标房号不存在，经用户确认新建后传 `True`）
         - 护栏：若返回 `need_clarify`（重名带部门/未分店需选酒店）、`ambiguous`（同酒店同房号不同房型）或 `conflicts`（撞号/破坏单住或同住/大床未绑同住），请先向用户清晰呈现并确认，严禁猜改。
         """
         deps = ctx.deps

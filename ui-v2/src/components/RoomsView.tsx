@@ -2743,8 +2743,38 @@ export function RoomsView({
                     )}
                   </>
                 ) : (
-                  <div className="text-[11.5px] text-[var(--text-tertiary)]">
-                    支持从左侧待排池直接拖人进某房某天 · 拖入住条换房 · 拖左右边缘改晚数 · 点击拆段
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title={roomSortMode === 'room_no' ? '当前按房号排序（点击切换）' : '当前按到达入住时间排序（点击切换）'}
+                        >
+                          <ArrowUpDown className="h-3 w-3" />
+                          <span>排序</span>
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="min-w-[110px]">
+                        <DropdownMenuItem
+                          onSelect={() => updateRoomSortMode('room_no')}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span>房号</span>
+                          {roomSortMode === 'room_no' && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() => updateRoomSortMode('checkin')}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span>时间</span>
+                          {roomSortMode === 'checkin' && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <div className="text-[11.5px] text-[var(--text-tertiary)]">
+                      支持从左侧待排池直接拖人进某房某天 · 拖入住条换房 · 拖左右边缘改晚数 · 点击拆段
+                    </div>
                   </div>
                 )}
               </div>

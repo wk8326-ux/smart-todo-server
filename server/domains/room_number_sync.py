@@ -509,6 +509,29 @@ def plan_room_number_sync(
     # Track planned renames by room_id to merge roommates mapping to same target_room_no
     planned_renames_by_rid: dict[str, dict[str, Any]] = {}
     planned_target_claim: dict[tuple[str, str], str] = {}  # (hotel_id, room_no) -> room_id
+    virtual_stays_by_room: dict[str, list[dict[str, Any]]] = {
+        rid: [dict(st) for st in slist] for rid, slist in stays_by_room.items()
+    }
+    virtual_created_rooms: dict[tuple[str, str], dict[str, Any]] = {}
+    virtual_extra_bed: dict[str, int] = {}
+
+    def _apply_virtual_move(
+        moving_gid: str,
+        replaced_stay_ids: list[str],
+        target_rid: str,
+        ci_v: str,
+        co_v: str,
+        extra_bed_v: bool,
+    ) -> None:
+        if replaced_stay_ids:
+            rep_set = set(replaced_stay_ids)
+            for _rid, _slist in virtual_stays_by_room.items():
+                virtual_stays_by_room[_rid] = [x for x in _slist if x.get("stay_id") not in rep_set]
+        virtual_stays_by_room.setdefault(target_rid, []).append(
+            {"stay_id": f"__v_{moving_gid}_{target_rid}", "guest_id": moving_gid, "room_id": target_rid, "check_in": ci_v, "check_out": co_v}
+        )
+        if extra_bed_v:
+            virtual_extra_bed[target_rid] = virtual_extra_bed.get(target_rid, 0) + 1
 
     for idx, it, g_obj in resolved_items:
         target_no = _norm_room_no(it.get("target_room_no") or it.get("room_no"))
@@ -625,7 +648,7 @@ def plan_room_number_sync(
         ) -> list[str]:
             errs: list[str] = []
             trid = target_rm["room_id"]
-            t_stays = [s for s in (stays_by_room.get(trid) or []) if s["guest_id"] != moving_guest["guest_id"]]
+            t_stays = [s for s in (virtual_stays_by_room.get(trid) or []) if s["guest_id"] != moving_guest["guest_id"]]
             in_mode = str(moving_guest.get("room_pref_mode") or "").strip()
             in_grp = str(moving_guest.get("room_group_id") or "").strip()
             # Check paired split
@@ -639,8 +662,7 @@ def plan_room_number_sync(
                         errs.append(f"「{gname}」与「{pt['name']}」已绑定同住，单独迁入 {target_no} 会拆散同住组")
             # Check solo & capacity per day
             sim_rm = dict(target_rm)
-            if extra_bed_req:
-                sim_rm["extra_cap"] = int(sim_rm.get("extra_cap") or 0) + 1
+            sim_rm["extra_cap"] = int(sim_rm.get("extra_cap") or 0) + virtual_extra_bed.get(trid, 0) + (1 if extra_bed_req else 0)
             ph_cnt = sum(1 for sl in _normalize_slots(sim_rm.get("slots_json") or "[]") if sl["type"] == "placeholder")
             for d in _iter_iso_dates(move_ci, move_co):
                 day_occ = [s for s in t_stays if s["check_in"] <= d < s["check_out"]]
@@ -668,7 +690,71 @@ def plan_room_number_sync(
 
         # Case A: Guest already has a room stay
         if g_stays:
-            cur_st = g_stays[0]
+            stay_id_hint = str(it.get("stay_id") or "").strip()
+            from_no_hint = _norm_room_no(it.get("from_room_no"))
+            from_hotel_hint = str(it.get("from_hotel_name") or "").strip().lower()
+            ci_hint = str(it.get("check_in") or "").strip()
+            co_hint = str(it.get("check_out") or "").strip()
+            scope_hint = str(it.get("scope") or "").strip().lower()  # "all" | "segment" | ""
+            create_if_missing = bool(it.get("create_if_missing"))
+
+            matched_stays = list(g_stays)
+            if len(g_stays) > 1:
+                if stay_id_hint:
+                    matched_stays = [s for s in g_stays if s["stay_id"] == stay_id_hint]
+                else:
+                    narrowed = list(g_stays)
+                    if from_no_hint:
+                        narrowed = [
+                            s for s in narrowed
+                            if _norm_room_no((rooms_by_id.get(s["room_id"]) or {}).get("room_no")) == from_no_hint
+                        ]
+                    if from_hotel_hint:
+                        narrowed = [
+                            s for s in narrowed
+                            if from_hotel_hint in str((rooms_by_id.get(s["room_id"]) or {}).get("hotel_name") or "").lower()
+                        ]
+                    if ci_hint:
+                        narrowed = [s for s in narrowed if s["check_in"] <= ci_hint < s["check_out"] or s["check_in"] == ci_hint]
+                    elif co_hint:
+                        narrowed = [s for s in narrowed if s["check_out"] == co_hint]
+                    if narrowed and len(narrowed) < len(g_stays):
+                        matched_stays = narrowed
+
+                if len(matched_stays) != 1 and scope_hint != "all":
+                    need_clarify.append({
+                        "index": idx,
+                        "kind": "multi_segment_stay",
+                        "guest_id": gid,
+                        "guest_name": gname,
+                        "target_room_no": target_no,
+                        "message": f"「{gname}」存在 {len(g_stays)} 段住宿记录，请明确是要调整哪一段（其余段保持不变），还是合并全期迁入「{target_no}」",
+                        "segments": [
+                            {
+                                "stay_id": s["stay_id"],
+                                "hotel_name": str((rooms_by_id.get(s["room_id"]) or {}).get("hotel_name") or ""),
+                                "room_no": _norm_room_no((rooms_by_id.get(s["room_id"]) or {}).get("room_no")),
+                                "room_type": str((rooms_by_id.get(s["room_id"]) or {}).get("room_type") or ""),
+                                "check_in": s["check_in"],
+                                "check_out": s["check_out"],
+                            }
+                            for s in g_stays
+                        ],
+                    })
+                    continue
+
+            if scope_hint == "all" and len(g_stays) > 1:
+                cur_st = {
+                    "stay_id": g_stays[0]["stay_id"],
+                    "room_id": g_stays[0]["room_id"],
+                    "check_in": min(s["check_in"] for s in g_stays),
+                    "check_out": max(s["check_out"] for s in g_stays),
+                }
+                replace_stay_ids = [s["stay_id"] for s in g_stays]
+            else:
+                cur_st = matched_stays[0]
+                replace_stay_ids = [cur_st["stay_id"]]
+
             cur_rm = rooms_by_id.get(cur_st["room_id"])
             if not cur_rm:
                 unresolved.append({"index": idx, "guest_name": gname, "reason": "当前住宿关联房源缺失"})
@@ -677,12 +763,22 @@ def plan_room_number_sync(
             if allowed_hotels and cur_hid not in allowed_hotels:
                 conflicts.append({"index": idx, "guest_name": gname, "reason": f"无权操作酒店「{cur_rm.get('hotel_name')}」"})
                 continue
-            if _norm_room_no(cur_rm.get("room_no")) == target_no and not extra_bed:
+            cur_rtype = str(cur_rm.get("room_type") or "")
+            is_cross_type = bool(rtype_hint and (rtype_hint not in cur_rtype and cur_rtype not in rtype_hint))
+            if _norm_room_no(cur_rm.get("room_no")) == target_no and not extra_bed and not is_cross_type and not hotel_hint:
                 continue
 
             # Check if target_room_no already exists in target hotel
             tgt_hotel = _match_hotel(hotels_cfg, hotel_hint) if hotel_hint else hotel_by_id.get(cur_hid)
+            if hotel_hint and not tgt_hotel:
+                unresolved.append({"index": idx, "guest_name": gname, "reason": f"未找到酒店「{hotel_hint}」"})
+                continue
             tgt_hid = str((tgt_hotel or {}).get("id") or cur_hid)
+            tgt_hname = str((tgt_hotel or {}).get("name") or cur_rm.get("hotel_name") or tgt_hid)
+            if allowed_hotels and tgt_hid not in allowed_hotels:
+                conflicts.append({"index": idx, "guest_name": gname, "reason": f"无权操作酒店「{tgt_hname}」"})
+                continue
+
             existing_targets = [
                 r for r in all_rooms
                 if str(r.get("hotel_id") or "") == tgt_hid
@@ -690,9 +786,86 @@ def plan_room_number_sync(
                 and r["room_id"] != cur_rm["room_id"]
                 and (not rtype_hint or rtype_hint in str(r.get("room_type") or ""))
             ]
-
-            # Subcase A1: target_room_no does NOT exist (or is being renamed away in same batch) & same hotel -> in-place rename!
             non_swap_targets = [r for r in existing_targets if r["room_id"] not in candidate_rename_from_rids]
+
+            # Subcase A0: Cross-hotel or cross-room-type move where target_no does not exist yet
+            if (tgt_hid != cur_hid or is_cross_type) and not non_swap_targets:
+                hotel_rooms_tgt = [r for r in all_rooms if str(r.get("hotel_id") or "") == tgt_hid]
+                if create_if_missing:
+                    rt_meta = _pick_room_type_meta(tgt_hotel, hotel_rooms_tgt, rtype_hint, str(g_obj.get("room_type_pref") or ""))
+                    vkey = (tgt_hid, target_no)
+                    vrm = virtual_created_rooms.get(vkey)
+                    if not vrm:
+                        vrm = {
+                            "room_id": f"__new__{tgt_hid}__{target_no}",
+                            "hotel_id": tgt_hid,
+                            "hotel_name": tgt_hname,
+                            "room_no": target_no,
+                            "room_type": rt_meta["room_type"],
+                            "capacity": rt_meta["capacity"],
+                            "extra_cap": 0,
+                            "slots_json": "[]",
+                        }
+                        virtual_created_rooms[vkey] = vrm
+                    errs = _validate_move_into_room(vrm, g_obj, cur_st["check_in"], cur_st["check_out"], extra_bed)
+                    if errs:
+                        conflicts.append({"index": idx, "guest_name": gname, "target_room_no": target_no, "reason": "；".join(errs)})
+                        continue
+                    notes = [f"将在「{tgt_hname}」新建 {rt_meta['room_type']} {target_no} 并从 {cur_rm.get('hotel_name')} {cur_rm.get('room_no')}({cur_rtype}) 迁入"]
+                    if len(g_stays) > 1 and scope_hint != "all":
+                        notes.append(f"仅迁移 {cur_st['check_in'][5:]}~{cur_st['check_out'][5:]} 这一段，其余 {len(g_stays) - 1} 段住宿保持不变")
+                    raw_ops.append({
+                        "op_type": "create_and_assign",
+                        "guest_id": gid,
+                        "guest_name": gname,
+                        "from_room_no": f"{cur_rm.get('room_no')}({cur_rtype})",
+                        "to_room_no": target_no,
+                        "hotel_id": tgt_hid,
+                        "hotel_name": tgt_hname,
+                        "room_type_id": rt_meta["room_type_id"],
+                        "room_type": rt_meta["room_type"],
+                        "capacity": rt_meta["capacity"],
+                        "unit_price": rt_meta["unit_price"],
+                        "check_in": cur_st["check_in"],
+                        "check_out": cur_st["check_out"],
+                        "replace_stay_ids": replace_stay_ids,
+                        "occupants": [f"{gname}({cur_st['check_in'][5:]}~{cur_st['check_out'][5:]})"],
+                        "was_locked": False,
+                        "extra_bed": extra_bed,
+                        "notes": notes,
+                    })
+                    _apply_virtual_move(gid, replace_stay_ids, vrm["room_id"], cur_st["check_in"], cur_st["check_out"], extra_bed)
+                    continue
+                # Ask user: create new room OR rename an existing empty room of target type
+                empty_same_type = [
+                    {
+                        "room_id": r["room_id"],
+                        "room_no": _norm_room_no(r.get("room_no")),
+                        "room_type": str(r.get("room_type") or ""),
+                    }
+                    for r in hotel_rooms_tgt
+                    if (not rtype_hint or rtype_hint in str(r.get("room_type") or ""))
+                    and not (virtual_stays_by_room.get(r["room_id"]) or [])
+                ][:8]
+                need_clarify.append({
+                    "index": idx,
+                    "kind": "cross_type_target_missing",
+                    "guest_id": gid,
+                    "guest_name": gname,
+                    "current_room": {
+                        "hotel_name": str(cur_rm.get("hotel_name") or ""),
+                        "room_no": _norm_room_no(cur_rm.get("room_no")),
+                        "room_type": cur_rtype,
+                    },
+                    "target_hotel_name": tgt_hname,
+                    "target_room_no": target_no,
+                    "target_room_type": rtype_hint or cur_rtype,
+                    "empty_candidate_rooms": empty_same_type,
+                    "message": f"「{gname}」当前住在 {cur_rm.get('hotel_name')} {cur_rm.get('room_no')}({cur_rtype})，而目标「{tgt_hname} {target_no}({rtype_hint or '跨店'})」尚不存在。请确认：① 新建 {target_no}({rtype_hint or cur_rtype}) 并迁入；或 ② 将现有空房改名为 {target_no} 再迁入（不会误改原 {cur_rtype} 门牌）",
+                })
+                continue
+
+            # Subcase A1: target_room_no does NOT exist (or is being renamed away in same batch) & same hotel & same type -> in-place rename!
             if tgt_hid == cur_hid and not non_swap_targets:
                 # Check if same room already planned to rename to a DIFFERENT number
                 if cur_rm["room_id"] in planned_renames_by_rid:
@@ -778,6 +951,8 @@ def plan_room_number_sync(
                     notes.append("目标房已锁定，确认后将临时解锁落位并恢复锁定")
                 if extra_bed:
                     notes.append("目标房加床 +1")
+                if len(g_stays) > 1 and scope_hint != "all":
+                    notes.append(f"仅迁移 {cur_st['check_in'][5:]}~{cur_st['check_out'][5:]} 这一段，其余 {len(g_stays) - 1} 段住宿保持不变")
                 raw_ops.append({
                     "op_type": "move_to_room",
                     "guest_id": gid,
@@ -791,11 +966,13 @@ def plan_room_number_sync(
                     "room_type": str(tgt_rm.get("room_type") or ""),
                     "check_in": cur_st["check_in"],
                     "check_out": cur_st["check_out"],
+                    "replace_stay_ids": replace_stay_ids,
                     "occupants": [f"{gname}({cur_st['check_in'][5:]}~{cur_st['check_out'][5:]})"],
                     "was_locked": bool(int(tgt_rm.get("locked") or 0)),
                     "extra_bed": extra_bed,
                     "notes": notes,
                 })
+                _apply_virtual_move(gid, replace_stay_ids, tgt_rm["room_id"], cur_st["check_in"], cur_st["check_out"], extra_bed)
                 continue
 
         # Case B & C: Guest has NO room stay yet
@@ -900,8 +1077,27 @@ def plan_room_number_sync(
                 "extra_bed": extra_bed,
                 "notes": notes,
             })
+            _apply_virtual_move(gid, [], tgt_rm["room_id"], ci, co, extra_bed)
         else:
             rt_meta = _pick_room_type_meta(target_hotel, hotel_rooms, rtype_hint, str(g_obj.get("room_type_pref") or ""))
+            vkey = (tgt_hid, target_no)
+            vrm = virtual_created_rooms.get(vkey)
+            if not vrm:
+                vrm = {
+                    "room_id": f"__new__{tgt_hid}__{target_no}",
+                    "hotel_id": tgt_hid,
+                    "hotel_name": tgt_hname,
+                    "room_no": target_no,
+                    "room_type": rt_meta["room_type"],
+                    "capacity": rt_meta["capacity"],
+                    "extra_cap": 0,
+                    "slots_json": "[]",
+                }
+                virtual_created_rooms[vkey] = vrm
+            errs = _validate_move_into_room(vrm, g_obj, ci, co, extra_bed)
+            if errs:
+                conflicts.append({"index": idx, "guest_name": gname, "target_room_no": target_no, "reason": "；".join(errs)})
+                continue
             raw_ops.append({
                 "op_type": "create_and_assign",
                 "guest_id": gid,
@@ -921,6 +1117,7 @@ def plan_room_number_sync(
                 "extra_bed": extra_bed,
                 "notes": [f"将在「{tgt_hname}」新建 {rt_meta['room_type']} {target_no} 并落位"],
             })
+            _apply_virtual_move(gid, [], vrm["room_id"], ci, co, extra_bed)
 
     operations: list[dict[str, Any]] = []
     for op_d in planned_renames_by_rid.values():
@@ -999,6 +1196,8 @@ def execute_room_number_sync(
     now = _now_iso()
     results: list[dict[str, Any]] = []
     undo_snapshot: list[dict[str, Any]] = []
+    snapshotted_room_ids: set[str] = set()
+    snapshotted_guest_ids: set[str] = set()
 
     rename_ops = [op["data"] for op in operations if op["data"].get("op_type") == "rename_room"]
     other_ops = [op["data"] for op in operations if op["data"].get("op_type") != "rename_room"]
@@ -1012,7 +1211,9 @@ def execute_room_number_sync(
                 raise ValueError(f"房间 {rid} 不存在")
             if allowed_hotels and str(rm["hotel_id"] or "") not in allowed_hotels:
                 raise PermissionError("酒店权限已变化")
-            undo_snapshot.append({"kind": "room_update", "room_id": rid, "before_row": dict(rm)})
+            if rid not in snapshotted_room_ids:
+                snapshotted_room_ids.add(rid)
+                undo_snapshot.append({"kind": "room_update", "room_id": rid, "before_row": dict(rm)})
             tmp_no = f"__tmp_sync_{i}_{uuid.uuid4().hex[:6]}"
             conn.execute("UPDATE rooms SET room_no = ?, locked = 0, updated_at = ? WHERE room_id = ?", (tmp_no, now, rid))
 
@@ -1045,12 +1246,14 @@ def execute_room_number_sync(
         if not g_row:
             raise ValueError(f"人员 {gid} 不存在")
         before_stays = [dict(r) for r in conn.execute("SELECT * FROM room_stays WHERE guest_id = ?", (gid,)).fetchall()]
-        undo_snapshot.append({
-            "kind": "guest_stays_update",
-            "guest_id": gid,
-            "before_assigned_hotel_id": str(g_row["assigned_hotel_id"] or ""),
-            "before_stays": before_stays,
-        })
+        if gid not in snapshotted_guest_ids:
+            snapshotted_guest_ids.add(gid)
+            undo_snapshot.append({
+                "kind": "guest_stays_update",
+                "guest_id": gid,
+                "before_assigned_hotel_id": str(g_row["assigned_hotel_id"] or ""),
+                "before_stays": before_stays,
+            })
 
         if op_type == "create_and_assign":
             key = (hid, d["to_room_no"])
@@ -1084,7 +1287,8 @@ def execute_room_number_sync(
             if not rm:
                 raise ValueError(f"目标房间 {target_rid} 不存在")
             was_locked = bool(int(rm["locked"] or 0))
-            if was_locked or d.get("extra_bed"):
+            if (was_locked or d.get("extra_bed")) and target_rid not in snapshotted_room_ids:
+                snapshotted_room_ids.add(target_rid)
                 undo_snapshot.append({"kind": "room_update", "room_id": target_rid, "before_row": dict(rm)})
             if d.get("extra_bed"):
                 conn.execute(
@@ -1094,11 +1298,17 @@ def execute_room_number_sync(
             if was_locked:
                 conn.execute("UPDATE rooms SET locked = 0, updated_at = ? WHERE room_id = ?", (now, target_rid))
 
-        # Remove prior stays for this guest and place into target_rid
+        # Remove ONLY the replaced stay segment(s) so multi-segment guests keep untouched stays!
         touched_rids = {target_rid}
-        for s in before_stays:
-            touched_rids.add(s["room_id"])
-            conn.execute("DELETE FROM room_stays WHERE stay_id = ?", (s["stay_id"],))
+        rep_ids = d.get("replace_stay_ids")
+        if isinstance(rep_ids, list) and rep_ids:
+            rep_set = set(rep_ids)
+            to_delete = [st_row for st_row in before_stays if st_row["stay_id"] in rep_set]
+        else:
+            to_delete = before_stays
+        for st_row in to_delete:
+            touched_rids.add(st_row["room_id"])
+            conn.execute("DELETE FROM room_stays WHERE stay_id = ?", (st_row["stay_id"],))
 
         store._move_guest_stay_from_day(
             conn,
@@ -1136,7 +1346,12 @@ def rollback_room_number_sync(store: Any, conn: Any, snap: list[dict[str, Any]])
     restored = 0
     touched_rids: set[str] = set()
     # Two-phase restore for rooms in case of swap cycles
-    room_updates = [x for x in snap if x.get("kind") == "room_update" and isinstance(x.get("before_row"), dict)]
+    room_updates: list[dict[str, Any]] = []
+    seen_rb_rids: set[str] = set()
+    for x in snap:
+        if x.get("kind") == "room_update" and isinstance(x.get("before_row"), dict) and x["room_id"] not in seen_rb_rids:
+            seen_rb_rids.add(x["room_id"])
+            room_updates.append(x)
     for i, item in enumerate(room_updates):
         rid = item["room_id"]
         conn.execute("UPDATE rooms SET room_no = ?, locked = 0, updated_at = ? WHERE room_id = ?", (f"__tmp_rb_{i}_{uuid.uuid4().hex[:6]}", now, rid))

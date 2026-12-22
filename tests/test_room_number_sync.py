@@ -454,5 +454,157 @@ class RoomNumberSyncTests(unittest.TestCase):
         self.assertNotIn("plan_room_number_sync", seen_ro_tools)
 
 
+    def test_07_in_batch_capacity_preview_and_snapshot_dedup(self) -> None:
+        """P1-1: Cumulative in-batch capacity preview; P1-3: rollback snapshot dedup."""
+        now = "2026-12-21T10:00:00"
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            for gid, name in [("g_b1", "甲一"), ("g_b2", "甲二"), ("g_b3", "甲三")]:
+                conn.execute(
+                    "INSERT INTO guests(guest_id, name, dept, gender, status, attendance_status, assigned_hotel_id, updated_at) "
+                    "VALUES (?, ?, '业务部', '男', 'active', 'confirmed', 'h_sm', ?)",
+                    (gid, name, now),
+                )
+            conn.execute(
+                "INSERT INTO rooms(room_id, hotel_id, hotel_name, room_type_id, room_type, room_no, capacity, extra_cap, locked, slots_json, updated_at) "
+                "VALUES ('rm_empty_twin', 'h_sm', '商贸酒店', 'rt_twin', '标间', '901', 2, 0, 1, '[]', ?)",
+                (now,),
+            )
+
+        svc = BusinessService(self.storage)
+        # 3 guests into a 2-bed room in one batch -> 3rd guest MUST be blocked at prepare() preview!
+        plan = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {
+                "items": [
+                    {"guest_name": "甲一", "target_room_no": "901", "check_in": "2026-12-20", "check_out": "2026-12-23"},
+                    {"guest_name": "甲二", "target_room_no": "901", "check_in": "2026-12-20", "check_out": "2026-12-23"},
+                    {"guest_name": "甲三", "target_room_no": "901", "check_in": "2026-12-20", "check_out": "2026-12-23"},
+                ]
+            },
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        self.assertEqual(len(plan["diffs"]), 2)
+        self.assertEqual(len(plan["preview_meta"]["conflicts"]), 1)
+        self.assertIn("床位上限", plan["preview_meta"]["conflicts"][0]["reason"])
+
+        # Same-batch 2 guests into a locked room with extra_bed on 2nd -> rollback must restore extra_cap=0 and locked=1
+        plan_eb = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {
+                "items": [
+                    {"guest_name": "甲一", "target_room_no": "901", "check_in": "2026-12-20", "check_out": "2026-12-23"},
+                    {"guest_name": "甲二", "target_room_no": "901", "check_in": "2026-12-20", "check_out": "2026-12-23", "extra_bed": True},
+                ]
+            },
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        svc.execute(self.project_id, plan_eb["id"], human_review=True, account=self.admin_acc, is_admin=True)
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            rm_after = conn.execute("SELECT extra_cap, locked FROM rooms WHERE room_id='rm_empty_twin'").fetchone()
+            self.assertEqual(rm_after["extra_cap"], 1)
+            self.assertEqual(rm_after["locked"], 1)
+        svc.rollback(self.project_id, plan_eb["id"], account=self.admin_acc, is_admin=True)
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            rm_rb = conn.execute("SELECT extra_cap, locked FROM rooms WHERE room_id='rm_empty_twin'").fetchone()
+            self.assertEqual(rm_rb["extra_cap"], 0)
+            self.assertEqual(rm_rb["locked"], 1)
+
+    def test_08_multi_segment_stay_and_cross_type_guard(self) -> None:
+        """P1-2: Multi-segment stay never silently deletes other segments; P2-1: cross-type never renames old room."""
+        now = "2026-12-21T10:00:00"
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            conn.execute(
+                "INSERT INTO guests(guest_id, name, dept, gender, status, attendance_status, assigned_hotel_id, updated_at) "
+                "VALUES ('g_multi', '多段客', '市场部', '男', 'active', 'confirmed', 'h_sm', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO rooms(room_id, hotel_id, hotel_name, room_type_id, room_type, room_no, capacity, extra_cap, locked, slots_json, updated_at) "
+                "VALUES ('rm_sm_501', 'h_sm', '商贸酒店', 'rt_twin', '标间', '501', 2, 0, 0, '[]', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO rooms(room_id, hotel_id, hotel_name, room_type_id, room_type, room_no, capacity, extra_cap, locked, slots_json, updated_at) "
+                "VALUES ('rm_sm_502', 'h_sm', '商贸酒店', 'rt_twin', '标间', '502', 2, 0, 0, '[]', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO rooms(room_id, hotel_id, hotel_name, room_type_id, room_type, room_no, capacity, extra_cap, locked, slots_json, updated_at) "
+                "VALUES ('rm_jl_601', 'h_jl', '锦江酒店', 'rt_jl_twin', '标间', '601', 2, 0, 0, '[]', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO room_stays(stay_id, guest_id, room_id, check_in, check_out, status, updated_at) "
+                "VALUES ('st_m1', 'g_multi', 'rm_sm_501', '2026-12-20', '2026-12-23', 'active', ?)",
+                (now,),
+            )
+            conn.execute(
+                "INSERT INTO room_stays(stay_id, guest_id, room_id, check_in, check_out, status, updated_at) "
+                "VALUES ('st_m2', 'g_multi', 'rm_jl_601', '2026-12-23', '2026-12-27', 'active', ?)",
+                (now,),
+            )
+
+        svc = BusinessService(self.storage)
+        # 1) Multi-segment without specifying segment -> must ask need_clarify (multi_segment_stay)
+        plan_ask = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {"items": [{"guest_name": "多段客", "target_room_no": "502"}]},
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        self.assertEqual(len(plan_ask["diffs"]), 0)
+        nc_kinds = [x["kind"] for x in plan_ask["preview_meta"]["need_clarify"]]
+        self.assertIn("multi_segment_stay", nc_kinds)
+
+        # 2) Specifying stay_id='st_m1' moves ONLY segment 1 and preserves segment 2!
+        plan_seg = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {"items": [{"guest_name": "多段客", "stay_id": "st_m1", "target_room_no": "502"}]},
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        self.assertEqual(len(plan_seg["diffs"]), 1)
+        svc.execute(self.project_id, plan_seg["id"], human_review=True, account=self.admin_acc, is_admin=True)
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            stays_after = [dict(r) for r in conn.execute("SELECT room_id, check_in, check_out FROM room_stays WHERE guest_id='g_multi' ORDER BY check_in").fetchall()]
+            self.assertEqual(len(stays_after), 2)
+            self.assertEqual(stays_after[0]["room_id"], "rm_sm_502")
+            self.assertEqual(stays_after[1]["room_id"], "rm_jl_601")
+
+        # 3) Cross-room-type missing target: guest in 502(标间) asked to move to 1534(套房) -> must NOT rename 502!
+        plan_ct = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {"items": [{"guest_name": "多段客", "from_room_no": "502", "target_room_no": "1534", "room_type": "套房"}]},
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        self.assertEqual(len(plan_ct["diffs"]), 0)
+        self.assertEqual(plan_ct["preview_meta"]["need_clarify"][0]["kind"], "cross_type_target_missing")
+
+        # 4) After user confirms create_if_missing=True -> creates 1534 套房 & moves only segment 1, keeps 502 intact!
+        plan_ct_go = svc.prepare(
+            self.project_id,
+            "room_number_sync",
+            {"items": [{"guest_name": "多段客", "from_room_no": "502", "target_room_no": "1534", "room_type": "套房", "create_if_missing": True}]},
+            account=self.admin_acc,
+            is_admin=True,
+        )
+        self.assertEqual(len(plan_ct_go["diffs"]), 1)
+        svc.execute(self.project_id, plan_ct_go["id"], human_review=True, account=self.admin_acc, is_admin=True)
+        with self.storage.logistics.transaction(self.project_id) as conn:
+            self.assertEqual(conn.execute("SELECT room_no FROM rooms WHERE room_id='rm_sm_502'").fetchone()["room_no"], "502")
+            new_suite = conn.execute("SELECT room_type FROM rooms WHERE hotel_id='h_sm' AND room_no='1534'").fetchone()
+            self.assertIsNotNone(new_suite)
+            self.assertEqual(new_suite["room_type"], "套房")
+            stays_after2 = [dict(r) for r in conn.execute("SELECT room_id FROM room_stays WHERE guest_id='g_multi'").fetchall()]
+            self.assertEqual(len(stays_after2), 2)
+
 if __name__ == "__main__":
     unittest.main()
