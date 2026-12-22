@@ -434,6 +434,7 @@ def chat_routes(bridge: Any) -> list[Route]:
                             requested_model=req_model,
                             project_context=proj_ctx,
                             model_override=bridge._agent_model_override,
+                            cancel_event=deps.cancel_event,
                         )
                         for ev in agent_events:
                             et = ev.get("type")
