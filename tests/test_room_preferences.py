@@ -280,7 +280,7 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
         st = WorkdeskStorage(Path(td) / "data")
         task = st.create_task(title="同住防线测试")
         pid = task["id"]
-        st.save_hotels_config(
+        st.logistics.save_hotels_config(
             pid,
             [
                 {
@@ -300,7 +300,7 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
                 pid,
                 {"name": name, "dept": dept, "gender": gender, "arr_date": "2026-12-24", "dep_date": "2026-12-26"},
             )
-        st.sync_trips_from_master(pid)
+        st.logistics.sync_trips_from_master(pid)
         b0 = st.get_logistics_board(pid)
         ids = {g["name"]: g["guest_id"] for g in b0["guests"]}
         rooms = [r for r in b0["rooms"] if r["room_type"] == "标间"]
