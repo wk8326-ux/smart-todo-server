@@ -115,6 +115,7 @@ from agent.attachments import (  # noqa: E402,F401
     _resolve_safe_reference_path,
     _search_reference_table_rows,
     build_chat_attachment_prompt_context,
+    load_chat_image_attachments,
 )
 from agent.reconcile import (  # noqa: E402,F401
     _apply_reconcile_job_impl,
@@ -746,8 +747,17 @@ def stream_workdesk_agent(
                                 + _EPHEMERAL_SYSTEM_PROMPT
                                 + ("\n请仔细思考并核对边界条件。" if effort == "deep" else ("\n请尽量精炼回答。" if effort == "fast" else ""))
                             )
+                        image_parts = (
+                            [
+                                BinaryContent(data=im["data"], media_type=im["media_type"])
+                                for im in load_chat_image_attachments(deps.storage, deps.current_attachments)
+                            ]
+                            if BinaryContent is not None and deps.current_attachments
+                            else []
+                        )
+                        model_user_input: Any = [effective_prompt, *image_parts] if image_parts else effective_prompt
                         async with active_agent.iter(
-                            effective_prompt,
+                            model_user_input,
                             deps=deps,
                             model=model,
                             instructions=run_instructions,

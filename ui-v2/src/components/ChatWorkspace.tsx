@@ -419,18 +419,62 @@ export function ChatWorkspace({
   const handleFilesSelected = async (files: FileList | File[]) => {
     const arr = Array.from(files || []);
     if (!arr.length) return;
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    const taskId = effectiveScope === 'project' ? effectiveProjectId : '';
+
+    // 0 延迟即时反馈：先渲染本地缩略图/占位卡片并叠加转圈，随后并发上传
+    const jobs = arr.map((f, idx) => {
+      const isImg = f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name);
+      const localId = `att_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
+      const previewUrl = isImg ? URL.createObjectURL(f) : undefined;
+      const placeholder: ChatAttachment = {
+        local_id: localId,
+        name: f.name,
+        stage_path: '',
+        size: f.size,
+        is_image: isImg,
+        preview_url: previewUrl,
+        upload_status: 'uploading',
+      };
+      return { file: f, localId, previewUrl, placeholder };
+    });
+
+    setAttachments((prev) => [...prev, ...jobs.map((j) => j.placeholder)]);
     setUploading(true);
+
+    let failedCount = 0;
+    let firstErrMsg = '';
     try {
-      for (const f of arr) {
-        const staged = await uploadStageFile(f, effectiveScope === 'project' ? effectiveProjectId : '');
-        setAttachments((prev) => [...prev, staged]);
+      await Promise.all(
+        jobs.map(async ({ file, localId, previewUrl }) => {
+          try {
+            const staged = await uploadStageFile(file, taskId, previewUrl);
+            setAttachments((prev) =>
+              prev.map((item) =>
+                item.local_id === localId
+                  ? { ...staged, local_id: localId, upload_status: 'done' }
+                  : item,
+              ),
+            );
+          } catch (err) {
+            failedCount += 1;
+            const msg = err instanceof Error ? err.message : '上传失败';
+            if (!firstErrMsg) firstErrMsg = msg;
+            setAttachments((prev) =>
+              prev.map((item) =>
+                item.local_id === localId
+                  ? { ...item, upload_status: 'error', upload_error: msg }
+                  : item,
+              ),
+            );
+          }
+        }),
+      );
+      if (failedCount > 0) {
+        toast(`有 ${failedCount} 个附件上传失败：${firstErrMsg}`, 'error');
       }
-      toast(`已添加 ${arr.length} 个附件`, 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : '附件上传失败', 'error');
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -482,6 +526,14 @@ export function ChatWorkspace({
     if (streaming || activeRun?.running) return;
     const textToSend = (overrideText !== undefined ? overrideText : input).trim();
     const attToSend = overrideAttachments !== undefined ? overrideAttachments : attachments;
+    if (attToSend.some((a) => a.upload_status === 'uploading')) {
+      toast('附件正在上传，请稍候…', 'neutral');
+      return;
+    }
+    if (attToSend.some((a) => a.upload_status === 'error')) {
+      toast('请先移除上传失败的附件后再发送', 'error');
+      return;
+    }
     if (!textToSend && attToSend.length === 0) return;
 
     const cleanAtts = attToSend.map(({ name, stage_path, stage_id, size }) => ({
@@ -1228,17 +1280,43 @@ export function ChatWorkspace({
                 {attachments.map((att, idx) =>
                   att.is_image && att.preview_url ? (
                     <div
-                      key={`${att.stage_path}-${idx}`}
-                      className="group/att relative flex items-center gap-2 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1 pr-2"
+                      key={att.local_id || `${att.stage_path}-${idx}`}
+                      title={att.upload_status === 'error' ? (att.upload_error || '上传失败') : att.name}
+                      className={cn(
+                        'group/att relative flex items-center gap-2 rounded-[8px] border bg-[var(--bg-subtle)] p-1 pr-2 transition-colors',
+                        att.upload_status === 'error'
+                          ? 'border-[var(--status-red)]/60 bg-[var(--status-red-soft)]/30'
+                          : 'border-[var(--border-hairline)]',
+                      )}
                     >
-                      <img
-                        src={att.preview_url}
-                        alt={att.name}
-                        className="h-9 w-9 rounded-[5px] object-cover border border-[var(--border-hairline)]"
-                      />
-                      <span className="max-w-[120px] truncate text-[12px] text-[var(--text-primary)]">
-                        {att.name}
-                      </span>
+                      <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-[5px] border border-[var(--border-hairline)]">
+                        <img
+                          src={att.preview_url}
+                          alt={att.name}
+                          className={cn(
+                            'h-full w-full object-cover transition-opacity',
+                            att.upload_status === 'uploading' && 'opacity-55',
+                          )}
+                        />
+                        {att.upload_status === 'uploading' && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/35">
+                            <Loader2 className="h-4 w-4 animate-spin text-white" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex min-w-0 flex-col">
+                        <span className="max-w-[120px] truncate text-[12px] text-[var(--text-primary)]">
+                          {att.name}
+                        </span>
+                        {att.upload_status === 'uploading' && (
+                          <span className="text-[10.5px] text-[var(--text-tertiary)]">上传中…</span>
+                        )}
+                        {att.upload_status === 'error' && (
+                          <span className="max-w-[120px] truncate text-[10.5px] text-[var(--status-red)]">
+                            {att.upload_error || '上传失败'}
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => removeAttachment(idx)}
@@ -1250,11 +1328,24 @@ export function ChatWorkspace({
                     </div>
                   ) : (
                     <span
-                      key={`${att.stage_path}-${idx}`}
-                      className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--text-primary)]"
+                      key={att.local_id || `${att.stage_path}-${idx}`}
+                      title={att.upload_status === 'error' ? (att.upload_error || '上传失败') : att.name}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[12px]',
+                        att.upload_status === 'error'
+                          ? 'border-[var(--status-red)]/60 bg-[var(--status-red-soft)]/30 text-[var(--status-red)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]',
+                      )}
                     >
-                      <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      {att.upload_status === 'uploading' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      )}
                       <span className="max-w-[160px] truncate">{att.name}</span>
+                      {att.upload_status === 'uploading' && (
+                        <span className="text-[10.5px] text-[var(--text-tertiary)]">上传中…</span>
+                      )}
                       <button
                         type="button"
                         onClick={() => removeAttachment(idx)}
@@ -1382,7 +1473,7 @@ export function ChatWorkspace({
                 ) : (
                   <button
                     type="button"
-                    disabled={Boolean(activeRun?.running) || (!input.trim() && attachments.length === 0)}
+                    disabled={Boolean(activeRun?.running) || attachments.some((a) => a.upload_status === 'uploading') || (!input.trim() && attachments.length === 0)}
                     onClick={() => handleSend()}
                     aria-label="发送消息"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] transition-all duration-150 active:scale-95 hover:bg-[var(--btn-primary-hover)] disabled:opacity-30 disabled:pointer-events-none cursor-pointer"

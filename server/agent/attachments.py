@@ -63,6 +63,13 @@ def _resolve_safe_reference_path(storage: Any, raw_path: str) -> Path | None:
 
 MAX_CHAT_ATTACHMENT_BYTES = 15 * 1024 * 1024
 _CHAT_TABLE_EXTS = {".xlsx", ".xlsm", ".xls", ".csv"}
+_CHAT_IMAGE_MEDIA_TYPES: dict[str, str] = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 _CHAT_TEXT_EXTS = {".txt", ".md", ".json", ".log", ".tsv", ".yaml", ".yml", ".xml", ".html", ".htm", ".ini", ".conf"}
 _STAGE_ID_RE = re.compile(r"^stg_[a-f0-9]{6,24}$")
 
@@ -282,13 +289,22 @@ def _read_chat_attachment_content(
                 break
             except UnicodeDecodeError:
                 continue
+    elif ext in _CHAT_IMAGE_MEDIA_TYPES:
+        return {
+            "name": display_name,
+            "kind": "image",
+            "size": size,
+            "supported": True,
+            "media_type": _CHAT_IMAGE_MEDIA_TYPES[ext],
+            "note": "图片附件已直接传入视觉模型，可直接识图读取内容",
+        }
     else:
         return {
             "name": display_name,
             "kind": "binary",
             "size": size,
             "supported": False,
-            "note": f"附件格式 {ext or '未知'} 暂不支持直接文本解析（支持 .xls/.xlsx/.xlsm/.csv/.docx/.pdf/.txt/.md/.json）",
+            "note": f"附件格式 {ext or '未知'} 暂不支持直接文本解析（支持图片 .jpg/.png/.webp/.gif 及 .xls/.xlsx/.xlsm/.csv/.docx/.pdf/.txt/.md/.json）",
         }
 
     masked_txt = _mask_text_pii(text_content)
@@ -358,6 +374,9 @@ def build_chat_attachment_prompt_context(storage: Any, attachments: list[dict[st
             if info.get("has_more"):
                 lines.append("（以上为前几行预览；请调用 read_chat_attachment 按关键词检索或分页读取全部行）")
             blocks.append("\n".join(lines))
+        elif info.get("kind") == "image":
+            size_kb = max(1, int(round(int(info.get("size") or 0) / 1024)))
+            blocks.append(f"[对话附件: {aname} | 图片 ({size_kb} KB) | 已随本消息直接附带视觉原图，请直接看图识别内容]")
         elif info.get("kind") in {"text", "docx", "pdf"}:
             preview = str(info.get("content") or "")[: max(400, min(1200, budget - used))]
             used += len(preview)
@@ -630,3 +649,38 @@ async def _prep_attachment_tool(
     if not _collect_thread_attachments(ctx.deps):
         return None
     return tool_def
+
+
+def load_chat_image_attachments(
+    storage: Any,
+    attachments: list[dict[str, Any]] | None,
+    *,
+    max_images: int = 5,
+    max_bytes_per_image: int = 8 * 1024 * 1024,
+) -> list[dict[str, Any]]:
+    """Safely load staged image attachments as raw bytes + media_type for multimodal LLM input."""
+    if not attachments or storage is None:
+        return []
+    out: list[dict[str, Any]] = []
+    for att in attachments:
+        if len(out) >= max_images:
+            break
+        if not isinstance(att, dict):
+            continue
+        aname = str(att.get("name") or "").strip()
+        fpath = _resolve_safe_chat_attachment_path(storage, att)
+        if fpath is None or not fpath.is_file():
+            continue
+        ext = (Path(aname).suffix or fpath.suffix).lower()
+        media_type = _CHAT_IMAGE_MEDIA_TYPES.get(ext)
+        if not media_type:
+            continue
+        try:
+            size = fpath.stat().st_size
+            if size <= 0 or size > max_bytes_per_image:
+                continue
+            raw = fpath.read_bytes()
+        except OSError:
+            continue
+        out.append({"name": aname or fpath.name, "media_type": media_type, "data": raw})
+    return out

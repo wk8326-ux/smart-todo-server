@@ -130,6 +130,9 @@ export interface ChatAttachment {
   size?: number;
   preview_url?: string;
   is_image?: boolean;
+  local_id?: string;
+  upload_status?: 'uploading' | 'done' | 'error';
+  upload_error?: string;
 }
 
 export interface ChatToolCallCard {
@@ -865,7 +868,7 @@ export async function retryRewindMessage(
   });
 }
 
-export async function uploadStageFile(file: File, taskId = ''): Promise<ChatAttachment> {
+export async function uploadStageFile(file: File, taskId = '', existingPreviewUrl?: string): Promise<ChatAttachment> {
   const qs = new URLSearchParams({ filename: file.name });
   if (taskId) qs.set('task_id', taskId);
   const resp = await fetch(`/api/upload/stage?${qs.toString()}`, {
@@ -886,7 +889,7 @@ export async function uploadStageFile(file: File, taskId = ''): Promise<ChatAtta
     stage_id: String(data.stage_id || data.staged_file?.stage_id || ''),
     size: file.size,
     is_image: isImg,
-    preview_url: isImg ? URL.createObjectURL(file) : undefined,
+    preview_url: existingPreviewUrl ?? (isImg ? URL.createObjectURL(file) : undefined),
   };
 }
 
