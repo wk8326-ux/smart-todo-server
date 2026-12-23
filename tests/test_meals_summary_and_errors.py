@@ -19,12 +19,12 @@ def test_meals_summary_handles_dict_meal_calendar_and_returns_guest_names(tmp_pa
     task = st.create_task(title="餐食排桌测试", force_dedicated=True)
     pid = task["id"]
 
-    st.logistics.upsert_master_guest(
+    g1 = st.logistics.upsert_master_guest(
         pid,
         {"name": "向平超", "dept": "公益一部二局", "vip_level": "VIP", "diet_note": "忌海鲜"},
         origin="human",
     )
-    st.logistics.upsert_master_guest(
+    g2 = st.logistics.upsert_master_guest(
         pid,
         {"name": "杨克新", "dept": "公益一部六局", "is_staff": True},
         origin="human",
@@ -62,7 +62,7 @@ def test_meals_summary_handles_dict_meal_calendar_and_returns_guest_names(tmp_pa
             "meal_date": "2026-12-25",
             "meal_slot": "晚餐",
             "target_meal_id": t1["meal_id"],
-            "guest_ids": ["公益一部二局::向平超", "公益一部六局::杨克新"],
+            "guest_ids": [g1["guest_id"], g2["guest_id"]],
         },
     )
 

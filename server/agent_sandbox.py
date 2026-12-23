@@ -394,6 +394,11 @@ def execute_sandbox_data_script(
             raise PermissionError("当前账号无权读取住宿数据（缺少 rooms.read）")
         b = _get_board()
         windows, timeline_days = _get_windows()
+        guests_by_id = {
+            str(g.get("guest_id") or ""): g
+            for g in (b.get("guests") or [])
+            if isinstance(g, dict) and g.get("guest_id")
+        }
         return {
             "hotels": extract_hotel_list(b),
             "rooms": [
@@ -412,6 +417,8 @@ def execute_sandbox_data_script(
                     "stay_id": s.get("stay_id"),
                     "room_id": s.get("room_id"),
                     "guest_id": s.get("guest_id"),
+                    "guest_name": str((guests_by_id.get(str(s.get("guest_id") or "")) or {}).get("name") or ""),
+                    "guest_dept": str((guests_by_id.get(str(s.get("guest_id") or "")) or {}).get("dept") or ""),
                     "check_in": s.get("check_in"),
                     "check_out": s.get("check_out"),
                 }
@@ -423,11 +430,43 @@ def execute_sandbox_data_script(
 
     def get_transfers_and_meals() -> dict[str, Any]:
         b = _get_board()
+        guests_by_id = {
+            str(g.get("guest_id") or ""): g
+            for g in (b.get("guests") or [])
+            if isinstance(g, dict) and g.get("guest_id")
+        }
+
+        def _enrich_slots(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            enriched_list: list[dict[str, Any]] = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                copy_it = dict(it)
+                raw_slots = it.get("slots")
+                if isinstance(raw_slots, list):
+                    new_slots = []
+                    for sl in raw_slots:
+                        if isinstance(sl, dict):
+                            sl_c = dict(sl)
+                            gid = str(sl_c.get("guest_id") or "").strip()
+                            if gid and gid in guests_by_id:
+                                g_obj = guests_by_id[gid]
+                                sl_c["guest_name"] = str(g_obj.get("name") or "")
+                                sl_c["guest_dept"] = str(g_obj.get("dept") or "")
+                                sl_c["vip_level"] = str(g_obj.get("vip_level") or "")
+                                sl_c["is_staff"] = bool(g_obj.get("is_staff"))
+                            new_slots.append(sl_c)
+                        else:
+                            new_slots.append(sl)
+                    copy_it["slots"] = new_slots
+                enriched_list.append(copy_it)
+            return enriched_list
+
         res: dict[str, Any] = {}
         if can_transfers:
-            res["transfers"] = b.get("transfers") or []
+            res["transfers"] = _enrich_slots(b.get("transfers") or [])
         if can_meals:
-            res["meals"] = b.get("meals") or []
+            res["meals"] = _enrich_slots(b.get("meals") or [])
         return res
 
     def _read_tabular_safe(fpath: Path, display_name: str, sheet: str = "", limit: int = 2000) -> dict[str, Any]:

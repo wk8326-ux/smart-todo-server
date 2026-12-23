@@ -292,7 +292,8 @@ def _build_runtime_instructions(
         "【工具调用效率规范】1) 互不依赖的只读查询（如同时查总表、参考表、航班分布）应在同一轮并行发起，工具调用之间不输出过渡旁白；"
         "2) 统计人数、航班批次或部门分布优先用 search_guests(group_by=...) 或 get_module_summary(module='trips')，禁止拉全表手数；"
         "3) 写入工具（upsert_master_guest_tool / batch_upsert_master_guests_tool / apply_reconcile_job / remove_master_guest_tool）成功后已直接返回最新 board_counts，无需再调 search_guests 复核人数；"
-        "4) 涉及多维交叉统计、附件与总表联动分析或自定义样式/合并单元格导出 Excel 时，直接调用 run_data_script 在沙箱内取数计算并导出，严禁先调 get_module_summary(include_details=True) 或 search_guests(limit=500) 把 80–160KB 原始明细塞进上下文后再写脚本。"
+        "4) 涉及多维交叉统计、附件与总表联动分析或自定义样式/合并单元格导出 Excel 时，直接调用 run_data_script 在沙箱内取数计算并导出，严禁先调 get_module_summary(include_details=True) 或 search_guests(limit=500) 把 80–160KB 原始明细塞进上下文后再写脚本；"
+        "5) `guest_id`（如 `gst_xxxxxxxxxx`）仅为系统无语义主键，展示、统计或导出姓名一律取 `name` / `guest_name` 字段，严禁拆分 `guest_id` 猜姓名。"
     )
     if project_context.strip():
         lines.append("【当前项目静态概览】\n" + project_context.strip())

@@ -340,8 +340,8 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         【内置外部函数与精确字段（已自动 RBAC 鉴权与 PII 脱敏）】
         - `get_guests(include_cancelled=False) -> list[dict]`，每条记录已直接包含完整字段：
           `guest_id, name, dept, gender, is_staff(0/1), role('客户'/'工作人员'), vip_level, status('active'/'archived'), attendance_status('confirmed'/'cancelled'), has_mobile(bool), has_id_card(bool), self_travel(bool), has_arr_trip(bool), source_note, extra_fields(dict), assigned_hotel_id, assigned_hotel_name, room_pref_mode, room_group_id, room_type_pref, diet_note, check_in, check_out, nights, has_trip_dates(bool), arr_date, arr_flight, arr_time, arr_route, dep_date, dep_flight, dep_time, dep_route`。
-        - `get_rooms_data() -> dict`：`hotels / rooms / room_stays / windows / timeline_days`。
-        - `get_transfers_and_meals() -> dict`：`transfers / meals`。
+        - `get_rooms_data() -> dict`：`hotels / rooms / room_stays`（每条已含 `guest_name / guest_dept`）`/ windows / timeline_days`。
+        - `get_transfers_and_meals() -> dict`：`transfers / meals`（每个 `slot` 已实时注入最新 `guest_name / guest_dept / vip_level / is_staff`；`guest_id` 为无语义主键，严禁拆分 `guest_id` 当姓名）。
         - `read_attachment_table(filename="", sheet="", limit=2000) -> dict`：读取本对话（含历史消息）上传的表格附件，返回 `headers / rows / records / sheets`。
         - `read_reference_table(table_name="", sheet="", limit=2000) -> dict`：读取项目参考表（自动脱敏），返回 `headers / rows / records / available_tables`。
         - `save_excel(filename, sheets) -> dict`：生成带样式 .xlsx 并推送下载卡片；`sheets` 元素为 `{"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3,4]} 或 [2,3], "merges": ["B3:B4"], "highlight_col": 2}`。

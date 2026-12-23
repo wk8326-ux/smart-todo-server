@@ -40,6 +40,10 @@ class LogisticsEngineTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def _gmap(self, tid: str) -> dict[str, str]:
+        b = self.storage.get_logistics_board(tid)
+        return {f"{g['dept']}::{g['name']}": g["guest_id"] for g in b["guests"]}
+
     def test_sync_import_custom_colors_and_three_color_lock_flow(self) -> None:
         # 1. Works directly in L1 without stage gate
         sync_res = self.storage.sync_logistics_guests(self.tid)
@@ -63,6 +67,7 @@ class LogisticsEngineTests(unittest.TestCase):
         imp = self.storage.import_logistics_trips(self.tid, str(trip_xlsx))
         self.assertEqual(imp["saved"], 2)
 
+        gm = self._gmap(self.tid)
         # 4. AGY writes unstructured room request ("张三和李四住一屋") -> marked BLUE (agent_pending)
         up_agent = self.storage.upsert_logistics_items(
             self.tid,
@@ -74,8 +79,8 @@ class LogisticsEngineTests(unittest.TestCase):
                     "room_type": "标间",
                     "capacity": 2,
                     "slots": [
-                        {"type": "guest", "guest_id": "一部::张三"},
-                        {"type": "guest", "guest_id": "一部::李四"},
+                        {"type": "guest", "guest_id": gm["一部::张三"]},
+                        {"type": "guest", "guest_id": gm["一部::李四"]},
                     ],
                     "source_note": "微信消息：张三和李四住一屋",
                 }
@@ -98,8 +103,8 @@ class LogisticsEngineTests(unittest.TestCase):
                     "room_no": "801",
                     "capacity": 2,
                     "slots": [
-                        {"type": "guest", "guest_id": "一部::张三"},
-                        {"type": "guest", "guest_id": "一部::李四"},
+                        {"type": "guest", "guest_id": gm["一部::张三"]},
+                        {"type": "guest", "guest_id": gm["一部::李四"]},
                     ],
                 },
                 {
@@ -109,7 +114,7 @@ class LogisticsEngineTests(unittest.TestCase):
                     "room_no": "802",
                     "capacity": 2,
                     "slots": [
-                        {"type": "guest", "guest_id": "二部::王五"},
+                        {"type": "guest", "guest_id": gm["二部::王五"]},
                         {"type": "placeholder", "label": "单住占位"},
                     ],
                 },
@@ -144,13 +149,14 @@ class LogisticsEngineTests(unittest.TestCase):
 
     def test_conflicts_and_excel_export(self) -> None:
         self.storage.sync_logistics_guests(self.tid)
+        gm = self._gmap(self.tid)
         # Create mixed-gender room (AGY) + over-span pickup transfer
         self.storage.upsert_logistics_items(
             self.tid,
             "trips",
             [
-                {"guest_id": "一部::张三", "direction": "arrival", "transport_no": "CA101", "eta": "2026-12-10 10:00"},
-                {"guest_id": "二部::王五", "direction": "arrival", "transport_no": "CA202", "eta": "2026-12-10 12:30"},
+                {"guest_id": gm["一部::张三"], "direction": "arrival", "transport_no": "CA101", "eta": "2026-12-10 10:00"},
+                {"guest_id": gm["二部::王五"], "direction": "arrival", "transport_no": "CA202", "eta": "2026-12-10 12:30"},
             ],
             actor="agent",
         )
@@ -165,8 +171,8 @@ class LogisticsEngineTests(unittest.TestCase):
                     "depart_time": "2026-12-10 11:00",
                     "capacity": 4,
                     "slots": [
-                        {"type": "guest", "guest_id": "一部::张三"},
-                        {"type": "guest", "guest_id": "二部::王五"},
+                        {"type": "guest", "guest_id": gm["一部::张三"]},
+                        {"type": "guest", "guest_id": gm["二部::王五"]},
                     ],
                 }
             ],
@@ -182,8 +188,8 @@ class LogisticsEngineTests(unittest.TestCase):
                     "room_type": "标间",
                     "capacity": 2,
                     "slots": [
-                        {"type": "guest", "guest_id": "一部::张三"},
-                        {"type": "guest", "guest_id": "二部::王五"},
+                        {"type": "guest", "guest_id": gm["一部::张三"]},
+                        {"type": "guest", "guest_id": gm["二部::王五"]},
                     ],
                 }
             ],
@@ -235,12 +241,14 @@ class LogisticsEngineTests(unittest.TestCase):
         self.assertEqual(board0["counts"]["trips_conflicts"], 0)
         self.assertEqual(board0["dirty_trips_count"], 1)
 
+        gm2 = self._gmap(tid2)
+        chen1 = gm2["一部::陈波"]
         # Same-day same-flight template propagation (12月15日 auto-normalizes to 2026-12-15!)
         # Populate 1st passenger's schedule (simulating Worker/manual fill) and verify propagation to 陈波
         self.storage.upsert_logistics_items(
             tid2,
             "trips",
-            [{"trip_id": "trp_arr_一部::陈波", "guest_id": "一部::陈波", "direction": "arrival", "trip_date": "2026-12-15", "transport_no": "CA1635", "trip_time": "08:30-11:20", "route": "北京首都-黑河瑷珲"}],
+            [{"trip_id": f"trp_arr_{chen1}", "guest_id": chen1, "direction": "arrival", "trip_date": "2026-12-15", "transport_no": "CA1635", "trip_time": "08:30-11:20", "route": "北京首都-黑河瑷珲"}],
             actor="rule",
         )
         tpl_res = self.storage.apply_logistics_flight_templates(tid2)
@@ -267,26 +275,26 @@ class LogisticsEngineTests(unittest.TestCase):
         self.assertEqual(len(b_rooms), 4)
         r0 = b_rooms[0]["room_id"]
         r1 = b_rooms[1]["room_id"]
-        self.storage.logistics_room_action(tid2, "place_guest", {"room_id": r0, "guest_id": "一部::陈波"})
+        self.storage.logistics_room_action(tid2, "place_guest", {"room_id": r0, "guest_id": chen1})
         self.storage.logistics_room_action(tid2, "toggle_checkin", {"room_id": r0})
         self.storage.logistics_room_action(tid2, "toggle_lock", {"room_id": r0})
-        # Moving 一部::陈波 to r1 must auto-remove from r0 (strict global uniqueness)
-        self.storage.logistics_room_action(tid2, "place_guest", {"room_id": r1, "guest_id": "一部::陈波"})
+        # Moving 陈波 to r1 must auto-remove from r0 (strict global uniqueness)
+        self.storage.logistics_room_action(tid2, "place_guest", {"room_id": r1, "guest_id": chen1})
         b_after_move = self.storage.get_logistics_board(tid2)
         r0_after = next(x for x in b_after_move["rooms"] if x["room_id"] == r0)
         self.assertEqual(len(r0_after["slots"]), 0)
         self.assertEqual(b_after_move["counts"]["rooms_checked_in"], 1)
 
-        # Cross-table linkage: mark 一部::陈波 cancelled -> triggers cancelled_occupied, then 1-click release!
-        self.storage.update_logistics_guest_attendance(tid2, "一部::陈波", "cancelled", release_assignments=False)
+        # Cross-table linkage: mark 陈波 cancelled -> triggers cancelled_occupied, then 1-click release!
+        self.storage.update_logistics_guest_attendance(tid2, chen1, "cancelled", release_assignments=False)
         b_cancel = self.storage.get_logistics_board(tid2)
         self.assertEqual(len(b_cancel["cancelled_occupied"]), 1)
-        rel = self.storage.update_logistics_guest_attendance(tid2, "一部::陈波", "cancelled", release_assignments=True)
+        rel = self.storage.update_logistics_guest_attendance(tid2, chen1, "cancelled", release_assignments=True)
         self.assertEqual(rel["released_rooms"], 1)
         b_released = self.storage.get_logistics_board(tid2)
         self.assertEqual(len(b_released["cancelled_occupied"]), 0)
         # Original trip record is preserved (audit trail)
-        self.assertTrue(any(t["guest_id"] == "一部::陈波" for t in b_released["trips"]))
+        self.assertTrue(any(t["guest_id"] == chen1 for t in b_released["trips"]))
 
         # Single-tab export for trips
         exp_trips = self.storage.export_logistics_excel(tid2, kind="trips")
@@ -331,16 +339,17 @@ class LogisticsEngineTests(unittest.TestCase):
         self.assertGreater(b1["completeness"]["l3_trips_pct"], 0)
         self.assertIn("l2_id_pct", b1["completeness"])
 
+        gm3 = self._gmap(tid3)
         tr_map = {t["guest_id"]: t for t in b1["trips"] if t["direction"] == "arrival"}
-        self.assertEqual(tr_map["公益一部三局::富大鹏"]["transport_no"], "CZ8949")
-        self.assertEqual(tr_map["公益一部三局::富大鹏"]["trip_time"], "")
-        self.assertEqual(tr_map["公益一部三局::富大鹏"]["route"], "")
-        self.assertEqual(tr_map["公益一部二局::周铭"]["transport_no"], "CA1643 / MU5613")
-        self.assertEqual(tr_map["公益二部一局::张涛静"]["transport_no"], "G213 / V5156")
-        self.assertEqual(tr_map["公益一部三局::周琦"]["parse_status"], "pending_ticket")
-        self.assertEqual(tr_map["公益一部三局::周诗雅"]["parse_status"], "pending_ticket")
-        self.assertEqual(tr_map["公益一部二局::于晓丽"]["parse_status"], "pending_ticket")
-        self.assertEqual(tr_map["公益三部::王五"]["parse_status"], "dirty")
+        self.assertEqual(tr_map[gm3["公益一部三局::富大鹏"]]["transport_no"], "CZ8949")
+        self.assertEqual(tr_map[gm3["公益一部三局::富大鹏"]]["trip_time"], "")
+        self.assertEqual(tr_map[gm3["公益一部三局::富大鹏"]]["route"], "")
+        self.assertEqual(tr_map[gm3["公益一部二局::周铭"]]["transport_no"], "CA1643 / MU5613")
+        self.assertEqual(tr_map[gm3["公益二部一局::张涛静"]]["transport_no"], "G213 / V5156")
+        self.assertEqual(tr_map[gm3["公益一部三局::周琦"]]["parse_status"], "pending_ticket")
+        self.assertEqual(tr_map[gm3["公益一部三局::周诗雅"]]["parse_status"], "pending_ticket")
+        self.assertEqual(tr_map[gm3["公益一部二局::于晓丽"]]["parse_status"], "pending_ticket")
+        self.assertEqual(tr_map[gm3["公益三部::王五"]]["parse_status"], "dirty")
 
         # 2nd sync on unchanged Excel: 100% idempotent (7 unchanged, 0 reprocessed)
         r2 = self.storage.sync_logistics_trips_from_master(tid3)
@@ -353,7 +362,7 @@ class LogisticsEngineTests(unittest.TestCase):
             tid3,
             "trips",
             [{
-                "guest_id": "公益三部::王五",
+                "guest_id": gm3["公益三部::王五"],
                 "direction": "arrival",
                 "trip_date": "2026-12-24",
                 "transport_no": "拼车",
@@ -394,11 +403,12 @@ class LogisticsEngineTests(unittest.TestCase):
         self.storage.update_task_meta(tid4, master_file=str(master4))
         self.storage.sync_logistics_guests(tid4)
 
+        gm4 = self._gmap(tid4)
         # 1. Legacy room with empty hotel_id ("主酒店") MUST be deletable via save_hotels_config([])
         self.storage.upsert_logistics_items(
             tid4,
             "rooms",
-            [{"room_id": "legacy_rm_1", "hotel_name": "主酒店", "room_type": "标间", "capacity": 2, "slots": [{"type": "guest", "guest_id": "一部::男客1"}]}],
+            [{"room_id": "legacy_rm_1", "hotel_name": "主酒店", "room_type": "标间", "capacity": 2, "slots": [{"type": "guest", "guest_id": gm4["一部::男客1"]}]}],
             actor="agent",
         )
         del_res = self.storage.save_logistics_hotels_config(tid4, [], sync_rooms=True)
@@ -432,8 +442,8 @@ class LogisticsEngineTests(unittest.TestCase):
             if len(r["slots"]) == 2
         ]
         self.assertEqual(len(male_pairs), 2)
-        self.assertIn(["一部::男客1", "一部::男客2"], male_pairs)
-        self.assertIn(["一部::男客3", "一部::男工1"], male_pairs)
+        self.assertIn(sorted([gm4["一部::男客1"], gm4["一部::男客2"]]), male_pairs)
+        self.assertIn(sorted([gm4["一部::男客3"], gm4["一部::男工1"]]), male_pairs)
 
         # 4. Rough assign remaining 二部 & 三部 into h1 -> top up 女客1's 1-person room + pair 男客4+男客5!
         ra2 = self.storage.logistics_room_action(tid4, "rough_assign", {"hotel_id": "h1"})
@@ -466,26 +476,27 @@ class LogisticsEngineTests(unittest.TestCase):
             tid5,
             [{"id": "h1", "name": "四季酒店", "nights": 2, "roomTypes": [{"id": "rt1", "name": "标间", "cap": 2, "count": 2, "unit_price": 400, "order": 1}]}],
         )
+        gm5 = self._gmap(tid5)
         rms = self.storage.get_logistics_board(tid5)["rooms"]
         r1, r2 = rms[0]["room_id"], rms[1]["room_id"]
-        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r1, "guest_id": "一部::甲A"})
-        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r1, "guest_id": "一部::乙B"})
-        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r2, "guest_id": "一部::丙C"})
-        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r2, "guest_id": "一部::丁D"})
+        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r1, "guest_id": gm5["一部::甲A"]})
+        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r1, "guest_id": gm5["一部::乙B"]})
+        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r2, "guest_id": gm5["一部::丙C"]})
+        self.storage.logistics_room_action(tid5, "place_guest", {"room_id": r2, "guest_id": gm5["一部::丁D"]})
 
         # Hotel is 100% full; drag 丙C onto 乙B -> swap rooms!
         sw = self.storage.logistics_room_action(
             tid5,
             "swap_guests",
-            {"source_guest_id": "一部::丙C", "target_guest_id": "一部::乙B", "target_room_id": r1},
+            {"source_guest_id": gm5["一部::丙C"], "target_guest_id": gm5["一部::乙B"], "target_room_id": r1},
         )
         self.assertEqual(sw["status"], "swapped")
         self.assertEqual(sw["mode"], "room_to_room")
 
         b_sw = self.storage.get_logistics_board(tid5)
         rm_map = {r["room_id"]: [sl["guest_id"] for sl in r["slots"]] for r in b_sw["rooms"]}
-        self.assertEqual(rm_map[r1], ["一部::甲A", "一部::丙C"])
-        self.assertEqual(rm_map[r2], ["一部::乙B", "一部::丁D"])
+        self.assertEqual(rm_map[r1], [gm5["一部::甲A"], gm5["一部::丙C"]])
+        self.assertEqual(rm_map[r2], [gm5["一部::乙B"], gm5["一部::丁D"]])
         self.assertGreater(b_sw["room_undo_depth"], 0)
 
         # Undo restores original [甲A, 乙B] and [丙C, 丁D]
@@ -493,8 +504,8 @@ class LogisticsEngineTests(unittest.TestCase):
         self.assertEqual(ud["status"], "undone")
         b_ud = self.storage.get_logistics_board(tid5)
         rm_map2 = {r["room_id"]: [sl["guest_id"] for sl in r["slots"]] for r in b_ud["rooms"]}
-        self.assertEqual(rm_map2[r1], ["一部::甲A", "一部::乙B"])
-        self.assertEqual(rm_map2[r2], ["一部::丙C", "一部::丁D"])
+        self.assertEqual(rm_map2[r1], [gm5["一部::甲A"], gm5["一部::乙B"]])
+        self.assertEqual(rm_map2[r2], [gm5["一部::丙C"], gm5["一部::丁D"]])
 
 
     def test_v118_worker_config_cache_and_batch_fill(self) -> None:
@@ -1764,16 +1775,17 @@ class LogisticsEngineTests(unittest.TestCase):
             ],
         )
 
+        gm = self._gmap(tid)
         # Bind 张搭档A + 李搭档B to 标间, and 王错峰A + 赵错峰B (staggered arrival) to 标间
         self.storage.logistics_room_action(
             tid,
             "set_room_pref",
-            {"mode": "paired", "guest_ids": ["一部::张搭档A", "一部::李搭档B"], "room_type_pref": "标间"},
+            {"mode": "paired", "guest_ids": [gm["一部::张搭档A"], gm["一部::李搭档B"]], "room_type_pref": "标间"},
         )
         self.storage.logistics_room_action(
             tid,
             "set_room_pref",
-            {"mode": "paired", "guest_ids": ["二部::王错峰A", "二部::赵错峰B"], "room_type_pref": "标间"},
+            {"mode": "paired", "guest_ids": [gm["二部::王错峰A"], gm["二部::赵错峰B"]], "room_type_pref": "标间"},
         )
 
         # 1. Simulate legacy frontend passing ONLY lead guest ID of bound pair on day 12-20 + strangers
@@ -1783,7 +1795,7 @@ class LogisticsEngineTests(unittest.TestCase):
             {
                 "hotel_id": "h1",
                 "day": "2026-12-20",
-                "guest_ids": ["一部::张搭档A", "二部::王错峰A", "一部::路人甲", "二部::路人乙"],
+                "guest_ids": [gm["一部::张搭档A"], gm["二部::王错峰A"], gm["一部::路人甲"], gm["二部::路人乙"]],
             },
         )
         b1 = self.storage.get_logistics_board(tid)
@@ -1791,26 +1803,26 @@ class LogisticsEngineTests(unittest.TestCase):
         stays_by_gid = {st["guest_id"]: st["room_id"] for st in b1["room_stays"]}
 
         # 张搭档A & 李搭档B must BOTH be placed together in the SAME 标间
-        self.assertIn("一部::张搭档A", stays_by_gid)
-        self.assertIn("一部::李搭档B", stays_by_gid)
-        self.assertEqual(stays_by_gid["一部::张搭档A"], stays_by_gid["一部::李搭档B"])
-        self.assertEqual(room_by_id[stays_by_gid["一部::张搭档A"]]["room_type"], "标间")
+        self.assertIn(gm["一部::张搭档A"], stays_by_gid)
+        self.assertIn(gm["一部::李搭档B"], stays_by_gid)
+        self.assertEqual(stays_by_gid[gm["一部::张搭档A"]], stays_by_gid[gm["一部::李搭档B"]])
+        self.assertEqual(room_by_id[stays_by_gid[gm["一部::张搭档A"]]]["room_type"], "标间")
 
         # 王错峰A arrived 12-20 alone; 路人乙 must NOT be mixed into 王错峰A's room
-        self.assertIn("二部::王错峰A", stays_by_gid)
-        self.assertIn("二部::路人乙", stays_by_gid)
-        self.assertNotEqual(stays_by_gid["二部::王错峰A"], stays_by_gid["二部::路人乙"])
-        self.assertEqual(room_by_id[stays_by_gid["二部::王错峰A"]]["room_type"], "标间")
+        self.assertIn(gm["二部::王错峰A"], stays_by_gid)
+        self.assertIn(gm["二部::路人乙"], stays_by_gid)
+        self.assertNotEqual(stays_by_gid[gm["二部::王错峰A"]], stays_by_gid[gm["二部::路人乙"]])
+        self.assertEqual(room_by_id[stays_by_gid[gm["二部::王错峰A"]]]["room_type"], "标间")
 
         # 2. On 12-21, 赵错峰B arrives -> rough_assign must merge 赵错峰B into 王错峰A's exact room
         self.storage.logistics_room_action(
             tid,
             "rough_assign",
-            {"hotel_id": "h1", "day": "2026-12-21", "guest_ids": ["二部::赵错峰B"]},
+            {"hotel_id": "h1", "day": "2026-12-21", "guest_ids": [gm["二部::赵错峰B"]]},
         )
         b2 = self.storage.get_logistics_board(tid)
         stays_by_gid2 = {st["guest_id"]: st["room_id"] for st in b2["room_stays"]}
-        self.assertEqual(stays_by_gid2["二部::王错峰A"], stays_by_gid2["二部::赵错峰B"])
+        self.assertEqual(stays_by_gid2[gm["二部::王错峰A"]], stays_by_gid2[gm["二部::赵错峰B"]])
 
         # 3. Running repack_room_type on 标间 must NEVER split bound pairs or mix strangers into them
         self.storage.logistics_room_action(
@@ -1820,9 +1832,9 @@ class LogisticsEngineTests(unittest.TestCase):
         )
         b3 = self.storage.get_logistics_board(tid)
         stays_by_gid3 = {st["guest_id"]: st["room_id"] for st in b3["room_stays"]}
-        self.assertEqual(stays_by_gid3["一部::张搭档A"], stays_by_gid3["一部::李搭档B"])
-        self.assertEqual(stays_by_gid3["二部::王错峰A"], stays_by_gid3["二部::赵错峰B"])
-        self.assertNotEqual(stays_by_gid3["二部::王错峰A"], stays_by_gid3["二部::路人乙"])
+        self.assertEqual(stays_by_gid3[gm["一部::张搭档A"]], stays_by_gid3[gm["一部::李搭档B"]])
+        self.assertEqual(stays_by_gid3[gm["二部::王错峰A"]], stays_by_gid3[gm["二部::赵错峰B"]])
+        self.assertNotEqual(stays_by_gid3[gm["二部::王错峰A"]], stays_by_gid3[gm["二部::路人乙"]])
 
     def test_rough_assign_enforces_room_type_pref_strictly_and_supports_custom_types(self) -> None:
         master_rt = self.ws / "房型硬约束粗排测试.xlsx"
@@ -1857,10 +1869,11 @@ class LogisticsEngineTests(unittest.TestCase):
             ],
         )
 
+        gm = self._gmap(tid)
         # Two guests request 大床 (only 1 大床房 exists), one requests custom room type 江景行政阁
-        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好大床1", "room_type_pref": "大床"})
-        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好大床2", "room_type_pref": "大床"})
-        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": "一部::偏好自建房", "room_type_pref": "江景行政阁"})
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": gm["一部::偏好大床1"], "room_type_pref": "大床"})
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": gm["一部::偏好大床2"], "room_type_pref": "大床"})
+        self.storage.logistics_room_action(tid, "set_room_pref", {"guest_id": gm["一部::偏好自建房"], "room_type_pref": "江景行政阁"})
 
         self.storage.logistics_room_action(tid, "rough_assign", {"hotel_id": "h1", "day": "2026-12-20"})
         board = self.storage.get_logistics_board(tid)
@@ -1868,17 +1881,17 @@ class LogisticsEngineTests(unittest.TestCase):
         stays_by_gid = {st["guest_id"]: st["room_id"] for st in board["room_stays"]}
 
         # Exactly one 大床 guest placed in 豪华大床房; the second stays unplaced (NEVER overflowed into 标间)
-        king_placed = [gid for gid in ("一部::偏好大床1", "一部::偏好大床2") if gid in stays_by_gid]
+        king_placed = [gid for gid in (gm["一部::偏好大床1"], gm["一部::偏好大床2"]) if gid in stays_by_gid]
         self.assertEqual(len(king_placed), 1)
         self.assertEqual(room_by_id[stays_by_gid[king_placed[0]]]["room_type"], "豪华大床房")
 
         # Custom room type guest lands precisely in 江景行政阁
-        self.assertIn("一部::偏好自建房", stays_by_gid)
-        self.assertEqual(room_by_id[stays_by_gid["一部::偏好自建房"]]["room_type"], "江景行政阁")
+        self.assertIn(gm["一部::偏好自建房"], stays_by_gid)
+        self.assertEqual(room_by_id[stays_by_gid[gm["一部::偏好自建房"]]]["room_type"], "江景行政阁")
 
         # Guest with no room_type_pref is placed normally in 标间
-        self.assertIn("一部::普通不限", stays_by_gid)
-        self.assertEqual(room_by_id[stays_by_gid["一部::普通不限"]]["room_type"], "标间")
+        self.assertIn(gm["一部::普通不限"], stays_by_gid)
+        self.assertEqual(room_by_id[stays_by_gid[gm["一部::普通不限"]]]["room_type"], "标间")
 
 if __name__ == "__main__":
     unittest.main()

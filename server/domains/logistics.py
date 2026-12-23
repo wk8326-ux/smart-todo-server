@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 import re
 import os
+import secrets
 import sqlite3
 import ssl
 import threading
@@ -1087,10 +1088,13 @@ def _parse_raw_trip_cell(
     }
 
 
-def _make_guest_id(name: str, dept: str = "") -> str:
-    nm = str(name or "").strip()
-    dp = str(dept or "").strip()
-    return f"{dp}::{nm}" if dp else nm
+def _make_guest_id(name: str = "", dept: str = "") -> str:
+    """Generate an opaque, surname/dept-free surrogate primary key (`gst_<10 hex>`)."""
+    return f"gst_{secrets.token_hex(5)}"
+
+
+def _is_opaque_guest_id(gid: str) -> bool:
+    return bool(re.match(r"^gst_[0-9a-f]{8,}$", str(gid or "").strip()))
 
 
 def _normalize_slots(raw_slots: Any) -> list[dict[str, str]]:
@@ -3060,7 +3064,7 @@ class LogisticsStore:
                 if val_x:
                     extra_map[clean_lbl] = val_x
             parsed_rows.append({
-                "nm": nm, "dp": dp, "gid": _make_guest_id(nm, dp),
+                "nm": nm, "dp": dp, "gid": "",
                 "sex": sex, "mob": mob, "idv": idv, "is_staff": is_staff,
                 "diet": diet, "inviter": inviter, "inviter_phone": inviter_phone,
                 "extra": extra_map,
@@ -3069,20 +3073,45 @@ class LogisticsStore:
         # Pre-flight mass-change guard (>20 diff) before mutating DB
         need_backup = False
         with self._connect(task_id) as pre_conn:
-            existing_by_idcard = {
-                str(r["id_card"]): str(r["guest_id"])
-                for r in pre_conn.execute("SELECT guest_id, id_card FROM guests WHERE id_card IS NOT NULL AND id_card != ''").fetchall()
-            }
-            cur_confirmed_ids = {
-                str(r["guest_id"])
-                for r in pre_conn.execute(
-                    "SELECT guest_id FROM guests WHERE status = 'active' AND COALESCE(attendance_status, 'confirmed') != 'cancelled'"
-                ).fetchall()
-            }
+            all_existing_rows = pre_conn.execute(
+                "SELECT guest_id, name, dept, id_card, status, attendance_status FROM guests"
+            ).fetchall()
+            existing_by_idcard: dict[str, str] = {}
+            existing_by_nd: dict[tuple[str, str], str] = {}
+            existing_by_name: dict[str, list[str]] = defaultdict(list)
+            cur_confirmed_ids: set[str] = set()
+            for r in all_existing_rows:
+                g_id = str(r["guest_id"])
+                g_idv = str(r["id_card"] or "").strip()
+                g_nm = str(r["name"] or "").strip()
+                g_dp = str(r["dept"] or "").strip()
+                if g_idv:
+                    existing_by_idcard[g_idv] = g_id
+                if g_nm:
+                    existing_by_nd.setdefault((g_nm, g_dp), g_id)
+                    existing_by_name[g_nm].append(g_id)
+                if str(r["status"] or "") == "active" and str(r["attendance_status"] or "confirmed") != "cancelled":
+                    cur_confirmed_ids.add(g_id)
+
+            def _resolve_existing_gid(nm_v: str, dp_v: str, idv_v: str) -> str:
+                if len(idv_v) >= 10 and idv_v in existing_by_idcard:
+                    return existing_by_idcard[idv_v]
+                if (nm_v, dp_v) in existing_by_nd:
+                    return existing_by_nd[(nm_v, dp_v)]
+                if not dp_v and len(existing_by_name.get(nm_v, [])) == 1:
+                    return existing_by_name[nm_v][0]
+                return ""
+
             preview_gids: set[str] = set()
+            seen_new_nd: dict[tuple[str, str], str] = {}
             for pr in parsed_rows:
-                cand_gid = existing_by_idcard.get(pr["idv"]) if len(pr["idv"]) >= 10 else None
-                preview_gids.add(cand_gid or pr["gid"])
+                cand_gid = _resolve_existing_gid(pr["nm"], pr["dp"], pr["idv"])
+                if not cand_gid:
+                    nd_k = (pr["nm"], pr["dp"])
+                    cand_gid = seen_new_nd.get(nd_k) or _make_guest_id()
+                    seen_new_nd[nd_k] = cand_gid
+                pr["gid"] = cand_gid
+                preview_gids.add(cand_gid)
             online_authority_pre = self._load_meta_json(pre_conn, 'online_master_authority', {})
             preview_gids.difference_update(g for g,state in online_authority_pre.items() if state == 'archived')
             preview_gids.update(g for g,state in online_authority_pre.items() if state == 'active' and g in cur_confirmed_ids)
@@ -3335,18 +3364,22 @@ class LogisticsStore:
         with self._connect(task_id) as conn:
             guest_rows = conn.execute("SELECT guest_id, name, dept FROM guests").fetchall()
         by_key = {r["guest_id"]: r["guest_id"] for r in guest_rows}
+        by_nd = {(str(r["name"] or "").strip(), str(r["dept"] or "").strip()): r["guest_id"] for r in guest_rows}
         by_name: dict[str, list[str]] = defaultdict(list)
         for r in guest_rows:
-            by_name[r["name"]].append(r["guest_id"])
+            by_name[str(r["name"] or "").strip()].append(r["guest_id"])
 
         for r in rows:
             nm = str(r.get(name_col, "")).strip()
             if not nm:
                 continue
             dp = str(r.get(dept_col, "")).strip() if dept_col else ""
-            gid = _make_guest_id(nm, dp)
-            if gid not in by_key and len(by_name.get(nm, [])) == 1:
+            gid = by_nd.get((nm, dp), "")
+            if not gid and len(by_name.get(nm, [])) == 1:
                 gid = by_name[nm][0]
+            if not gid:
+                legacy_key = f"{dp}::{nm}" if dp else nm
+                gid = by_key.get(legacy_key) or _make_guest_id()
             term = str(r.get(term_col, "")).strip() if term_col else ""
 
             arr_no = str(r.get(arr_no_col, "")).strip() if arr_no_col else ""
@@ -3424,7 +3457,16 @@ class LogisticsStore:
                 if k == "guests":
                     nm = str(item.get("name") or "").strip()
                     dp = str(item.get("dept") or "").strip()
-                    gid = str(item.get("guest_id") or _make_guest_id(nm, dp)).strip()
+                    gid = str(item.get("guest_id") or "").strip()
+                    if not gid and nm:
+                        hit = conn.execute(
+                            "SELECT guest_id FROM guests WHERE name = ? AND dept = ?",
+                            (nm, dp),
+                        ).fetchone()
+                        if hit:
+                            gid = str(hit["guest_id"])
+                        else:
+                            gid = _make_guest_id()
                     if not gid:
                         continue
                     cur = conn.execute("SELECT review_state FROM guests WHERE guest_id = ?", (gid,)).fetchone()
@@ -5024,18 +5066,22 @@ class LogisticsStore:
             )
             guest_rows = conn.execute("SELECT guest_id, name, dept FROM guests").fetchall()
             by_key = {r["guest_id"]: r["guest_id"] for r in guest_rows}
+            by_nd = {(str(r["name"] or "").strip(), str(r["dept"] or "").strip()): r["guest_id"] for r in guest_rows}
             by_name: dict[str, list[str]] = defaultdict(list)
             for r in guest_rows:
-                by_name[r["name"]].append(r["guest_id"])
+                by_name[str(r["name"] or "").strip()].append(r["guest_id"])
 
             for r in rows:
                 nm = str(r.get(name_col, "")).strip()
                 if not nm or self._is_summary_row_name(nm):
                     continue
                 dp = str(r.get(dept_col, "")).strip() if dept_col else ""
-                gid = _make_guest_id(nm, dp)
-                if gid not in by_key and len(by_name.get(nm, [])) == 1:
+                gid = by_nd.get((nm, dp), "")
+                if not gid and len(by_name.get(nm, [])) == 1:
                     gid = by_name[nm][0]
+                if not gid:
+                    legacy_key = f"{dp}::{nm}" if dp else nm
+                    gid = by_key.get(legacy_key, "")
                 if gid not in by_key:
                     continue
                 if self._load_meta_json(conn, 'online_master_authority', {}).get(gid) == 'archived':
@@ -10413,6 +10459,151 @@ class LogisticsStore:
             return "", f"手机号格式异常「{s}」（应为 7~15 位数字）"
         return cleaned, ""
 
+    def _rewrite_guest_ids_conn(self, conn: sqlite3.Connection, mapping: dict[str, str]) -> dict[str, int]:
+        """Atomically rewrite guest_ids across all tables and meta JSON entries within an active transaction."""
+        clean_map = {str(k).strip(): str(v).strip() for k, v in (mapping or {}).items() if k and v and k != v}
+        if not clean_map:
+            return {"guests": 0, "trips": 0, "room_stays": 0, "rooms": 0, "meals": 0, "transfers": 0}
+
+        counts = {"guests": 0, "trips": 0, "room_stays": 0, "rooms": 0, "meals": 0, "transfers": 0}
+        now = _now_iso()
+
+        # 1. guests table
+        for old_gid, new_gid in clean_map.items():
+            cur = conn.execute("UPDATE guests SET guest_id = ?, updated_at = ? WHERE guest_id = ?", (new_gid, now, old_gid))
+            counts["guests"] += cur.rowcount
+
+        # 2. trips table (both guest_id and embedded trip_id)
+        for tr in conn.execute("SELECT trip_id, guest_id, direction FROM trips").fetchall():
+            old_gid = str(tr["guest_id"] or "")
+            new_gid = clean_map.get(old_gid)
+            if not new_gid:
+                continue
+            old_tid = str(tr["trip_id"] or "")
+            prefix = "dep" if str(tr["direction"] or "") == "departure" else "arr"
+            new_tid = old_tid.replace(old_gid, new_gid) if old_gid in old_tid else f"trp_{prefix}_{new_gid}"
+            if new_tid == old_tid:
+                conn.execute("UPDATE trips SET guest_id = ? WHERE trip_id = ?", (new_gid, old_tid))
+            else:
+                conn.execute("UPDATE trips SET trip_id = ?, guest_id = ? WHERE trip_id = ?", (new_tid, new_gid, old_tid))
+            counts["trips"] += 1
+
+        # 3. room_stays table (both guest_id and embedded stay_id)
+        for st in conn.execute("SELECT stay_id, guest_id FROM room_stays").fetchall():
+            old_gid = str(st["guest_id"] or "")
+            new_gid = clean_map.get(old_gid)
+            if not new_gid:
+                continue
+            old_sid = str(st["stay_id"] or "")
+            new_sid = old_sid.replace(old_gid, new_gid) if old_gid in old_sid else old_sid
+            if new_sid == old_sid:
+                conn.execute("UPDATE room_stays SET guest_id = ? WHERE stay_id = ?", (new_gid, old_sid))
+            else:
+                conn.execute("UPDATE room_stays SET stay_id = ?, guest_id = ? WHERE stay_id = ?", (new_sid, new_gid, old_sid))
+            counts["room_stays"] += 1
+
+        # 4. rooms / meals / transfers slots_json
+        for tbl, id_col in (("rooms", "room_id"), ("meals", "meal_id"), ("transfers", "transfer_id")):
+            for row in conn.execute(f"SELECT {id_col}, slots_json FROM {tbl}").fetchall():
+                slots = _normalize_slots(row["slots_json"])
+                changed = False
+                for sl in slots:
+                    if sl.get("type") == "guest" and sl.get("guest_id") in clean_map:
+                        sl["guest_id"] = clean_map[sl["guest_id"]]
+                        changed = True
+                if changed:
+                    conn.execute(
+                        f"UPDATE {tbl} SET slots_json = ? WHERE {id_col} = ?",
+                        (json.dumps(slots, ensure_ascii=False), row[id_col]),
+                    )
+                    counts[tbl] += 1
+
+        # 5. meta JSON keys referencing guest_id
+        tf_ov = self._load_meta_json(conn, "transfer_guest_overrides", {})
+        if isinstance(tf_ov, dict) and tf_ov:
+            new_ov: dict[str, Any] = {}
+            ov_changed = False
+            for k, v in tf_ov.items():
+                ks = str(k)
+                replaced_k = ks
+                if "::" in ks:
+                    idx_sep = ks.find("::")
+                    head, tail = ks[:idx_sep], ks[idx_sep + 2:]
+                    if tail in clean_map:
+                        replaced_k = f"{head}::{clean_map[tail]}"
+                        ov_changed = True
+                new_ov[replaced_k] = v
+            if ov_changed:
+                self._save_meta_json(conn, "transfer_guest_overrides", new_ov)
+
+        mg_ap = self._load_meta_json(conn, "mixed_gender_approvals", {})
+        if isinstance(mg_ap, dict) and mg_ap:
+            new_mg: dict[str, Any] = {}
+            mg_changed = False
+            for k, v in mg_ap.items():
+                ks = str(k)
+                if "|" in ks:
+                    rm_part, g_part = ks.split("|", 1)
+                    g_items = [x.strip() for x in g_part.split(",") if x.strip()]
+                    mapped_g = [clean_map.get(x, x) for x in g_items]
+                    if mapped_g != g_items:
+                        mg_changed = True
+                    new_k = f"{rm_part}|{','.join(sorted(mapped_g))}"
+                    new_mg[new_k] = v
+                else:
+                    new_mg[ks] = v
+            if mg_changed:
+                self._save_meta_json(conn, "mixed_gender_approvals", new_mg)
+
+        baseline = self._load_meta_json(conn, "master_sync_baseline", None)
+        if isinstance(baseline, dict) and isinstance(baseline.get("master_guest_ids"), list):
+            old_ids = baseline["master_guest_ids"]
+            new_ids = [clean_map.get(str(x), str(x)) for x in old_ids]
+            if new_ids != old_ids:
+                baseline["master_guest_ids"] = new_ids
+                self._save_meta_json(conn, "master_sync_baseline", baseline)
+
+        auth_map = self._load_meta_json(conn, "online_master_authority", {})
+        if isinstance(auth_map, dict) and auth_map:
+            new_auth = {clean_map.get(str(k), str(k)): v for k, v in auth_map.items()}
+            if new_auth != auth_map:
+                self._save_meta_json(conn, "online_master_authority", new_auth)
+
+        for list_key in ("master_backfill_queue", "master_sync_alerts"):
+            lst = self._load_meta_json(conn, list_key, [])
+            if isinstance(lst, list) and lst:
+                l_changed = False
+                for item in lst:
+                    if isinstance(item, dict) and str(item.get("guest_id") or "") in clean_map:
+                        item["guest_id"] = clean_map[str(item["guest_id"])]
+                        l_changed = True
+                if l_changed:
+                    self._save_meta_json(conn, list_key, lst)
+
+        # Clear room undo stack so undoing cannot resurrect old legacy guest_ids
+        self._save_meta_json(conn, "room_undo_stack", [])
+        return counts
+
+    def migrate_legacy_guest_ids(self, task_id: str) -> dict[str, Any]:
+        """Atomically migrate all legacy non-opaque guest_ids in a project DB to `gst_<10 hex>`."""
+        with self.transaction(task_id) as conn:
+            rows = conn.execute("SELECT guest_id FROM guests ORDER BY rowid ASC").fetchall()
+            used = {str(r["guest_id"]) for r in rows}
+            mapping: dict[str, str] = {}
+            for r in rows:
+                old_gid = str(r["guest_id"] or "").strip()
+                if not old_gid or _is_opaque_guest_id(old_gid):
+                    continue
+                new_gid = _make_guest_id()
+                while new_gid in used:
+                    new_gid = _make_guest_id()
+                used.add(new_gid)
+                mapping[old_gid] = new_gid
+            if not mapping:
+                return {"migrated": 0, "counts": {}, "mapping_count": 0}
+            counts = self._rewrite_guest_ids_conn(conn, mapping)
+            return {"migrated": len(mapping), "counts": counts, "mapping_count": len(mapping)}
+
     def upsert_master_guest(
         self,
         task_id: str,
@@ -10425,16 +10616,47 @@ class LogisticsStore:
         """Partial updates never clear fields that the caller did not supply."""
         with self.transaction(task_id) as conn:
             incoming = dict(payload)
-            gid = str(incoming.get('guest_id') or _make_guest_id(incoming.get('name', ''), incoming.get('dept', '')))
-            old = conn.execute('SELECT * FROM guests WHERE guest_id = ?', (gid,)).fetchone()
+            req_gid = str(incoming.get("guest_id") or "").strip()
+            old = None
+            if req_gid:
+                old = conn.execute("SELECT * FROM guests WHERE guest_id = ?", (req_gid,)).fetchone()
+            if old is None:
+                in_idv = str(incoming.get("id_card") or "").strip()
+                if len(in_idv) >= 10:
+                    old = conn.execute(
+                        "SELECT * FROM guests WHERE id_card = ? AND id_card != ''",
+                        (in_idv,),
+                    ).fetchone()
+            if old is None:
+                in_nm = str(incoming.get("name") or "").strip()
+                in_dp = str(incoming.get("dept") or "").strip()
+                if in_nm:
+                    old = conn.execute(
+                        "SELECT * FROM guests WHERE name = ? AND dept = ?",
+                        (in_nm, in_dp),
+                    ).fetchone()
+            gid = str(old["guest_id"]) if old else (req_gid or _make_guest_id())
+            # If a legacy human-readable guest_id is renamed/replaced in place, migrate it to an opaque ID cleanly
+            if old is not None and not _is_opaque_guest_id(gid):
+                new_nm = str(incoming.get("name") or old["name"] or "").strip()
+                new_dp = str(incoming.get("dept") or old["dept"] or "").strip()
+                if new_nm != str(old["name"] or "").strip() or new_dp != str(old["dept"] or "").strip():
+                    new_gid = _make_guest_id()
+                    while conn.execute("SELECT 1 FROM guests WHERE guest_id = ?", (new_gid,)).fetchone():
+                        new_gid = _make_guest_id()
+                    self._rewrite_guest_ids_conn(conn, {gid: new_gid})
+                    gid = new_gid
+                    old = conn.execute("SELECT * FROM guests WHERE guest_id = ?", (gid,)).fetchone()
+                    incoming["guest_id"] = gid
             merged = dict(old) if old else {}
             if old:
-                merged['guest_id'] = gid
-                for tr in conn.execute('SELECT * FROM trips WHERE guest_id = ?', (gid,)):
-                    prefix = 'dep' if tr['direction'] == 'departure' else 'arr'
-                    for key, column in {'date': 'trip_date', 'flight': 'transport_no', 'time': 'trip_time', 'route': 'route', 'remark': 'remark'}.items():
-                        merged[f'{prefix}_{key}'] = tr[column]
+                merged["guest_id"] = gid
+                for tr in conn.execute("SELECT * FROM trips WHERE guest_id = ?", (gid,)):
+                    prefix = "dep" if tr["direction"] == "departure" else "arr"
+                    for key, column in {"date": "trip_date", "flight": "transport_no", "time": "trip_time", "route": "route", "remark": "remark"}.items():
+                        merged[f"{prefix}_{key}"] = tr[column]
             merged.update(incoming)
+            merged["guest_id"] = gid
             result = self._upsert_master_guest(
                 task_id,
                 merged,
@@ -10533,7 +10755,11 @@ class LogisticsStore:
             existing = None
             if req_gid:
                 existing = conn.execute("SELECT * FROM guests WHERE guest_id = ?", (req_gid,)).fetchone()
-            gid = req_gid if existing else (req_gid or _make_guest_id(name, dept))
+            if existing is None and len(id_card) >= 10:
+                existing = conn.execute("SELECT * FROM guests WHERE id_card = ? AND id_card != ''", (id_card,)).fetchone()
+            if existing is None:
+                existing = conn.execute("SELECT * FROM guests WHERE name = ? AND dept = ?", (name, dept)).fetchone()
+            gid = str(existing["guest_id"]) if existing else (req_gid or _make_guest_id())
             is_new = existing is None
             eff_staff = (staff_val if staff_val is not None else (int(existing["is_staff"] or 0) if existing else 0))
             eff_note = source_note or (str(existing["source_note"] or "") if existing else actor)
