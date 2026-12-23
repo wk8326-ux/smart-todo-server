@@ -144,7 +144,11 @@ export function TripsConfigSettingsTab({
             h.kv_bound ? 'KV 已绑定' : '未绑 KV',
             h.auth_enabled ? (h.auth_verified ? '密钥校验通过' : '密钥未验') : '无密钥模式',
           ];
-      toast(`${isTrain ? '12306 Worker' : '航班 Worker'} 连接正常（${tags.join(' · ')}）`, 'success');
+      if (isTrain && (h.vps_ok === false || h.ok === false)) {
+        toast(`12306 Worker 异常：上游 VPS 代理不可达（${tags.join(' · ')}），请检查代理服务或 Tunnel`, 'error');
+      } else {
+        toast(`${isTrain ? '12306 Worker' : '航班 Worker'} 连接正常（${tags.join(' · ')}）`, 'success');
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : `${isTrain ? '12306 Worker' : '航班 Worker'} 测试失败`, 'error');
     } finally {

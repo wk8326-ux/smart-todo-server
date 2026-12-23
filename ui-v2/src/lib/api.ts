@@ -515,10 +515,12 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   let data: unknown = null;
+  let jsonParseError = false;
   try {
     data = await resp.json();
   } catch {
     data = null;
+    jsonParseError = true;
   }
   if (!resp.ok) {
     if (resp.status === 401) notifyUnauthorized(url);
@@ -526,6 +528,9 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
       data && typeof data === 'object' && 'error' in data ? (data as { error?: unknown }).error : undefined;
     const errMsg = rawErr ? String(rawErr) : `请求失败 (${resp.status})`;
     throw new ApiError(errMsg, resp.status);
+  }
+  if (jsonParseError || data === null) {
+    throw new ApiError(`服务返回了空或无效响应 (${resp.status})，请重试`, resp.status || 502);
   }
   return data as T;
 }
@@ -560,6 +565,9 @@ export async function callAppTool<T = Record<string, unknown>>(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, arguments: argumentsObj }),
   });
+  if (!res || typeof res !== 'object') {
+    throw new ApiError('工具接口返回空响应，请重试', 502);
+  }
   if (res.isError) {
     const msg = res.content?.[0]?.text || res.error || '操作执行失败';
     throw new ApiError(msg, 400);
