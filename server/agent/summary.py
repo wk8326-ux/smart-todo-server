@@ -307,12 +307,36 @@ def _get_module_summary_impl(
         }
 
     # meals
-    cal = board.get("meal_calendar") or []
-    meals = board.get("meals") or []
+    raw_cal = board.get("meal_calendar")
+    cal_list: list[dict[str, Any]] = []
+    if isinstance(raw_cal, dict):
+        for dt_key in sorted(raw_cal.keys()):
+            dt_str = str(dt_key or "").strip()
+            val = raw_cal.get(dt_key)
+            if isinstance(val, dict):
+                cal_list.append({"date": dt_str, "slots": val})
+            else:
+                cal_list.append({"date": dt_str, "value": val})
+    elif isinstance(raw_cal, list):
+        for item in raw_cal:
+            if isinstance(item, dict):
+                cal_list.append(item)
+
+    meals = [m for m in (board.get("meals") or []) if isinstance(m, dict)]
     if date_f:
-        cal = [c for c in cal if str(c.get("meal_date") or c.get("date") or "") == date_f]
-        meals = [m for m in meals if str(m.get("meal_date") or "") == date_f]
+        cal_list = [
+            c for c in cal_list
+            if str(c.get("meal_date") or c.get("date") or "").strip() == date_f
+        ]
+        meals = [m for m in meals if str(m.get("meal_date") or "").strip() == date_f]
+
+    guests_by_id = {
+        str(g.get("guest_id") or ""): g
+        for g in (board.get("guests") or [])
+        if isinstance(g, dict) and g.get("guest_id")
+    }
     tables_out = []
+    total_seated = 0
     for m in meals:
         slots = m.get("slots") or []
         if isinstance(slots, str):
@@ -320,21 +344,56 @@ def _get_module_summary_impl(
                 slots = json.loads(slots)
             except Exception:
                 slots = []
-        tables_out.append({
+        if not isinstance(slots, list):
+            slots = []
+        guest_names: list[str] = []
+        guest_details: list[dict[str, Any]] = []
+        for idx_s, sl in enumerate(slots):
+            gid = ""
+            label = ""
+            if isinstance(sl, dict):
+                gid = str(sl.get("guest_id") or "").strip()
+                label = str(sl.get("name") or sl.get("label") or "").strip()
+            elif isinstance(sl, str):
+                gid = sl.strip()
+            g_obj = guests_by_id.get(gid) if gid else None
+            nm = str((g_obj or {}).get("name") or label or (gid.split("::")[-1] if "::" in gid else gid)).strip()
+            if not nm:
+                continue
+            guest_names.append(nm)
+            if include_details:
+                guest_details.append({
+                    "seat_no": idx_s + 1,
+                    "guest_id": gid,
+                    "name": nm,
+                    "dept": str((g_obj or {}).get("dept") or ""),
+                    "vip_level": str((g_obj or {}).get("vip_level") or ""),
+                    "is_staff": bool((g_obj or {}).get("is_staff")),
+                    "diet_note": str((g_obj or {}).get("diet_note") or ""),
+                })
+        seated_cnt = len(guest_names)
+        total_seated += seated_cnt
+        entry: dict[str, Any] = {
             "meal_id": str(m.get("meal_id") or ""),
             "meal_date": str(m.get("meal_date") or ""),
             "meal_slot": str(m.get("meal_slot") or ""),
             "table_no": str(m.get("table_no") or ""),
+            "venue": str(m.get("venue") or ""),
             "capacity": int(m.get("capacity") or 10),
-            "seated": len(slots) if isinstance(slots, list) else 0,
+            "seated": seated_cnt,
             "is_main": bool(m.get("is_main")),
             "locked": bool(m.get("locked")),
-        })
+            "guest_names": guest_names,
+        }
+        if include_details:
+            entry["guests"] = guest_details
+        tables_out.append(entry)
     return {
         "module": "meals",
         "date_filter": date_f,
-        "calendar_days": len(cal),
-        "calendar": cal[:30],
+        "calendar_days": len(cal_list),
+        "calendar": cal_list[:30],
         "table_count": len(tables_out),
+        "total_seated": total_seated,
         "tables": tables_out[:150],
     }

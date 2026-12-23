@@ -605,6 +605,8 @@ def _public_agent_error(exc: Exception) -> tuple[str, str]:
         return "upstream_bad_request", f"上游模型拒绝了本次请求（HTTP {status}{suffix}）。"
     if status in (500, 502, 503, 504):
         return "upstream_unavailable", f"上游模型网关异常（HTTP {status}），请稍后重试。"
+    if isinstance(exc, (AttributeError, TypeError, KeyError, NameError, IndexError, ZeroDivisionError)):
+        return "tool_runtime_error", f"后端工具执行发生内部异常（{type(exc).__name__}），并非上游模型故障，请联系管理员查看服务端日志。"
     return "upstream_error", "模型服务调用异常，请稍后重试。"
 
 
