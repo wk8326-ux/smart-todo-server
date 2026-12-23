@@ -504,7 +504,22 @@ const CompactGuestRow = React.memo(function CompactGuestRow({
       </div>
     </div>
   );
-});
+}, (prev, next) => (
+  prev.dragId === next.dragId &&
+  prev.guest === next.guest &&
+  prev.stay === next.stay &&
+  prev.windowInfo === next.windowInfo &&
+  prev.pref.mode === next.pref.mode &&
+  prev.pref.roomTypePref === next.pref.roomTypePref &&
+  prev.pref.groupId === next.pref.groupId &&
+  prev.pref.teammates.length === next.pref.teammates.length &&
+  prev.actualRoomType === next.actualRoomType &&
+  prev.selectedDay === next.selectedDay &&
+  prev.inRoom === next.inRoom &&
+  prev.isSearchHit === next.isSearchHit &&
+  prev.isPending === next.isPending &&
+  prev.canEdit === next.canEdit
+));
 
 /* ========== 高密度房间卡 ========== */
 const HighDensityRoomCard = React.memo(function HighDensityRoomCard({
@@ -863,7 +878,20 @@ const HighDensityRoomCard = React.memo(function HighDensityRoomCard({
       </div>
     </div>
   );
-});
+}, (prev, next) => (
+  prev.room === next.room &&
+  prev.dayStays === next.dayStays &&
+  prev.guestMap === next.guestMap &&
+  prev.groupMembersMap === next.groupMembersMap &&
+  prev.selectedDay === next.selectedDay &&
+  prev.conflict === next.conflict &&
+  prev.mixedApprovalNote === next.mixedApprovalNote &&
+  prev.selected === next.selected &&
+  prev.matchedGuestIds === next.matchedGuestIds &&
+  prev.pendingGuestIds === next.pendingGuestIds &&
+  prev.isClosedDay === next.isClosedDay &&
+  prev.canEdit === next.canEdit
+));
 
 /* ========== 真·酒店 PMS 交互式房态甘特时间轴（跨房拖拽 + 左右边缘拖拉改日期 + 池拖入某房某天） ========== */
 const GANTT_DAY_W = 104;
@@ -1689,6 +1717,20 @@ export function RoomsView({
     return Array.from(map.entries());
   }, [visibleHotelRooms, compareRoomsInType]);
 
+  // 预计算每间房当日入住列表与同住确认备注，保持引用稳定避免击穿 HighDensityRoomCard 的 React.memo
+  const dayStaysByRoom = React.useMemo(() => {
+    const map = new Map<string, RoomStayRecord[]>();
+    for (const r of visibleHotelRooms) {
+      const list = staysByRoom.get(r.room_id);
+      if (!list || list.length === 0) continue;
+      const filtered = list.filter((st) => st.check_in <= effectiveDay && effectiveDay < st.check_out);
+      if (filtered.length > 0) map.set(r.room_id, filtered);
+    }
+    return map;
+  }, [visibleHotelRooms, staysByRoom, effectiveDay]);
+
+  const emptyDayStaysRef = React.useRef<RoomStayRecord[]>([]);
+
   const sortedGanttRooms = React.useMemo(() => {
     const map = new Map<string, RoomRecord[]>();
     for (const r of hotelRooms) {
@@ -1764,6 +1806,17 @@ export function RoomsView({
     [board],
   );
 
+  const mixedNoteByRoom = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [roomId, dStays] of dayStaysByRoom.entries()) {
+      if (dStays.length < 2) continue;
+      const pk = `${roomId}|${dStays.map((st) => st.guest_id).sort().join(',')}`;
+      const ap = mixedApprovals[pk];
+      if (ap) map.set(roomId, ap.note || '夫妻/家属同住已确认');
+    }
+    return map;
+  }, [dayStaysByRoom, mixedApprovals]);
+
   React.useEffect(() => {
     setSelectedRoomIds([]);
   }, [selectedHotelId, effectiveDay]);
@@ -1800,12 +1853,16 @@ export function RoomsView({
     }
     setBusyAction('close_day');
     try {
-      await logisticsRoomAction(projectId, 'close_day', {
+      const res = await logisticsRoomAction(projectId, 'close_day', {
         hotel_id: activeHotel.id,
         day: effectiveDay,
         force: true,
       });
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      if (res && res.logistics_board) {
+        qc.setQueryData(['logistics-board', projectId], res.logistics_board);
+      } else {
+        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      }
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
       toast(`${shortMd(effectiveDay)} 已完成日结封账锁定`, 'success');
     } catch (err) {
@@ -3044,9 +3101,7 @@ export function RoomsView({
 
                         <div className="rooms-cq-grid">
                           {rooms.map((rm) => {
-                            const dayStays = (staysByRoom.get(rm.room_id) || []).filter(
-                              (st) => st.check_in <= effectiveDay && effectiveDay < st.check_out,
-                            );
+                            const dayStays = dayStaysByRoom.get(rm.room_id) || emptyDayStaysRef.current;
                             return (
                               <HighDensityRoomCard
                                 key={rm.room_id}
@@ -3056,15 +3111,7 @@ export function RoomsView({
                                 groupMembersMap={groupMembersMap}
                                 selectedDay={effectiveDay}
                                 conflict={conflictByRoom.get(rm.room_id)}
-                                mixedApprovalNote={(() => {
-                                  const dStays = (staysByRoom.get(rm.room_id) || []).filter(
-                                    (st) => st.check_in <= effectiveDay && effectiveDay < st.check_out,
-                                  );
-                                  if (dStays.length < 2) return undefined;
-                                  const pk = `${rm.room_id}|${dStays.map((st) => st.guest_id).sort().join(',')}`;
-                                  const ap = mixedApprovals[pk];
-                                  return ap ? ap.note || '夫妻/家属同住已确认' : undefined;
-                                })()}
+                                mixedApprovalNote={mixedNoteByRoom.get(rm.room_id)}
                                 selected={selectedRoomIds.includes(rm.room_id)}
                                 onToggleSelect={() => toggleSelectRoom(rm.room_id)}
                                 matchedGuestIds={matchedSeatedGuestIds}

@@ -3,10 +3,13 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
+  pointerWithin,
+  rectIntersection,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
@@ -39,6 +42,7 @@ import {
   type MealActionName,
   type AuthSession,
   type GuestRecord,
+  type LogisticsBoard,
   type MealTableRecord,
 } from '../lib/api';
 import { cn } from '../lib/utils';
@@ -170,7 +174,13 @@ function getDayPlanFromBoard(board: Record<string, unknown> | undefined, day: st
   };
 }
 
-function MealGuestChip({
+const mealsCollisionDetection: CollisionDetection = (args) => {
+  const pointerHits = pointerWithin(args);
+  if (pointerHits.length > 0) return pointerHits;
+  return rectIntersection(args);
+};
+
+const MealGuestChip = React.memo(function MealGuestChip({
   dragId,
   guest,
   selected,
@@ -249,9 +259,9 @@ function MealGuestChip({
       )}
     </div>
   );
-}
+});
 
-function MealExternalChip({
+const MealExternalChip = React.memo(function MealExternalChip({
   dragId,
   ext,
   selected,
@@ -304,9 +314,9 @@ function MealExternalChip({
       )}
     </div>
   );
-}
+});
 
-function DroppableMealTable({
+const DroppableMealTable = React.memo(function DroppableMealTable({
   table,
   guestMap,
   deptColorMap,
@@ -545,7 +555,17 @@ function DroppableMealTable({
       </div>
     </div>
   );
-}
+}, (prev, next) => (
+  prev.table === next.table &&
+  prev.guestMap === next.guestMap &&
+  prev.deptColorMap === next.deptColorMap &&
+  prev.selectedIds === next.selectedIds &&
+  prev.canEdit === next.canEdit &&
+  prev.dimmed === next.dimmed &&
+  prev.matched === next.matched &&
+  prev.justSwapped === next.justSwapped &&
+  prev.searchQ === next.searchQ
+));
 
 export function MealsView({
   projectId,
@@ -601,7 +621,7 @@ export function MealsView({
 
   const [importOpen, setImportOpen] = React.useState(false);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const { setNodeRef: poolRef, isOver: poolOver } = useDroppable({ id: 'mpool::unassign' });
 
   const canEdit = React.useMemo(() => {
@@ -849,20 +869,162 @@ export function MealsView({
     );
   }, [onUiContextChange, board, activeDate, activeSlot, days.length, slotTables.length, presentGuests.length, seatedIds.size]);
 
-  const runAction = async (action: MealActionName, payload: Record<string, unknown>, okMsg: string): Promise<boolean> => {
-    setBusy(true);
+  const runAction = async (
+    action: MealActionName,
+    payload: Record<string, unknown>,
+    okMsg: string,
+    opts?: { silentBusy?: boolean },
+  ): Promise<boolean> => {
+    if (!opts?.silentBusy) setBusy(true);
     try {
-      await logisticsMealAction(projectId, action, payload);
+      const res = await logisticsMealAction(projectId, action, payload);
+      if (res && res.logistics_board) {
+        qc.setQueryData(['logistics-board', projectId], res.logistics_board);
+      } else {
+        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      }
       if (okMsg) toast(okMsg, 'success');
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
       return true;
     } catch (err) {
       toast(err instanceof Error ? err.message : '排桌操作失败', 'error');
       return false;
     } finally {
-      setBusy(false);
+      if (!opts?.silentBusy) setBusy(false);
     }
+  };
+
+  // 0ms 乐观更新：本地立即移动座位芯片并异步落库，失败自动回滚
+  const runOptimisticMove = async (
+    guestIds: string[],
+    targetMealId: string,
+    okMsg: string,
+  ): Promise<boolean> => {
+    const boardKey = ['logistics-board', projectId] as const;
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    if (prevBoard) {
+      const moveSet = new Set(guestIds);
+      const regIds = guestIds.filter((id) => !id.startsWith('ext_'));
+      const extIds = guestIds.filter((id) => id.startsWith('ext_'));
+      const extLabels = new Map<string, string>();
+      const prevRaw = prevBoard as unknown as Record<string, unknown>;
+      const prevPoolMap = { ...((prevRaw.meal_external_pool || {}) as Record<string, Array<{ id: string; name: string }>>) };
+      const poolKey = `${activeDate}|${activeSlot}`;
+      const curPool = Array.isArray(prevPoolMap[poolKey]) ? prevPoolMap[poolKey] : [];
+      for (const ex of curPool) {
+        if (moveSet.has(ex.id)) extLabels.set(ex.id, ex.name);
+      }
+
+      const nextMeals = (prevBoard.meals || []).map((m) => {
+        if ((m.meal_date || '') !== activeDate || (m.meal_slot || '') !== activeSlot) return m;
+        const origSlots = m.slots || [];
+        let changed = false;
+        const kept = origSlots.filter((sl) => {
+          const slRec = sl as unknown as Record<string, string>;
+          if ((slRec.type === 'placeholder' || sl.ext_id || slRec.id) && !sl.guest_id) {
+            const eid = sl.ext_id || slRec.id || '';
+            if (eid && moveSet.has(eid)) {
+              extLabels.set(eid, slRec.label || sl.name || '外部占位');
+              changed = true;
+              return false;
+            }
+            return true;
+          }
+          if (sl.guest_id && moveSet.has(sl.guest_id)) {
+            changed = true;
+            return false;
+          }
+          return true;
+        });
+
+        if (m.meal_id === targetMealId) {
+          const appended = [...kept];
+          const existingG = new Set(appended.map((s) => s.guest_id).filter(Boolean));
+          const existingE = new Set(
+            appended
+              .map((s) => {
+                const r = s as unknown as Record<string, string>;
+                return s.ext_id || r.id || '';
+              })
+              .filter(Boolean),
+          );
+          for (const gid of regIds) {
+            if (!existingG.has(gid)) {
+              const gObj = guestMap.get(gid);
+              appended.push({ type: 'guest', guest_id: gid, name: gObj?.name } as unknown as NonNullable<MealTableRecord['slots']>[number]);
+              existingG.add(gid);
+            }
+          }
+          for (const eid of extIds) {
+            if (!existingE.has(eid)) {
+              appended.push({ type: 'placeholder', id: eid, label: extLabels.get(eid) || extMap.get(eid)?.name || '外部占位' } as unknown as NonNullable<MealTableRecord['slots']>[number]);
+              existingE.add(eid);
+            }
+          }
+          return { ...m, slots: appended };
+        }
+        return changed ? { ...m, slots: kept } : m;
+      });
+
+      if (extIds.length > 0) {
+        const nextPool = curPool.filter((ex) => !moveSet.has(ex.id));
+        if (!targetMealId) {
+          const seen = new Set(nextPool.map((x) => x.id));
+          for (const eid of extIds) {
+            if (!seen.has(eid)) {
+              nextPool.push({ id: eid, name: extLabels.get(eid) || extMap.get(eid)?.name || '外部占位' });
+              seen.add(eid);
+            }
+          }
+        }
+        prevPoolMap[poolKey] = nextPool;
+      }
+
+      qc.setQueryData<LogisticsBoard>(boardKey, {
+        ...prevBoard,
+        meals: nextMeals,
+        ...(extIds.length > 0 ? { meal_external_pool: prevPoolMap } : {}),
+      } as LogisticsBoard);
+    }
+    void qc.cancelQueries({ queryKey: boardKey });
+    const ok = await runAction(
+      'move_guest',
+      { guest_ids: guestIds, target_meal_id: targetMealId, meal_date: activeDate, meal_slot: activeSlot },
+      okMsg,
+      { silentBusy: true },
+    );
+    if (!ok && prevBoard) {
+      qc.setQueryData(boardKey, prevBoard);
+    }
+    return ok;
+  };
+
+  // 0ms 乐观整桌互换
+  const runOptimisticSwap = async (srcId: string, dstId: string): Promise<boolean> => {
+    const boardKey = ['logistics-board', projectId] as const;
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    if (prevBoard) {
+      const srcTbl = (prevBoard.meals || []).find((m) => m.meal_id === srcId);
+      const dstTbl = (prevBoard.meals || []).find((m) => m.meal_id === dstId);
+      if (srcTbl && dstTbl) {
+        const nextMeals = (prevBoard.meals || []).map((m) => {
+          if (m.meal_id === srcId) return { ...m, slots: dstTbl.slots || [] };
+          if (m.meal_id === dstId) return { ...m, slots: srcTbl.slots || [] };
+          return m;
+        });
+        qc.setQueryData<LogisticsBoard>(boardKey, { ...prevBoard, meals: nextMeals });
+      }
+    }
+    void qc.cancelQueries({ queryKey: boardKey });
+    setSwappedIds([srcId, dstId]);
+    setTimeout(() => setSwappedIds([]), 1200);
+    const ok = await runAction('swap_tables', { meal_id_a: srcId, meal_id_b: dstId }, '已互换两张餐桌位置', {
+      silentBusy: true,
+    });
+    if (!ok && prevBoard) {
+      qc.setQueryData(boardKey, prevBoard);
+    }
+    return ok;
   };
 
   // 点击人名选中（支持 Ctrl 多选、Shift 连选）
@@ -891,17 +1053,13 @@ export function MealsView({
   // 快捷移桌目录执行
   const handleQuickMove = async (targetMealId: string) => {
     if (validSelectedIds.length === 0) return;
-    await runAction(
-      'move_guest',
-      {
-        guest_ids: validSelectedIds,
-        meal_date: activeDate,
-        meal_slot: activeSlot,
-        target_meal_id: targetMealId,
-      },
-      targetMealId ? `已移动 ${validSelectedIds.length} 人到目标桌` : `已将 ${validSelectedIds.length} 人退回待排池`,
-    );
+    const ids = [...validSelectedIds];
     setSelectedIds([]);
+    await runOptimisticMove(
+      ids,
+      targetMealId,
+      targetMealId ? `已移动 ${ids.length} 人到目标桌` : `已将 ${ids.length} 人退回待排池`,
+    );
   };
 
   const handleToggleVip = async (g: GuestRecord) => {
@@ -1066,10 +1224,7 @@ export function MealsView({
       const srcId = activeId.slice('tabledrag::'.length);
       const dstId = overId.slice('table::'.length);
       if (srcId && dstId && srcId !== dstId) {
-        runAction('swap_tables', { meal_id_a: srcId, meal_id_b: dstId }, '已互换两张餐桌位置').then((ok) => { if (!ok) return;
-          setSwappedIds([srcId, dstId]);
-          setTimeout(() => setSwappedIds([]), 1200);
-        });
+        void runOptimisticSwap(srcId, dstId);
       }
       return;
     }
@@ -1085,23 +1240,15 @@ export function MealsView({
     if (batchIds.length === 0) return;
 
     if (overId === 'mpool::unassign' && sourceTableId) {
-      runAction(
-        'move_guest',
-        { guest_ids: batchIds, target_meal_id: '', meal_date: activeDate, meal_slot: activeSlot },
-        '已移回待排区',
-      );
       setSelectedIds([]);
+      void runOptimisticMove(batchIds, '', '已移回待排区');
       return;
     }
     if (overId.startsWith('table::')) {
       const targetMealId = overId.slice('table::'.length);
       if (targetMealId === sourceTableId && batchIds.length === 1) return;
-      runAction(
-        'move_guest',
-        { guest_ids: batchIds, target_meal_id: targetMealId, meal_date: activeDate, meal_slot: activeSlot },
-        '已更新桌位安排',
-      );
       setSelectedIds([]);
+      void runOptimisticMove(batchIds, targetMealId, '已更新桌位安排');
     }
   };
 
@@ -1124,7 +1271,7 @@ export function MealsView({
     : singleExt?.meal_id || '';
 
   return (
-    <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={mealsCollisionDetection} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
       <div
         className="animate-view-in relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
         onClick={() => validSelectedIds.length > 0 && setSelectedIds([])}
@@ -1473,8 +1620,8 @@ export function MealsView({
                     return (
                       <div
                         key={t.meal_id}
-                        onMouseEnter={() => setHoveredTable({ title: t.table_no || '桌位', depts: tDepts })}
-                        onMouseLeave={() => setHoveredTable(null)}
+                        onMouseEnter={() => { if (!activeDragLabel) setHoveredTable({ title: t.table_no || '桌位', depts: tDepts }); }}
+                        onMouseLeave={() => { if (!activeDragLabel) setHoveredTable(null); }}
                       >
                       <DroppableMealTable
                         table={t}
@@ -1487,7 +1634,7 @@ export function MealsView({
                         justSwapped={swappedIds.includes(t.meal_id)}
                         searchQ={searchQ}
                         onSelectItem={handleSelectItem}
-                        onHoverTable={(mid) => setHoveredTable(mid ? { title: t.table_no || '桌位', depts: tDepts } : null)}
+                        onHoverTable={(mid) => { if (!activeDragLabel) setHoveredTable(mid ? { title: t.table_no || '桌位', depts: tDepts } : null); }}
                         onEditTable={() => {
                           setEditTable(t);
                           setEditTableNo(t.table_no || '');
@@ -1505,13 +1652,7 @@ export function MealsView({
                           )
                         }
                         onDelete={() => { if (window.confirm(`确认删除「${t.table_no || '该餐桌'}」？已入座人员将退回待排池。`)) void runAction('delete_table', { meal_id: t.meal_id }, '已删除桌位'); }}
-                        onUnseatGuest={(gid) =>
-                          runAction(
-                            'move_guest',
-                            { guest_id: gid, target_meal_id: '', meal_date: activeDate, meal_slot: activeSlot },
-                            '已移回待排区',
-                          )
-                        }
+                        onUnseatGuest={(gid) => void runOptimisticMove([gid], '', '已移回待排区')}
                         onRemoveExternal={(eid) =>
                           runAction(
                             'delete_external_guests',
@@ -2030,7 +2171,7 @@ export function MealsView({
         />
       </div>
 
-      <DragOverlay>
+      <DragOverlay dropAnimation={null} className="pointer-events-none will-change-transform">
         {activeDragLabel ? (
           <div className="rounded-[6px] border border-[var(--accent)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12.5px] font-medium shadow-lg">
             {activeDragLabel}
