@@ -286,7 +286,7 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
                 {
                     "id": "h1",
                     "name": "商贸酒店",
-                    "types": [{"id": "rt_twin", "name": "标间", "cap": 2, "count": 4}],
+                    "roomTypes": [{"id": "rt_twin", "name": "标间", "cap": 2, "count": 4}],
                 }
             ],
         )
@@ -329,7 +329,7 @@ def test_paired_room_guard_conflicts_and_binding_warnings():
         # Remove 刘铁峰 so r1 has 1 bed free, then try placing 常永军 into r1 -> MUST be blocked
         b_mid = st.get_logistics_board(pid)
         liu_stay = next(s for s in b_mid["room_stays"] if s["guest_id"] == ids["刘铁峰"])
-        st.logistics_room_action(pid, "remove_stay", {"stay_id": liu_stay["stay_id"]})
+        st.logistics_room_action(pid, "remove_stay", {"stay_id": liu_stay["stay_id"], "single_only": True})
         try:
             st.logistics_room_action(pid, "place_guest_stay", {"room_id": r1, "guest_id": ids["常永军"], "check_in": "2026-12-24", "check_out": "2026-12-26", "check_cap": True})
             raise AssertionError("Expected outsider blocked from joining paired guest room")

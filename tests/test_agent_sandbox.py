@@ -265,11 +265,14 @@ rd = get_rooms_data()
 
         # 5. lookup_transport_schedule reads worker config from deps.storage.logistics
         st.save_logistics_worker_config(worker_url="https://example-worker.invalid", worker_token="tok123")
-        # Seed a cached flight directly in logistics transport cache and verify cache hit works
+        # Seed a cached flight directly in logistics transport cache and verify cache hit works.
+        # Use a date beyond the 2-day live-bypass window so this test stays deterministic on any day.
+        from datetime import date, timedelta
+        cache_date = (date.today() + timedelta(days=5)).isoformat()
         st.logistics._upsert_schedule_cache(
             [
                 {
-                    "trip_date": "2026-12-24",
+                    "trip_date": cache_date,
                     "transport_no": "CZ6657",
                     "transport_type": "flight",
                     "airline": "南方航空",
@@ -284,7 +287,7 @@ rd = get_rooms_data()
             ]
         )
         lk_fn = _WORKDESK_AGENT._function_toolset.tools["lookup_transport_schedule"].function
-        lk_res = lk_fn(ctx, transport_no="CZ6657", trip_date="2026-12-24")
+        lk_res = lk_fn(ctx, transport_no="CZ6657", trip_date=cache_date)
         assert lk_res.get("ok") is True, lk_res
         assert lk_res.get("from_cache") is True
         assert lk_res.get("trip_time") == "07:00-11:35"
