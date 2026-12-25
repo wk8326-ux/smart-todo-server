@@ -545,9 +545,32 @@ class BusinessService:
         virtual = list(stays)
         requested_pairs = data.get('cohabit_groups') or []
         hotel_config = {h['id']:h for h in self.store._load_meta_json(conn, 'hotels_config', [])}
+        gid_set = set(gids)
+        batch_name_to_gids: dict[str, list[str]] = {}
+        for gid in gids:
+            g_obj = guests.get(gid)
+            if g_obj:
+                nm = str(g_obj.get('name') or '').strip()
+                if nm:
+                    batch_name_to_gids.setdefault(nm, []).append(gid)
         pair_index = {}
-        for group in requested_pairs:
-            if not isinstance(group, list) or len(group) != 2 or len(set(group)) != 2 or any(g not in gids for g in group):
+        for raw_group in requested_pairs:
+            if not isinstance(raw_group, list) or len(raw_group) != 2:
+                raise ValueError('同住组合必须明确指定两位本批人员')
+            group: list[str] = []
+            for token in raw_group:
+                tok = str(token or '').strip()
+                if tok in gid_set:
+                    group.append(tok)
+                else:
+                    matched_ids = batch_name_to_gids.get(tok) or []
+                    if len(matched_ids) == 1:
+                        group.append(matched_ids[0])
+                    elif len(matched_ids) > 1:
+                        raise ValueError(f'同住组合中的姓名「{tok}」在本批存在重名，请改传 guest_id')
+                    else:
+                        raise ValueError('同住组合必须明确指定两位本批人员')
+            if len(set(group)) != 2:
                 raise ValueError('同住组合必须明确指定两位本批人员')
             require(account, str(data.get('_project_id') or ''), 'changes.propose', is_admin=is_admin)
             reasons.append('夫妻/家属同住需人工确认具体人员及日期')

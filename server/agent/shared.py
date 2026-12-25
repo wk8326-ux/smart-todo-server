@@ -59,7 +59,7 @@ def _now_as_of() -> str:
 _TOOL_CLEAR_KEEP_RECENT = 2
 _TOOL_CLEAR_THRESHOLD_CHARS = 600
 _TOOL_TURN_HIGH_WATER_CHARS = 120_000
-_TOOL_PAYLOAD_CAP_CHARS = 80_000
+_TOOL_PAYLOAD_CAP_CHARS = 24_000
 _PRESERVE_SUMMARY_KEYS = (
     "status", "module", "group_by", "reconcile_job_id", "plan_id", "plan_status",
     "requires_review", "total_matched", "total_active_guests", "staff_count",
@@ -187,7 +187,7 @@ def _cap_tool_payload(res: dict[str, Any], *, max_chars: int = _TOOL_PAYLOAD_CAP
         return res
 
     capped = dict(res)
-    for list_key in ("rows", "matches", "guests", "batches", "tables", "rooms", "stays", "arrival_flights", "departure_flights"):
+    for list_key in ("rows", "matches", "guests", "batches", "tables", "rooms", "stays", "arrival_flights", "departure_flights", "changes", "entries"):
         val = capped.get(list_key)
         if isinstance(val, list) and len(val) > 10:
             while len(val) > 5:
@@ -223,6 +223,16 @@ def mask_id_card(raw: Any) -> str:
     if len(s) >= 8:
         return f"{s[:3]}********{s[-4:]}"
     return "***" if s else ""
+
+
+def mask_pii_in_text(raw: Any) -> str:
+    """Mask mainland 11-digit mobile numbers and 15/18-digit ID numbers in arbitrary text/JSON."""
+    s = str(raw or "")
+    if not s:
+        return ""
+    s = re.sub(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)", r"\1********\2", s)
+    s = re.sub(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)", r"\1****\2", s)
+    return s
 
 
 def _resolve_openai_base_url(raw_url: str) -> str:
@@ -274,13 +284,22 @@ def _resolve_project_id(deps: WorkdeskAgentDeps, requested_pid: str) -> tuple[st
         return "", "未指定项目 ID（请在项目对话中提问，或说明具体项目）"
     if hasattr(deps.storage, "get_task"):
         try:
-            if deps.storage.get_task(pid) is None:
-                if bound_pid and bound_pid != pid and deps.storage.get_task(bound_pid) is not None:
-                    pid = bound_pid
-                else:
-                    return "", f"未找到项目 ID：{pid}（请检查项目 ID 是否正确）"
+            found_task = deps.storage.get_task(pid)
+        except KeyError:
+            found_task = None
         except Exception:
-            pass
+            found_task = {"id": pid}
+        if found_task is None:
+            fallback_ok = False
+            if bound_pid and bound_pid != pid:
+                try:
+                    fallback_ok = deps.storage.get_task(bound_pid) is not None
+                except Exception:
+                    fallback_ok = False
+            if fallback_ok:
+                pid = bound_pid
+            else:
+                return "", f"未找到项目 ID：{pid}（请检查项目 ID 是否正确）"
     if not (deps.is_admin and not deps.account.get('system_only')):
         allowed = {str(x).strip() for x in (deps.account.get("allowed_projects") or []) if str(x).strip()}
         if pid not in allowed:

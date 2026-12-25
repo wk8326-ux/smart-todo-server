@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Archive,
   ArrowUpRight,
@@ -28,7 +28,13 @@ import {
   Utensils,
 } from 'lucide-react';
 import type { AuthSession, ChatThread, ProjectItem } from '../lib/api';
-import { getCollabUnreadSummary } from '../lib/api';
+import {
+  getCollabUnreadSummary,
+  getLogisticsBoard,
+  getProjectDashboard,
+  listChatMessages,
+  listCollabRequests,
+} from '../lib/api';
 import type { ProjectSubPage } from './DashboardView';
 import { cn, formatRelativeDate } from '../lib/utils';
 import {
@@ -218,8 +224,46 @@ export function Sidebar({
     }
   };
 
+  const qc = useQueryClient();
   const displayName =
     session.account?.display_name || session.account?.username || (session.is_admin ? '管理员' : '协作者');
+
+  const prefetchProjectPage = React.useCallback(
+    (projectId: string, page: ProjectSubPage) => {
+      if (page === 'dashboard') {
+        qc.prefetchQuery({
+          queryKey: ['project-dashboard', projectId],
+          queryFn: () => getProjectDashboard(projectId),
+          staleTime: 20_000,
+        });
+      } else if (page === 'collab') {
+        qc.prefetchQuery({
+          queryKey: ['collab-requests', projectId],
+          queryFn: () => listCollabRequests(projectId),
+          staleTime: 12_000,
+        });
+      } else {
+        qc.prefetchQuery({
+          queryKey: ['logistics-board', projectId],
+          queryFn: () => getLogisticsBoard(projectId),
+          staleTime: 15_000,
+        });
+      }
+    },
+    [qc],
+  );
+
+  const prefetchThread = React.useCallback(
+    (threadId: string) => {
+      if (!threadId) return;
+      qc.prefetchQuery({
+        queryKey: ['chat-messages', threadId],
+        queryFn: () => listChatMessages(threadId),
+        staleTime: 10_000,
+      });
+    },
+    [qc],
+  );
   const [collabSeenMap, setCollabSeenMap] = React.useState<Record<string, number>>(loadCollabSeenMap);
 
   React.useEffect(() => {
@@ -257,6 +301,7 @@ export function Sidebar({
             ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
         )}
+        onMouseEnter={() => prefetchThread(t.thread_id)}
         onClick={() => {
           onSelectThread(t);
           onCloseMobile();
@@ -432,6 +477,7 @@ export function Sidebar({
                             <button
                               key={pg.id}
                               type="button"
+                              onMouseEnter={() => prefetchProjectPage(proj.id, pg.id)}
                               onClick={() => {
                                 onSelectProjectPage(proj.id, pg.id);
                                 onCloseMobile();

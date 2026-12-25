@@ -981,6 +981,14 @@ class ChatStore:
     ) -> str:
         now = int(time.time())
         tid = f"trc_{now}_{secrets.token_hex(6)}"
+        import re as _re
+        def _mask_pii(val: Any) -> str:
+            s = str(val or "")
+            s = _re.sub(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)", r"\1********\2", s)
+            s = _re.sub(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)", r"\1****\2", s)
+            return s
+        masked_args = _mask_pii(args_preview)[:400]
+        masked_err = _mask_pii(error_msg)[:300]
         with self._lock, self._connect() as conn:
             conn.execute(
                 """INSERT INTO agent_tool_traces
@@ -994,11 +1002,11 @@ class ChatStore:
                     str(account_id or "")[:80],
                     str(project_id or "")[:80],
                     str(tool_name or "")[:80],
-                    str(args_preview or "")[:400],
+                    masked_args,
                     max(0, int(result_bytes or 0)),
                     max(0, int(latency_ms or 0)),
                     1 if is_error else 0,
-                    str(error_msg or "")[:300],
+                    masked_err,
                     now,
                 ),
             )
@@ -1050,8 +1058,8 @@ class ChatStore:
         import re as _re
         now = int(time.time())
         tid = str(turn_id or f"turn_{now}_{secrets.token_hex(4)}")[:80]
-        masked_prompt = _re.sub(r"\b1[3-9]\d{9}\b", "1**********", str(user_prompt_preview or ""))
-        masked_prompt = _re.sub(r"\b\d{17}[\dXx]\b", "******************", masked_prompt)[:240]
+        masked_prompt = _re.sub(r"(?<!\d)\d{17}[\dXx](?!\d)", "******************", str(user_prompt_preview or ""))
+        masked_prompt = _re.sub(r"(?<!\d)1[3-9]\d{9}(?!\d)", "1**********", masked_prompt)[:240]
         tnames = [str(x)[:64] for x in (tool_names or []) if x]
         with self._lock, self._connect() as conn:
             conn.execute(

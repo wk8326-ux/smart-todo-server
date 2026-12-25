@@ -579,7 +579,10 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
             }
         if all(_perm_level(deps, m) == "none" for m in ("overview", "master", "trips", "rooms", "transfers", "meals")):
             return {"error": "权限不足：当前账号无权检索嘉宾名单"}
-        board = deps.storage.get_logistics_board(pid)
+        try:
+            board = deps.storage.get_logistics_board(pid)
+        except KeyError:
+            return {"error": f"未找到项目 ID：{pid}，请核对当前项目"}
         if not isinstance(board, dict):
             return {"error": "未找到项目业务数据"}
         filtered = _filter_board_for_deps(board, deps)
@@ -1162,13 +1165,16 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
 
         entries.sort(key=lambda x: x.get("_ts", 0), reverse=True)
         cleaned = [{k: v for k, v in e.items() if k != "_ts"} for e in entries[:lim]]
-        return {
-            "as_of": _now_as_of(),
-            "project_id": pid,
-            "total": len(entries),
-            "showing": len(cleaned),
-            "changes": cleaned,
-        }
+        return _cap_tool_payload(
+            {
+                "as_of": _now_as_of(),
+                "project_id": pid,
+                "total": len(entries),
+                "showing": len(cleaned),
+                "changes": cleaned,
+            },
+            hint="请传 module/status 筛选或调小 limit",
+        )
 
     @agent.tool
     def lookup_transport_schedule(
@@ -1246,14 +1252,17 @@ def register_read_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
         if err:
             return {"error": err}
         allowed = _allowed_hotel_set(deps)
-        return build_room_roster(
-            deps.storage,
-            pid,
-            hotel_name=hotel_name,
-            room_nos=room_nos,
-            guest_names=guest_names,
-            only_occupied=only_occupied,
-            allowed_hotels=allowed if allowed else None,
-            limit=limit,
+        return _cap_tool_payload(
+            build_room_roster(
+                deps.storage,
+                pid,
+                hotel_name=hotel_name,
+                room_nos=room_nos,
+                guest_names=guest_names,
+                only_occupied=only_occupied,
+                allowed_hotels=allowed if allowed else None,
+                limit=limit,
+            ),
+            hint="请按 hotel_name / guest_names / room_nos 缩小查询范围",
         )
 

@@ -432,39 +432,68 @@ function WorkbenchApp({
   };
 
   const handleRenameThread = async (threadId: string, newTitle: string) => {
+    const key = ['chat-threads'];
+    const prev = qc.getQueryData<{ threads?: ChatThread[] }>(key);
+    if (prev?.threads) {
+      qc.setQueryData(key, {
+        ...prev,
+        threads: prev.threads.map((t) => (t.thread_id === threadId ? { ...t, title: newTitle } : t)),
+      });
+    }
     try {
       await updateChatThread({ thread_id: threadId, title: newTitle });
-      await qc.invalidateQueries({ queryKey: ['chat-threads'] });
+      qc.invalidateQueries({ queryKey: key });
       toast('已更新标题', 'success');
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
       toast(err instanceof Error ? err.message : '重命名失败', 'error');
     }
   };
 
   const handleArchiveThread = async (threadId: string, archived: boolean) => {
+    const key = ['chat-threads'];
+    const prev = qc.getQueryData<{ threads?: ChatThread[] }>(key);
+    if (prev?.threads) {
+      qc.setQueryData(key, {
+        ...prev,
+        threads: prev.threads.map((t) => (t.thread_id === threadId ? { ...t, archived } : t)),
+      });
+    }
     try {
       await updateChatThread({ thread_id: threadId, archived });
-      await qc.invalidateQueries({ queryKey: ['chat-threads'] });
+      qc.invalidateQueries({ queryKey: key });
       toast(archived ? '已归档会话' : '已恢复会话', 'success');
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
       toast(err instanceof Error ? err.message : '操作失败', 'error');
     }
   };
 
   const handleDeleteThread = async (threadId: string) => {
+    const key = ['chat-threads'];
+    const prev = qc.getQueryData<{ threads?: ChatThread[] }>(key);
+    const prevActive = activeThreadId;
+    if (prev?.threads) {
+      qc.setQueryData(key, {
+        ...prev,
+        threads: prev.threads.filter((t) => t.thread_id !== threadId),
+      });
+    }
+    if (activeThreadId === threadId) {
+      setActiveThreadId('');
+      try {
+        localStorage.removeItem(ACTIVE_THREAD_KEY);
+      } catch {
+        // ignore
+      }
+    }
     try {
       await deleteChatThread(threadId);
-      if (activeThreadId === threadId) {
-        setActiveThreadId('');
-        try {
-          localStorage.removeItem(ACTIVE_THREAD_KEY);
-        } catch {
-          // ignore
-        }
-      }
-      await qc.invalidateQueries({ queryKey: ['chat-threads'] });
+      qc.invalidateQueries({ queryKey: key });
       toast('已删除会话', 'success');
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
+      if (prevActive === threadId) setActiveThreadId(prevActive);
       toast(err instanceof Error ? err.message : '删除失败', 'error');
     }
   };

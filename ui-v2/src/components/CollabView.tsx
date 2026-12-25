@@ -263,13 +263,29 @@ export function CollabView({
     qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
   };
 
+  const patchRequests = (
+    updater: (list: CollabRequestItem[]) => CollabRequestItem[],
+  ): { requests?: CollabRequestItem[] } | undefined => {
+    const key = ['collab-requests', projectId];
+    const prev = qc.getQueryData<{ requests?: CollabRequestItem[] }>(key);
+    if (!prev) return undefined;
+    qc.setQueryData(key, { ...prev, requests: updater(prev.requests || []) });
+    return prev;
+  };
+
   const handleReviewPlan = async (planId: string, decision: 'approve' | 'reject') => {
     setBusyId(planId);
+    const key = ['collab-requests', projectId];
+    const nextStatus = decision === 'approve' ? 'applied' : 'rejected';
+    const prev = patchRequests((list) =>
+      list.map((r) => (r.plan_id === planId || r.req_id === planId ? { ...r, status: nextStatus } : r)),
+    );
     try {
       await reviewBusinessPlan({ project_id: projectId, plan_id: planId, decision });
       toast(decision === 'approve' ? '已审批通过并落库' : '已驳回变更计划', 'success');
       refreshAll();
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
       toast(err instanceof Error ? err.message : '操作失败', 'error');
     } finally {
       setBusyId('');
@@ -278,11 +294,25 @@ export function CollabView({
 
   const handleFollowup = async (planId: string, mod: string) => {
     setBusyId(`${planId}_${mod}`);
+    const key = ['collab-requests', projectId];
+    const prev = patchRequests((list) =>
+      list.map((r) => {
+        if (r.plan_id !== planId && r.req_id !== planId) return r;
+        return {
+          ...r,
+          followups: { ...(r.followups || {}), [mod]: 'completed' },
+          approvals: Array.isArray(r.approvals)
+            ? r.approvals.map((a) => (a.module === mod ? { ...a, status: 'completed' } : a))
+            : r.approvals,
+        };
+      }),
+    );
     try {
       await followupBusinessPlan({ project_id: projectId, plan_id: planId, module: mod, state: 'completed' });
       toast(`已确认「${MOD_LABELS[mod] || mod}」完成跟进`, 'success');
       refreshAll();
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
       toast(err instanceof Error ? err.message : '跟进失败', 'error');
     } finally {
       setBusyId('');
@@ -291,11 +321,26 @@ export function CollabView({
 
   const handleDecideCr = async (reqId: string, mod: string, decision: 'approved' | 'rejected') => {
     setBusyId(`${reqId}_${mod}`);
+    const key = ['collab-requests', projectId];
+    const prev = patchRequests((list) =>
+      list.map((r) => {
+        if (r.req_id !== reqId) return r;
+        const nextApprovals = Array.isArray(r.approvals)
+          ? r.approvals.map((a) => (a.module === mod ? { ...a, status: decision } : a))
+          : r.approvals;
+        return {
+          ...r,
+          status: decision === 'rejected' ? 'rejected' : r.status,
+          approvals: nextApprovals,
+        };
+      }),
+    );
     try {
       await decideCollabRequest({ req_id: reqId, module: mod, decision });
       toast(decision === 'approved' ? '已确认通过' : '已驳回', 'success');
       refreshAll();
     } catch (err) {
+      if (prev) qc.setQueryData(key, prev);
       toast(err instanceof Error ? err.message : '审批失败', 'error');
     } finally {
       setBusyId('');

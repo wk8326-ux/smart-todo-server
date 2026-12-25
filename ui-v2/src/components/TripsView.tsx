@@ -165,29 +165,55 @@ export function TripsView({
     return allRows;
   }, [allRows, quickFilter]);
 
+  const patchTripCache = React.useCallback(
+    (guestId: string, patch: Record<string, string>): LogisticsBoard | undefined => {
+      const boardKey = ['logistics-board', projectId];
+      const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+      if (!prevBoard) return undefined;
+      const trips = [...(prevBoard.trips || [])];
+      const idx = trips.findIndex((t) => t.guest_id === guestId && t.direction === dir);
+      if (idx >= 0) {
+        trips[idx] = { ...trips[idx], ...patch };
+      } else {
+        trips.push({ guest_id: guestId, direction: dir, ...patch });
+      }
+      qc.setQueryData<LogisticsBoard>(boardKey, { ...prevBoard, trips });
+      return prevBoard;
+    },
+    [qc, projectId, dir],
+  );
+
   const commitField = React.useCallback(
     async (row: TripRow, field: string, value: string) => {
+      const boardKey = ['logistics-board', projectId];
+      const prevBoard = patchTripCache(row.guest_id, { [field]: value });
       try {
         const res = await updateTripCell(projectId, {
           guest_id: row.guest_id,
           direction: dir,
           [field]: value,
         });
+        if (res.needs_review && prevBoard) {
+          qc.setQueryData(boardKey, prevBoard);
+        }
         toast(res.needs_review ? '已提交协同审批' : '行程已更新', 'success');
-        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+        qc.invalidateQueries({ queryKey: boardKey });
         qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
       } catch (err) {
+        if (prevBoard) qc.setQueryData(boardKey, prevBoard);
         toast(err instanceof Error ? err.message : '更新失败', 'error');
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, dir],
+    [projectId, dir, patchTripCache],
   );
 
   const toggleLock = React.useCallback(
     async (row: TripRow) => {
       if (!canEdit) return;
       const nextState = row.is_locked ? 'confirmed' : 'human_edited';
+      const boardKey = ['logistics-board', projectId];
+      const prevBoard = patchTripCache(row.guest_id, { review_state: nextState });
       try {
         await updateTripCell(projectId, {
           guest_id: row.guest_id,
@@ -195,13 +221,14 @@ export function TripsView({
           review_state: nextState,
         });
         toast(row.is_locked ? `已解锁「${row.name}」，同步时将自动更新` : `已锁定「${row.name}」，同步时跳过覆盖`, 'success');
-        qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+        qc.invalidateQueries({ queryKey: boardKey });
       } catch (err) {
+        if (prevBoard) qc.setQueryData(boardKey, prevBoard);
         toast(err instanceof Error ? err.message : '操作失败', 'error');
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, dir, canEdit],
+    [projectId, dir, canEdit, patchTripCache],
   );
 
   const handleSync = async () => {

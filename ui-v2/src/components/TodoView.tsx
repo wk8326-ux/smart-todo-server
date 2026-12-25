@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   Calendar,
@@ -19,6 +20,7 @@ import {
   createProjectTask,
   deleteTask,
   setTaskStatus,
+  type AppSnapshot,
   type ProjectItem,
 } from '../lib/api';
 import { cn, copyToClipboard } from '../lib/utils';
@@ -57,7 +59,21 @@ export function TodoView({
   onOpenMobileSidebar,
   onMutated,
 }: TodoViewProps) {
+  const qc = useQueryClient();
   const { toast } = useToast();
+
+  const patchSnapshotTasks = React.useCallback(
+    (updater: (list: ProjectItem[]) => ProjectItem[]): AppSnapshot | undefined => {
+      const prev = qc.getQueryData<AppSnapshot>(['app-snapshot']);
+      if (!prev) return undefined;
+      qc.setQueryData<AppSnapshot>(['app-snapshot'], {
+        ...prev,
+        tasks: updater(prev.tasks || []),
+      });
+      return prev;
+    },
+    [qc],
+  );
 
   const [tab, setTab] = React.useState<'active' | 'done'>('active');
   const [filter, setFilter] = React.useState<'all' | 'todo' | 'note' | 'remind'>('all');
@@ -159,19 +175,27 @@ export function TodoView({
       return;
     }
     setSavingEdit(true);
+    const nextPatch = {
+      title: editTitle.trim(),
+      body: editBody,
+      item_type: editType,
+      due_at: editDue,
+      remind_at: editRemind,
+    };
+    const prevSnap = patchSnapshotTasks((list) =>
+      list.map((item) => (item.id === t.id ? { ...item, ...nextPatch } : item)),
+    );
+    setEditingId('');
     try {
       await callAppTool('app_update_task_meta', {
         task_id: t.id,
-        title: editTitle.trim(),
-        body: editBody,
-        item_type: editType,
-        due_at: editDue,
-        remind_at: editRemind,
+        ...nextPatch,
       });
       toast('已保存修改', 'success');
-      setEditingId('');
       onMutated();
     } catch (err) {
+      if (prevSnap) qc.setQueryData(['app-snapshot'], prevSnap);
+      setEditingId(t.id);
       toast(err instanceof Error ? err.message : '保存失败', 'error');
     } finally {
       setSavingEdit(false);
@@ -180,10 +204,15 @@ export function TodoView({
 
   const handleToggleDone = async (t: TodoItem) => {
     setBusyId(t.id);
+    const nextStatus = t.status === 'done' ? 'todo' : 'done';
+    const prevSnap = patchSnapshotTasks((list) =>
+      list.map((item) => (item.id === t.id ? { ...item, status: nextStatus } : item)),
+    );
     try {
-      await setTaskStatus(t.id, t.status === 'done' ? 'todo' : 'done');
+      await setTaskStatus(t.id, nextStatus);
       onMutated();
     } catch (err) {
+      if (prevSnap) qc.setQueryData(['app-snapshot'], prevSnap);
       toast(err instanceof Error ? err.message : '操作失败', 'error');
     } finally {
       setBusyId('');
@@ -192,10 +221,15 @@ export function TodoView({
 
   const handleTogglePin = async (t: TodoItem) => {
     setBusyId(t.id);
+    const nextPinned = !t.pinned;
+    const prevSnap = patchSnapshotTasks((list) =>
+      list.map((item) => (item.id === t.id ? ({ ...item, pinned: nextPinned } as ProjectItem) : item)),
+    );
     try {
-      await callAppTool('app_update_task_meta', { task_id: t.id, pinned: !t.pinned });
+      await callAppTool('app_update_task_meta', { task_id: t.id, pinned: nextPinned });
       onMutated();
     } catch (err) {
+      if (prevSnap) qc.setQueryData(['app-snapshot'], prevSnap);
       toast(err instanceof Error ? err.message : '置顶失败', 'error');
     } finally {
       setBusyId('');
@@ -204,12 +238,14 @@ export function TodoView({
 
   const handleDelete = async (t: TodoItem) => {
     setBusyId(t.id);
+    const prevSnap = patchSnapshotTasks((list) => list.filter((item) => item.id !== t.id));
+    if (editingId === t.id) setEditingId('');
     try {
       await deleteTask(t.id);
-      if (editingId === t.id) setEditingId('');
       toast('已删除', 'success');
       onMutated();
     } catch (err) {
+      if (prevSnap) qc.setQueryData(['app-snapshot'], prevSnap);
       toast(err instanceof Error ? err.message : '删除失败', 'error');
     } finally {
       setBusyId('');

@@ -336,7 +336,7 @@ def register_file_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     ) -> dict[str, Any]:
         """在 Monty 安全只读沙箱中执行 Python 数据分析、多维交叉核对与自定义报表导出（不修改业务库，限时 8 秒）。
         【何时优先用】凡需要按多维度分组统计（如按部门统计有效人数/缺航班/缺手机）、跨表核对、读附件/参考表或导出复杂 Excel，直接一次调用本工具算全；严禁先单独跑一次脚本打印字段再重跑，也严禁算完后再调 `search_guests` 逐项复核！
-        【语法红线】仅支持标准 `import collections, math, datetime, json, re`；严禁使用 `__import__`、`open`、`os`、`sys`、`pathlib`。
+        【语法红线】仅支持标准 `import collections, math, datetime, json, re`（亦内置 `json_dumps`/`json_loads` 无需 import）；严禁使用 `traceback`、`__import__`、`open`、`os`、`sys`、`pathlib`；取首项请用 `[x for x in ...][:1]` 或 `for` 循环，勿对 list 调 `next()`。
         【内置外部函数与精确字段（已自动 RBAC 鉴权与 PII 脱敏）】
         - `get_guests(include_cancelled=False) -> list[dict]`，每条记录已直接包含完整字段：
           `guest_id, name, dept, gender, is_staff(0/1), role('客户'/'工作人员'), vip_level, status('active'/'archived'), attendance_status('confirmed'/'cancelled'), has_mobile(bool), has_id_card(bool), self_travel(bool), has_arr_trip(bool), source_note, extra_fields(dict), assigned_hotel_id, assigned_hotel_name, room_pref_mode, room_group_id, room_type_pref, diet_note, check_in, check_out, nights, has_trip_dates(bool), arr_date, arr_flight, arr_time, arr_route, dep_date, dep_flight, dep_time, dep_route`。
@@ -474,7 +474,7 @@ def register_ephemeral_tools(agent: Agent[WorkdeskAgentDeps, str]) -> None:
     ) -> dict[str, Any]:
         """在 Monty 安全只读沙箱中执行 Python 数据清洗、统计汇总、多表对比与自定义样式 Excel 导出（限时 8 秒，无项目上下文）。
         【何时使用】凡需对上传的表格附件做分组聚合、去重、两表对比差异、金额核算、数据透视，或需要生成多 Sheet / 合并单元格 / 大行数 Excel 时，直接一次调用本工具算完并导出。
-        【语法红线】仅支持标准 `import collections, math, datetime, json, re`；严禁使用 `__import__`、`open`、`os`、`sys`、`pathlib`。
+        【语法红线】仅支持标准 `import collections, math, datetime, json, re`（亦内置 `json_dumps`/`json_loads` 无需 import）；严禁使用 `traceback`、`__import__`、`open`、`os`、`sys`、`pathlib`；取首项请用 `[x for x in ...][:1]` 或 `for` 循环，勿对 list 调 `next()`。
         【内置函数】
         - `read_attachment_table(filename="", sheet="", limit=2000) -> dict`：读取本对话（含历史消息）上传的表格附件，返回 `filename / sheet / sheets / total_rows / headers / rows / records`。
         - `save_excel(filename, sheets) -> dict`：生成带样式 .xlsx 并自动推送前端下载卡片；`sheets` 元素为 `{"name": "表名", "headers": [...], "rows": [[...]], "merge_same_cols": {"group_col": 2, "cols": [2,3]} 或 [2], "merges": ["A2:A4"], "highlight_col": 1}`。

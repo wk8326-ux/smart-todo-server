@@ -545,6 +545,26 @@ export function TransfersView({
     e?.preventDefault();
     if (!selectedBlock || saving) return;
     setSaving(true);
+    const boardKey = ['logistics-board', projectId];
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    const nextPlan: TransferPlan = {
+      block_id: selectedBlock.blockId,
+      mode: planMode,
+      bus_ids: planMode === 'bus' ? planBusIds : [],
+      driver: planDriver.trim(),
+      depart_time: planDepartTime.trim(),
+      leader: planLeader.trim(),
+      note: planNote.trim(),
+    };
+    if (prevBoard) {
+      qc.setQueryData<LogisticsBoard>(boardKey, {
+        ...prevBoard,
+        transfer_plans: {
+          ...(prevBoard.transfer_plans || {}),
+          [selectedBlock.blockId]: nextPlan,
+        },
+      });
+    }
     try {
       await logisticsTransferAction(projectId, 'save_block_plan', {
         block_id: selectedBlock.blockId,
@@ -556,9 +576,10 @@ export function TransfersView({
         note: planNote.trim(),
       });
       toast('派车方案已保存', 'success');
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: boardKey });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
+      if (prevBoard) qc.setQueryData(boardKey, prevBoard);
       toast(err instanceof Error ? err.message : '保存失败', 'error');
     } finally {
       setSaving(false);
@@ -568,21 +589,39 @@ export function TransfersView({
   const handleClearPlan = async () => {
     if (!selectedBlock || saving) return;
     setSaving(true);
+    const boardKey = ['logistics-board', projectId];
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    const prevForm = { planMode, planBusIds, planDepartTime, planLeader, planDriver, planNote };
+    setPlanMode('bus');
+    setPlanBusIds([]);
+    setPlanDepartTime('');
+    setPlanLeader('');
+    setPlanDriver('');
+    setPlanNote('');
+    if (prevBoard) {
+      const nextPlans = { ...(prevBoard.transfer_plans || {}) };
+      delete nextPlans[selectedBlock.blockId];
+      qc.setQueryData<LogisticsBoard>(boardKey, {
+        ...prevBoard,
+        transfer_plans: nextPlans,
+      });
+    }
     try {
       await logisticsTransferAction(projectId, 'save_block_plan', {
         block_id: selectedBlock.blockId,
         clear: true,
       });
-      setPlanMode('bus');
-      setPlanBusIds([]);
-      setPlanDepartTime('');
-      setPlanLeader('');
-      setPlanDriver('');
-      setPlanNote('');
       toast('已清除该批次排车', 'success');
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: boardKey });
       qc.invalidateQueries({ queryKey: ['project-dashboard', projectId] });
     } catch (err) {
+      if (prevBoard) qc.setQueryData(boardKey, prevBoard);
+      setPlanMode(prevForm.planMode);
+      setPlanBusIds(prevForm.planBusIds);
+      setPlanDepartTime(prevForm.planDepartTime);
+      setPlanLeader(prevForm.planLeader);
+      setPlanDriver(prevForm.planDriver);
+      setPlanNote(prevForm.planNote);
       toast(err instanceof Error ? err.message : '清除失败', 'error');
     } finally {
       setSaving(false);
@@ -591,20 +630,39 @@ export function TransfersView({
 
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vehName.trim()) return;
+    const nameTrim = vehName.trim();
+    if (!nameTrim) return;
+    const seatsNum = Math.max(1, Number(vehSeats) || 45);
+    const plateTrim = vehPlate.trim();
+    const driverTrim = vehDriver.trim();
+    const boardKey = ['logistics-board', projectId];
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    if (prevBoard) {
+      qc.setQueryData<LogisticsBoard>(boardKey, {
+        ...prevBoard,
+        transfer_fleet: [
+          ...(prevBoard.transfer_fleet || []),
+          { id: `tmp_veh_${Date.now()}`, name: nameTrim, seats: seatsNum, plate: plateTrim, driver: driverTrim },
+        ],
+      });
+    }
+    setVehName('');
+    setVehPlate('');
+    setVehDriver('');
     try {
       await logisticsTransferAction(projectId, 'add_vehicle', {
-        name: vehName.trim(),
-        seats: Math.max(1, Number(vehSeats) || 45),
-        plate: vehPlate.trim(),
-        driver: vehDriver.trim(),
+        name: nameTrim,
+        seats: seatsNum,
+        plate: plateTrim,
+        driver: driverTrim,
       });
       toast('已添加车辆', 'success');
-      setVehName('');
-      setVehPlate('');
-      setVehDriver('');
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: boardKey });
     } catch (err) {
+      if (prevBoard) qc.setQueryData(boardKey, prevBoard);
+      setVehName(nameTrim);
+      setVehPlate(plateTrim);
+      setVehDriver(driverTrim);
       toast(err instanceof Error ? err.message : '添加车辆失败', 'error');
     }
   };
@@ -614,11 +672,25 @@ export function TransfersView({
     const vName = fleetMap.get(vid)?.name || vid;
     const tip = usedCnt > 0 ? `车辆「${vName}」当前已关联 ${usedCnt} 个接送批次，确认删除？` : `确认删除车辆「${vName}」？`;
     if (!window.confirm(tip)) return;
+    const boardKey = ['logistics-board', projectId];
+    const prevBoard = qc.getQueryData<LogisticsBoard>(boardKey);
+    if (prevBoard) {
+      const nextPlans: Record<string, TransferPlan> = {};
+      for (const [k, p] of Object.entries((prevBoard.transfer_plans || {}) as Record<string, TransferPlan>)) {
+        nextPlans[k] = { ...p, bus_ids: (p.bus_ids || []).filter((id) => id !== vid) };
+      }
+      qc.setQueryData<LogisticsBoard>(boardKey, {
+        ...prevBoard,
+        transfer_fleet: (prevBoard.transfer_fleet || []).filter((v) => v.id !== vid),
+        transfer_plans: nextPlans,
+      });
+    }
     try {
       await logisticsTransferAction(projectId, 'delete_vehicle', { id: vid });
       toast('已删除车辆', 'success');
-      qc.invalidateQueries({ queryKey: ['logistics-board', projectId] });
+      qc.invalidateQueries({ queryKey: boardKey });
     } catch (err) {
+      if (prevBoard) qc.setQueryData(boardKey, prevBoard);
       toast(err instanceof Error ? err.message : '删除失败', 'error');
     }
   };

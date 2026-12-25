@@ -1034,6 +1034,16 @@ def _batch_upsert_master_guests_impl(
     try:
         plan_res = _submit_agent_plan(deps, pid, "master_upsert", {"rows": valid_rows}, notification_mode)
         plan = plan_res.get("plan") or {}
+        req_rev = bool(plan.get("requires_review"))
+        updated_summary = [
+            {
+                "name": str(r.get("name") or ""),
+                "dept": str(r.get("dept") or ""),
+                **({k: r[k] for k in ("arr_date", "arr_flight", "dep_date", "dep_flight", "attendance_status") if r.get(k)}),
+            }
+            for r in valid_rows[:10]
+        ]
+        recheck_tip = "" if req_rev else "（已实时落库，无需再调 search_guests 复查）"
         return {
             "ok": True,
             "updated_count": len(valid_rows),
@@ -1041,11 +1051,12 @@ def _batch_upsert_master_guests_impl(
             "with_id_card_count": sum(1 for r in valid_rows if r.get("id_card")),
             "skipped_count": len(skipped),
             "skipped": skipped[:30],
+            "updated_summary": updated_summary,
             "plan_id": plan.get("id", ""),
             "plan_status": plan.get("status", ""),
-            "requires_review": bool(plan.get("requires_review")),
+            "requires_review": req_rev,
             "board_counts": plan.get("board_counts") or {},
-            "message": f"本批共处理 {len(valid_rows)} 人（跳过 {len(skipped)} 人）：{plan_res.get('message', '')}",
+            "message": f"本批共处理 {len(valid_rows)} 人（跳过 {len(skipped)} 人）：{plan_res.get('message', '')}{recheck_tip}",
         }
     except (ValueError, PermissionError) as exc:
         return {"error": str(exc), "skipped_count": len(skipped), "skipped": skipped[:30]}

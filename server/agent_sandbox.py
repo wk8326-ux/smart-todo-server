@@ -636,6 +636,12 @@ def execute_sandbox_data_script(
             row_count=body.count("\n") + (1 if body else 0),
         )
 
+    def json_dumps(obj: Any) -> str:
+        return json.dumps(obj, ensure_ascii=False, default=str)
+
+    def json_loads(text: str) -> Any:
+        return json.loads(str(text or ""))
+
     external_lookup = {
         "get_guests": get_guests,
         "get_rooms_data": get_rooms_data,
@@ -644,6 +650,8 @@ def execute_sandbox_data_script(
         "read_reference_table": read_reference_table,
         "save_excel": save_excel,
         "save_text": save_text,
+        "json_dumps": json_dumps,
+        "json_loads": json_loads,
     }
 
     t0 = time.monotonic()
@@ -672,10 +680,18 @@ def execute_sandbox_data_script(
             "as_of": now_as_of_fn(),
         }
     except (MontyRuntimeError, MontyError) as exc:
+        err_s = str(exc)
+        hint = ""
+        if "name 'json' is not defined" in err_s:
+            hint = "（提示：请先写 `import json`，或直接调用内置 `json_dumps(obj)` / `json_loads(text)`，或直接返回 dict/list）"
+        elif "is not an iterator" in err_s:
+            hint = "（提示：Monty 沙箱中请改用 `for` 循环或列表推导 `[x for x in ...][:1]`，勿对 list/dict 直接调用 `next()`）"
+        elif "No module named" in err_s or "__import__" in err_s:
+            hint = "（提示：沙箱仅支持 `collections, math, datetime, json, re`，严禁 import traceback/os/sys/openpyxl 等模块）"
         return {
             "ok": False,
             "error_type": "runtime_error",
-            "error": f"沙箱执行失败：{exc}",
+            "error": f"沙箱执行失败：{err_s}{hint}",
             "stdout": stdout_buf.output[:2000],
             "exported_files": exported_files,
             "as_of": now_as_of_fn(),

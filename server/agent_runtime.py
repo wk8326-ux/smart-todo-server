@@ -152,6 +152,7 @@ from agent.shared import (  # noqa: E402,F401
     _summarize_tool_return_content,
     mask_id_card,
     mask_phone,
+    mask_pii_in_text,
 )
 from agent.summary import _get_module_summary_impl  # noqa: E402,F401
 from agent.tools_files import register_ephemeral_tools, register_file_tools  # noqa: E402
@@ -585,8 +586,8 @@ def _public_agent_error(exc: Exception) -> tuple[str, str]:
     for _ in range(5):
         if status is None:
             status = getattr(cause, "status_code", None) or getattr(getattr(cause, "response", None), "status_code", None)
-        if type(cause).__name__ == "OutputTokenLimitExceeded":
-            return "output_token_limit", "本轮单次输出达到长度上限（思考过程或单次批量写入过长），已保留进度；可直接回复「继续」或分批处理。"
+        if type(cause).__name__ in ("OutputTokenLimitExceeded", "IncompleteToolCall"):
+            return "output_token_limit", "本轮单次输出或工具参数达到长度上限（思考过程或单次批量写入过长），已保留进度；可直接回复「继续」或分批处理。"
         if isinstance(cause, (httpx.TimeoutException, TimeoutError)) or type(cause).__name__ == "APITimeoutError":
             return "upstream_timeout", "模型服务响应超时（大表格处理耗时较长），已保留进度，可直接回复「继续」。"
         cause = cause.__cause__
@@ -799,7 +800,7 @@ def stream_workdesk_agent(
                                                     aprev = json.dumps(raw_args, ensure_ascii=False) if not isinstance(raw_args, str) else raw_args
                                                 except Exception:
                                                     aprev = str(raw_args)
-                                                aprev = re.sub(r"\b1[3-9]\d{9}\b", "1**********", aprev)[:320]
+                                                aprev = mask_pii_in_text(aprev)[:320]
                                                 inflight_tools[tcid] = (time.monotonic(), tname, aprev)
                                                 emit({"type": "tool_start", "tool": tname})
                                             elif isinstance(ev, FunctionToolResultEvent):
@@ -849,7 +850,12 @@ def stream_workdesk_agent(
                                                     and isinstance(deps.tool_events[-1].get("result"), dict)
                                                 ):
                                                     deps.tool_events.append({"kind": "tool_call", "tool": tname, "status": "done"})
-                                                emit({"type": "tool_done", "tool": tname})
+                                                emit({
+                                                    "type": "tool_done",
+                                                    "tool": tname,
+                                                    "ok": not bool(err_txt),
+                                                    "duration_ms": tool_ms,
+                                                })
 
                             res_out = str(getattr(agent_run.result, "output", "") or "") if agent_run.result is not None else ""
                             final_text = "".join(chunks).strip() or res_out
